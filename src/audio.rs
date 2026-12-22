@@ -669,6 +669,74 @@ mod tests {
         SpeechController::new(MockMicrophone::new(clip), MockTranscriber::new(text))
     }
 
+    /// Test-only capture adapter whose first `start` activates capture before
+    /// reporting failure. Its `cancel` can keep failing while capture remains
+    /// active, modeling an adapter that has not yet confirmed cleanup.
+    struct PartialStartMicrophone {
+        clip: AudioClip,
+        capturing: bool,
+        start_attempts: usize,
+        cancel_failures_remaining: usize,
+        calls: Vec<MockCaptureCall>,
+    }
+
+    impl PartialStartMicrophone {
+        fn new(clip: AudioClip, cancel_failures_remaining: usize) -> Self {
+            Self {
+                clip,
+                capturing: false,
+                start_attempts: 0,
+                cancel_failures_remaining,
+                calls: Vec::new(),
+            }
+        }
+
+        fn is_capturing(&self) -> bool {
+            self.capturing
+        }
+
+        fn calls(&self) -> &[MockCaptureCall] {
+            &self.calls
+        }
+    }
+
+    impl MicrophoneCapture for PartialStartMicrophone {
+        type Error = MockAudioError;
+
+        fn start(&mut self) -> Result<(), Self::Error> {
+            self.calls.push(MockCaptureCall::Start);
+            self.start_attempts += 1;
+            if self.start_attempts == 1 {
+                self.capturing = true;
+                return Err(MockAudioError("start failed after activating capture"));
+            }
+            if self.capturing {
+                return Err(MockAudioError("capture is already active"));
+            }
+            self.capturing = true;
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<AudioClip, Self::Error> {
+            self.calls.push(MockCaptureCall::Stop);
+            if !self.capturing {
+                return Err(MockAudioError("capture is not active"));
+            }
+            self.capturing = false;
+            Ok(self.clip.clone())
+        }
+
+        fn cancel(&mut self) -> Result<(), Self::Error> {
+            self.calls.push(MockCaptureCall::Cancel);
+            if self.cancel_failures_remaining > 0 {
+                self.cancel_failures_remaining -= 1;
+                return Err(MockAudioError("cleanup cancel failed"));
+            }
+            self.capturing = false;
+            Ok(())
+        }
+    }
+
     #[test]
     fn validation_accepts_normalized_audio() {
         let mono = AudioClip {
@@ -948,6 +1016,109 @@ mod tests {
     }
 
     #[test]
+    fn failed_start_with_active_adapter_stays_pending_through_repeated_cancel_failures() {
+        let clip = mono_clip(&[0.25, -0.125]);
+        let microphone = PartialStartMicrophone::new(clip.clone(), 3);
+        let mut controller =
+            SpeechController::new(microphone, MockTranscriber::new("fresh transcription"));
+
+        assert_eq!(
+            controller.start_listening(),
+            Err(SpeechError::CaptureStartCleanup {
+                cause: MockAudioError("start failed after activating capture"),
+                cleanup: MockAudioError("cleanup cancel failed"),
+            })
+        );
+        assert_eq!(controller.state(), SpeechState::Listening);
+        assert!(controller.capture().is_capturing());
+        assert_eq!(
+            controller.capture().calls(),
+            &[MockCaptureCall::Start, MockCaptureCall::Cancel][..]
+        );
+        assert_eq!(controller.transcriber().calls(), 0);
+        assert!(controller.transcriber().received().is_empty());
+
+        let assert_operations_blocked_while_pending =
+            |controller: &mut SpeechController<PartialStartMicrophone, MockTranscriber>| {
+                let calls_before = controller.capture().calls().len();
+                assert_eq!(
+                    controller.start_listening(),
+                    Err(SpeechError::InvalidTransition {
+                        action: SpeechAction::StartListening,
+                        state: SpeechState::Listening,
+                    })
+                );
+                assert_eq!(
+                    controller.stop_listening(),
+                    Err(SpeechError::CleanupPending)
+                );
+                assert_eq!(controller.state(), SpeechState::Listening);
+                assert!(controller.capture().is_capturing());
+                assert_eq!(controller.capture().calls().len(), calls_before);
+                assert_eq!(controller.transcriber().calls(), 0);
+                assert!(controller.transcriber().received().is_empty());
+            };
+
+        assert_operations_blocked_while_pending(&mut controller);
+
+        // The failed start consumed one cancel failure. Two more retries fail
+        // before a later cancel is confirmed.
+        for _ in 0..2 {
+            assert_eq!(
+                controller.cancel_listening(),
+                Err(SpeechError::CaptureCancel(MockAudioError(
+                    "cleanup cancel failed"
+                )))
+            );
+            assert_operations_blocked_while_pending(&mut controller);
+        }
+
+        assert_eq!(controller.cancel_listening(), Ok(()));
+        assert_eq!(controller.state(), SpeechState::Idle);
+        assert!(!controller.capture().is_capturing());
+        assert_eq!(controller.transcriber().calls(), 0);
+        assert!(controller.transcriber().received().is_empty());
+        assert_eq!(
+            controller.capture().calls(),
+            &[
+                MockCaptureCall::Start,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+            ][..]
+        );
+
+        // Only a new, confirmed capture produces a clip for transcription.
+        controller.start_listening().unwrap();
+        assert_eq!(controller.state(), SpeechState::Listening);
+        assert!(controller.capture().is_capturing());
+        assert_eq!(
+            controller.stop_listening(),
+            Ok(Transcription {
+                text: "fresh transcription".to_owned(),
+            })
+        );
+        assert_eq!(controller.state(), SpeechState::Idle);
+        assert!(!controller.capture().is_capturing());
+        assert_eq!(controller.transcriber().calls(), 1);
+        assert!(controller.transcriber().received().len() == 1);
+        assert!(controller.transcriber().received()[0] == clip);
+        assert_eq!(
+            controller.capture().calls(),
+            &[
+                MockCaptureCall::Start,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Start,
+                MockCaptureCall::Stop,
+            ][..]
+        );
+    }
+
+    #[test]
     fn failed_stop_cleans_up_and_returns_to_idle() {
         let mut microphone = MockMicrophone::new(mono_clip(&[0.25]));
         microphone.fail_next_stop(MockAudioError("stop failed"));
@@ -1094,6 +1265,96 @@ mod tests {
                 MockCaptureCall::Start,
                 MockCaptureCall::Cancel,
                 MockCaptureCall::Cancel,
+            ][..]
+        );
+    }
+
+    #[test]
+    fn repeated_explicit_cancel_failures_keep_capture_pending_without_transcribing() {
+        let clip = mono_clip(&[0.5, -0.5]);
+        let mut microphone = MockMicrophone::new(clip.clone());
+        microphone.fail_next_cancel(MockAudioError("cancel failed once"));
+        let mut controller =
+            SpeechController::new(microphone, MockTranscriber::new("fresh command"));
+        controller.start_listening().unwrap();
+
+        assert_eq!(
+            controller.cancel_listening(),
+            Err(SpeechError::CaptureCancel(MockAudioError(
+                "cancel failed once"
+            )))
+        );
+        assert_eq!(controller.state(), SpeechState::Listening);
+        assert!(controller.capture().is_capturing());
+        assert_eq!(controller.transcriber().calls(), 0);
+        assert!(controller.transcriber().received().is_empty());
+
+        let calls_before = controller.capture().calls().len();
+        assert_eq!(
+            controller.start_listening(),
+            Err(SpeechError::InvalidTransition {
+                action: SpeechAction::StartListening,
+                state: SpeechState::Listening,
+            })
+        );
+        assert_eq!(
+            controller.stop_listening(),
+            Err(SpeechError::CleanupPending)
+        );
+        assert_eq!(controller.capture().calls().len(), calls_before);
+        assert_eq!(controller.transcriber().calls(), 0);
+
+        controller
+            .capture
+            .fail_next_cancel(MockAudioError("cancel failed twice"));
+        assert_eq!(
+            controller.cancel_listening(),
+            Err(SpeechError::CaptureCancel(MockAudioError(
+                "cancel failed twice"
+            )))
+        );
+        assert_eq!(controller.state(), SpeechState::Listening);
+        assert!(controller.capture().is_capturing());
+        assert_eq!(
+            controller.stop_listening(),
+            Err(SpeechError::CleanupPending)
+        );
+        assert_eq!(controller.transcriber().calls(), 0);
+        assert!(controller.transcriber().received().is_empty());
+
+        assert_eq!(controller.cancel_listening(), Ok(()));
+        assert_eq!(controller.state(), SpeechState::Idle);
+        assert!(!controller.capture().is_capturing());
+        assert_eq!(controller.transcriber().calls(), 0);
+        assert_eq!(
+            controller.capture().calls(),
+            &[
+                MockCaptureCall::Start,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+            ][..]
+        );
+
+        controller.start_listening().unwrap();
+        assert_eq!(
+            controller.stop_listening(),
+            Ok(Transcription {
+                text: "fresh command".to_owned(),
+            })
+        );
+        assert_eq!(controller.transcriber().calls(), 1);
+        assert!(controller.transcriber().received().len() == 1);
+        assert!(controller.transcriber().received()[0] == clip);
+        assert_eq!(
+            controller.capture().calls(),
+            &[
+                MockCaptureCall::Start,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Cancel,
+                MockCaptureCall::Start,
+                MockCaptureCall::Stop,
             ][..]
         );
     }

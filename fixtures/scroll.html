@@ -200,8 +200,11 @@
         els.viewport.textContent = String(viewportHeight);
 
         const box = region.getBoundingClientRect();
+        /* Measure against the inner client viewport, not the outer border box. */
+        const viewportTop = box.top + region.clientTop;
+        const viewportBottom = viewportTop + region.clientHeight;
         const row = target.getBoundingClientRect();
-        const found = row.height > 0 && row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+        const found = row.height > 0 && row.top >= viewportTop - 1 && row.bottom <= viewportBottom + 1;
 
         if (found !== lastFound) {
           lastFound = found;
