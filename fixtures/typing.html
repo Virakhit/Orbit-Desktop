@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>02 Typing · Orbit Offline Fixture</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="assets/theme.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">ข้ามไปยังเนื้อหา</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="index.html" aria-label="Orbit Offline Fixture Lab — กลับหน้าภาพรวม">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="36" height="36" focusable="false">
+            <ellipse cx="20" cy="20" rx="16" ry="7.5" fill="none" stroke="currentColor" stroke-width="2.2" transform="rotate(-28 20 20)"/>
+            <circle cx="20" cy="20" r="5.5" fill="currentColor"/>
+            <circle cx="34.1" cy="12.5" r="2.2" fill="#ffffff"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">ORBIT</span>
+          <span class="brand-sub">Offline Fixture Lab</span>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="เมนู fixture">
+        <a href="index.html">ภาพรวม</a>
+        <a href="click.html">Click</a>
+        <a href="typing.html" aria-current="page">Typing</a>
+        <a href="select.html">Select</a>
+        <a href="scroll.html">Scroll</a>
+        <a href="drag.html">Drag</a>
+      </nav>
+      <button class="reset-btn" id="reset-button" type="button" data-testid="reset">
+        <span class="reset-icon" aria-hidden="true">↺</span> รีเซ็ต
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">Fixture 02 <span class="sep">•</span> Typing</p>
+        <h1>พิมพ์อะไร ก็เห็นข้อความนั้น</h1>
+        <p class="lede">พิมพ์ในช่องข้อความสั้นหรือช่องหลายบรรทัด แล้วเทียบข้อความในแผงตัวอย่างกับสิ่งที่พิมพ์ ระบบเก็บข้อความตามจริง ไม่ตัดช่องว่างหน้า–หลัง ไม่เปลี่ยนตัวพิมพ์ และไม่มีข้อมูลใดถูกส่งออก</p>
+      </div>
+      <span class="offline-pill">ออฟไลน์ 100%</span>
+    </div>
+
+    <div class="hint-bar">
+      <span class="hint-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" focusable="false"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10"/></svg>
+      </span>
+      <p><strong>คีย์บอร์ด:</strong> กด <kbd class="key">Tab</kbd> หรือคลิกในช่องเพื่อเริ่มพิมพ์ • ในช่องบันทึกกด <kbd class="key">Enter</kbd> เพื่อขึ้นบรรทัดใหม่ • ใช้ข้อความตัวอย่างเท่านั้น ไม่มีปุ่มส่งหรือบันทึกข้อมูลออก</p>
+    </div>
+
+    <section class="panel typing-panel" aria-labelledby="inputs-title">
+      <div class="panel-head">
+        <h2 id="inputs-title">ช่องพิมพ์ตัวอย่าง</h2>
+        <span class="tag">สะท้อนผลทันทีทุกครั้งที่พิมพ์</span>
+      </div>
+
+      <div class="field">
+        <label for="short-input">ชื่อตัวอย่าง <span class="label-hint">(ช่องข้อความสั้น)</span></label>
+        <p class="field-help" id="short-help">พิมพ์ข้อความสั้น เช่น ชื่อหรือรหัสตัวอย่าง ระบบไม่ตัดช่องว่างและไม่เปลี่ยนตัวพิมพ์ให้</p>
+        <input class="text-control" id="short-input" type="text" placeholder="เช่น Orbit Test A" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" dir="auto" aria-describedby="short-help short-meta" data-testid="short-input">
+        <div class="field-meta" id="short-meta">
+          <span>จำนวนตัวอักษร: <output id="short-count" data-testid="short-count">0</output></span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="note-input">บันทึกตัวอย่าง <span class="label-hint">(ช่องหลายบรรทัด)</span></label>
+        <p class="field-help" id="note-help">พิมพ์ได้ทั้งภาษาไทยและอังกฤษ กด Enter ในช่องนี้เพื่อขึ้นบรรทัดใหม่ ข้อความจะแสดงตรงตามที่พิมพ์โดยไม่ตัดช่องว่างหน้า–หลัง</p>
+        <textarea class="text-control" id="note-input" rows="5" placeholder="พิมพ์ข้อความตัวอย่างของคุณ… กด Enter เพื่อขึ้นบรรทัดใหม่" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" dir="auto" aria-describedby="note-help note-meta" data-testid="note-input"></textarea>
+        <div class="field-meta" id="note-meta">
+          <span>จำนวนตัวอักษร: <output id="note-count" data-testid="note-count">0</output></span>
+          <span>จำนวนบรรทัด: <output id="note-lines" data-testid="note-lines">0</output></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="preview-grid" aria-label="ผลลัพธ์ที่มองเห็น: ตัวอย่างข้อความที่ได้รับ">
+      <div class="preview-card">
+        <div class="preview-head">
+          <p class="kicker">ผลลัพธ์ที่มองเห็น · ข้อความสั้น</p>
+          <span class="tag">ตัวอย่างสด</span>
+        </div>
+        <div class="preview-surface">
+          <output class="preview-output" id="short-output" data-testid="short-output" data-empty="— ยังไม่มีข้อความ —" dir="auto"></output>
+        </div>
+      </div>
+
+      <div class="preview-card preview-card--note">
+        <div class="preview-head">
+          <p class="kicker">ผลลัพธ์ที่มองเห็น · หลายบรรทัด</p>
+          <span class="tag">คงการขึ้นบรรทัด</span>
+        </div>
+        <div class="preview-surface">
+          <output class="preview-output" id="note-output" data-testid="note-output" data-empty="— ยังไม่มีข้อความ —" dir="auto"></output>
+        </div>
+      </div>
+    </section>
+
+    <p id="live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
+
+  <footer class="site-footer">
+    <p>Orbit Desktop · Offline UI Fixture Lab — ข้อมูลตัวอย่างเพื่อการทดสอบเท่านั้น · ไม่ส่งข้อมูลออก · ไม่บันทึกสถานะ</p>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const $ = (id) => document.getElementById(id);
+      const els = {
+        shortInput: $('short-input'),
+        shortOutput: $('short-output'),
+        shortCount: $('short-count'),
+        noteInput: $('note-input'),
+        noteOutput: $('note-output'),
+        noteCount: $('note-count'),
+        noteLines: $('note-lines'),
+        live: $('live-status'),
+        reset: $('reset-button')
+      };
+
+      let segmenter = null;
+      try {
+        if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+          segmenter = new Intl.Segmenter('th', { granularity: 'grapheme' });
+        }
+      } catch (error) {
+        segmenter = null;
+      }
+
+      function countVisibleCharacters(text) {
+        if (text.length === 0) return 0;
+        if (segmenter) {
+          let count = 0;
+          for (const part of segmenter.segment(text)) {
+            if (part.segment.length > 0) count += 1;
+          }
+          return count;
+        }
+        return Array.from(text).length;
+      }
+
+      function countLines(text) {
+        if (text.length === 0) return 0;
+        return text.split(/\r\n|\r|\n/).length;
+      }
+
+      let resetTimer = 0;
+      function announce(message) {
+        window.clearTimeout(resetTimer);
+        els.live.textContent = '';
+        resetTimer = window.setTimeout(() => {
+          els.live.textContent = message;
+        }, 25);
+      }
+
+      function render() {
+        const shortText = els.shortInput.value;
+        const noteText = els.noteInput.value;
+
+        /* textContent only: typed markup is always displayed as plain text. */
+        els.shortOutput.textContent = shortText;
+        els.noteOutput.textContent = noteText;
+        els.shortCount.textContent = String(countVisibleCharacters(shortText));
+        els.noteCount.textContent = String(countVisibleCharacters(noteText));
+        els.noteLines.textContent = String(countLines(noteText));
+      }
+
+      els.shortInput.addEventListener('input', render);
+      els.noteInput.addEventListener('input', render);
+
+      els.reset.addEventListener('click', () => {
+        els.shortInput.value = '';
+        els.noteInput.value = '';
+        render();
+        announce('รีเซ็ตแล้ว: ล้างข้อความในช่องพิมพ์ทั้งสองและแผงตัวอย่างทั้งหมดแล้ว');
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

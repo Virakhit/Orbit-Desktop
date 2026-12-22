@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>04 Scroll · Orbit Offline Fixture</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="assets/theme.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">ข้ามไปยังเนื้อหา</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="index.html" aria-label="Orbit Offline Fixture Lab — กลับหน้าภาพรวม">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="36" height="36" focusable="false">
+            <ellipse cx="20" cy="20" rx="16" ry="7.5" fill="none" stroke="currentColor" stroke-width="2.2" transform="rotate(-28 20 20)"/>
+            <circle cx="20" cy="20" r="5.5" fill="currentColor"/>
+            <circle cx="34.1" cy="12.5" r="2.2" fill="#ffffff"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">ORBIT</span>
+          <span class="brand-sub">Offline Fixture Lab</span>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="เมนู fixture">
+        <a href="index.html">ภาพรวม</a>
+        <a href="click.html">Click</a>
+        <a href="typing.html">Typing</a>
+        <a href="select.html">Select</a>
+        <a href="scroll.html" aria-current="page">Scroll</a>
+        <a href="drag.html">Drag</a>
+      </nav>
+      <button class="reset-btn" id="reset-button" type="button" data-testid="reset">
+        <span class="reset-icon" aria-hidden="true">↺</span> รีเซ็ต
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">Fixture 04 <span class="sep">•</span> Scroll</p>
+        <h1>เลื่อนรายการ แล้วดูตำแหน่งกับเป้าหมาย</h1>
+        <p class="lede">กรอบรายการด้านล่างมี 30 แถวและเลื่อนภายในกรอบของตัวเอง แถวเป้าหมาย SC-30 อยู่ล่างสุด สถานะจะเปลี่ยนเมื่อเห็นแถวนั้นครบทั้งแถว</p>
+      </div>
+      <span class="offline-pill">ออฟไลน์ 100%</span>
+    </div>
+
+    <div class="hint-bar">
+      <span class="hint-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" focusable="false"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10"/></svg>
+      </span>
+      <p><strong>เมาส์หรือคีย์บอร์ด:</strong> หมุนล้อเมาส์ขณะชี้ในกรอบรายการ หรือลากแถบเลื่อนด้านข้าง • กด <kbd class="key">Tab</kbd> จนโฟกัสในกรอบ แล้วใช้ <kbd class="key">↓</kbd> <kbd class="key">Page Down</kbd> <kbd class="key">Page Up</kbd> <kbd class="key">Home</kbd> หรือ <kbd class="key">End</kbd> • ตรวจผลจากแผงตัวเลขด้านขวา</p>
+    </div>
+
+    <div class="scroll-layout">
+      <section class="panel scroll-panel" aria-labelledby="list-title">
+        <div class="panel-head">
+          <h2 id="list-title">รายการตัวอย่างที่เลื่อนได้</h2>
+          <span class="tag">30 แถว • เป้าหมายอยู่แถวสุดท้าย</span>
+        </div>
+
+        <div class="scroll-region" id="scroll-region" role="region" tabindex="0" aria-label="รายการตัวอย่างที่เลื่อนได้ 30 แถว เป้าหมาย SC-30 อยู่แถวสุดท้าย" data-testid="scroll-region">
+          <ol class="scroll-list">
+            <li class="scroll-row" data-row="1"><span class="row-no">01</span><span class="row-code">SC-01</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 01</span></li>
+            <li class="scroll-row" data-row="2"><span class="row-no">02</span><span class="row-code">SC-02</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 02</span></li>
+            <li class="scroll-row" data-row="3"><span class="row-no">03</span><span class="row-code">SC-03</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 03</span></li>
+            <li class="scroll-row" data-row="4"><span class="row-no">04</span><span class="row-code">SC-04</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 04</span></li>
+            <li class="scroll-row" data-row="5"><span class="row-no">05</span><span class="row-code">SC-05</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 05</span></li>
+            <li class="scroll-row" data-row="6"><span class="row-no">06</span><span class="row-code">SC-06</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 06</span></li>
+            <li class="scroll-row" data-row="7"><span class="row-no">07</span><span class="row-code">SC-07</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 07</span></li>
+            <li class="scroll-row" data-row="8"><span class="row-no">08</span><span class="row-code">SC-08</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 08</span></li>
+            <li class="scroll-row" data-row="9"><span class="row-no">09</span><span class="row-code">SC-09</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 09</span></li>
+            <li class="scroll-row" data-row="10"><span class="row-no">10</span><span class="row-code">SC-10</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 10</span></li>
+            <li class="scroll-row" data-row="11"><span class="row-no">11</span><span class="row-code">SC-11</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 11</span></li>
+            <li class="scroll-row" data-row="12"><span class="row-no">12</span><span class="row-code">SC-12</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 12</span></li>
+            <li class="scroll-row" data-row="13"><span class="row-no">13</span><span class="row-code">SC-13</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 13</span></li>
+            <li class="scroll-row" data-row="14"><span class="row-no">14</span><span class="row-code">SC-14</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 14</span></li>
+            <li class="scroll-row" data-row="15"><span class="row-no">15</span><span class="row-code">SC-15</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 15</span></li>
+            <li class="scroll-row" data-row="16"><span class="row-no">16</span><span class="row-code">SC-16</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 16</span></li>
+            <li class="scroll-row" data-row="17"><span class="row-no">17</span><span class="row-code">SC-17</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 17</span></li>
+            <li class="scroll-row" data-row="18"><span class="row-no">18</span><span class="row-code">SC-18</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 18</span></li>
+            <li class="scroll-row" data-row="19"><span class="row-no">19</span><span class="row-code">SC-19</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 19</span></li>
+            <li class="scroll-row" data-row="20"><span class="row-no">20</span><span class="row-code">SC-20</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 20</span></li>
+            <li class="scroll-row" data-row="21"><span class="row-no">21</span><span class="row-code">SC-21</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 21</span></li>
+            <li class="scroll-row" data-row="22"><span class="row-no">22</span><span class="row-code">SC-22</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 22</span></li>
+            <li class="scroll-row" data-row="23"><span class="row-no">23</span><span class="row-code">SC-23</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 23</span></li>
+            <li class="scroll-row" data-row="24"><span class="row-no">24</span><span class="row-code">SC-24</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 24</span></li>
+            <li class="scroll-row" data-row="25"><span class="row-no">25</span><span class="row-code">SC-25</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 25</span></li>
+            <li class="scroll-row" data-row="26"><span class="row-no">26</span><span class="row-code">SC-26</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 26</span></li>
+            <li class="scroll-row" data-row="27"><span class="row-no">27</span><span class="row-code">SC-27</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 27</span></li>
+            <li class="scroll-row" data-row="28"><span class="row-no">28</span><span class="row-code">SC-28</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 28</span></li>
+            <li class="scroll-row" data-row="29"><span class="row-no">29</span><span class="row-code">SC-29</span><span class="row-title">ตรวจรายการตัวอย่างลำดับที่ 29</span></li>
+            <li class="scroll-row is-target" id="scroll-target" data-row="30"><span class="row-no">30</span><span class="row-code">SC-30</span><span class="row-title">รายการเป้าหมาย — เลื่อนให้เห็นครบทั้งแถว</span><span class="row-target-badge">เป้าหมาย</span></li>
+          </ol>
+        </div>
+      </section>
+
+      <aside class="readout scroll-readout" aria-labelledby="scroll-readout-title">
+        <p class="readout-label">ผลลัพธ์ที่มองเห็น</p>
+        <h2 id="scroll-readout-title">ตำแหน่งการเลื่อน</h2>
+        <div class="scroll-top-row">
+          <output class="scroll-top-number" id="scroll-top" data-testid="scroll-top">0</output>
+          <span class="scroll-top-unit">px (scrollTop)</span>
+        </div>
+        <div class="progress-head">
+          <span>ความคืบหน้า</span>
+          <output id="scroll-percent" data-testid="scroll-percent">0%</output>
+        </div>
+        <progress class="scroll-progress" id="scroll-progress" data-testid="scroll-progress" max="100" value="0" aria-label="ความคืบหน้าการเลื่อน">0%</progress>
+        <dl class="readout-list">
+          <div>
+            <dt>เลื่อนได้สูงสุด</dt>
+            <dd><output id="scroll-max" data-testid="scroll-max">0</output> px</dd>
+          </div>
+          <div>
+            <dt>ความสูงเนื้อหา</dt>
+            <dd><output id="scroll-height" data-testid="scroll-height">0</output> px</dd>
+          </div>
+          <div>
+            <dt>ความสูงที่มองเห็น</dt>
+            <dd><output id="scroll-viewport" data-testid="scroll-viewport">0</output> px</dd>
+          </div>
+        </dl>
+        <div class="target-status" id="target-status" data-testid="target-status" data-found="false">
+          <span class="status-mark" id="target-status-mark" aria-hidden="true">○</span>
+          <span id="target-status-text">ยังไม่พบเป้าหมาย: เลื่อนลงเพื่อดู SC-30</span>
+        </div>
+        <p class="readout-hint">เป้าหมาย: แถว <strong>SC-30</strong> อยู่ล่างสุด • สถานะจะเปลี่ยนเมื่อเห็นแถวนี้ครบทั้งแถว<br>ตัวเลขพิกเซลขึ้นกับขนาดหน้าต่าง เบราว์เซอร์ และการซูม • “รีเซ็ต” จะเลื่อนกลับบนสุดทันที</p>
+      </aside>
+    </div>
+
+    <p id="live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
+
+  <footer class="site-footer">
+    <p>Orbit Desktop · Offline UI Fixture Lab — ข้อมูลตัวอย่างเพื่อการทดสอบเท่านั้น · ไม่ส่งข้อมูลออก · ไม่บันทึกสถานะ</p>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const $ = (id) => document.getElementById(id);
+      const region = $('scroll-region');
+      const target = $('scroll-target');
+      const els = {
+        top: $('scroll-top'),
+        percent: $('scroll-percent'),
+        progress: $('scroll-progress'),
+        max: $('scroll-max'),
+        height: $('scroll-height'),
+        viewport: $('scroll-viewport'),
+        status: $('target-status'),
+        statusMark: $('target-status-mark'),
+        statusText: $('target-status-text'),
+        live: $('live-status'),
+        reset: $('reset-button')
+      };
+
+      let lastFound = null;
+      let initialized = false;
+      let resetTimer = 0;
+
+      function announce(message) {
+        window.clearTimeout(resetTimer);
+        els.live.textContent = '';
+        resetTimer = window.setTimeout(() => {
+          els.live.textContent = message;
+        }, 25);
+      }
+
+      function renderTarget(found) {
+        els.status.dataset.found = found ? 'true' : 'false';
+        els.statusMark.textContent = found ? '✓' : '○';
+        els.statusText.textContent = found
+          ? 'พบเป้าหมายแล้ว: เห็น SC-30 ครบทั้งแถว'
+          : 'ยังไม่พบเป้าหมาย: เลื่อนลงเพื่อดู SC-30';
+      }
+
+      function sync() {
+        const contentHeight = region.scrollHeight;
+        const viewportHeight = region.clientHeight;
+        const maxScroll = Math.max(0, contentHeight - viewportHeight);
+        const top = Math.min(maxScroll, Math.max(0, region.scrollTop));
+        const percent = maxScroll > 0 ? Math.round((top / maxScroll) * 100) : 100;
+
+        els.top.textContent = String(Math.round(top));
+        els.percent.textContent = percent + '%';
+        els.progress.value = percent;
+        els.progress.textContent = percent + '%';
+        els.max.textContent = String(maxScroll);
+        els.height.textContent = String(contentHeight);
+        els.viewport.textContent = String(viewportHeight);
+
+        const box = region.getBoundingClientRect();
+        const row = target.getBoundingClientRect();
+        const found = row.height > 0 && row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+
+        if (found !== lastFound) {
+          lastFound = found;
+          renderTarget(found);
+          if (initialized) {
+            announce(found
+              ? 'พบรายการเป้าหมาย SC-30 ครบทั้งแถวแล้ว'
+              : 'ไม่พบรายการเป้าหมาย SC-30 ครบทั้งแถวในพื้นที่มองเห็น');
+          }
+        }
+      }
+
+      region.addEventListener('scroll', sync, { passive: true });
+      window.addEventListener('resize', sync);
+
+      els.reset.addEventListener('click', () => {
+        region.scrollTop = 0;
+        sync();
+        announce('รีเซ็ตแล้ว: เลื่อนรายการกลับด้านบนสุด ตำแหน่ง 0 px ความคืบหน้า 0% และยังไม่พบเป้าหมาย');
+      });
+
+      sync();
+      initialized = true;
+    })();
+  </script>
+</body>
+</html>

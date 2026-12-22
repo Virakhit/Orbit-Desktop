@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>05 Drag · Orbit Offline Fixture</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="assets/theme.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">ข้ามไปยังเนื้อหา</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="index.html" aria-label="Orbit Offline Fixture Lab — กลับหน้าภาพรวม">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="36" height="36" focusable="false">
+            <ellipse cx="20" cy="20" rx="16" ry="7.5" fill="none" stroke="currentColor" stroke-width="2.2" transform="rotate(-28 20 20)"/>
+            <circle cx="20" cy="20" r="5.5" fill="currentColor"/>
+            <circle cx="34.1" cy="12.5" r="2.2" fill="#ffffff"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">ORBIT</span>
+          <span class="brand-sub">Offline Fixture Lab</span>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="เมนู fixture">
+        <a href="index.html">ภาพรวม</a>
+        <a href="click.html">Click</a>
+        <a href="typing.html">Typing</a>
+        <a href="select.html">Select</a>
+        <a href="scroll.html">Scroll</a>
+        <a href="drag.html" aria-current="page">Drag</a>
+      </nav>
+      <button class="reset-btn" id="reset-button" type="button" data-testid="reset">
+        <span class="reset-icon" aria-hidden="true">↺</span> รีเซ็ต
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">Fixture 05 <span class="sep">•</span> Drag</p>
+        <h1>ลากการ์ดข้ามช่อง แล้วดูสรุปกระดาน</h1>
+        <p class="lede">ย้ายการ์ดตัวอย่างระหว่าง “รายการรอ” กับ “เสร็จแล้ว” ด้วยการลากเมาส์ หรือใช้แป้นพิมพ์แบบหยิบ–วาง ทุกการย้ายเปลี่ยนจำนวนและการ์ดในแต่ละช่องทันที</p>
+      </div>
+      <span class="offline-pill">ออฟไลน์ 100%</span>
+    </div>
+
+    <div class="hint-bar">
+      <span class="hint-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" focusable="false"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10"/></svg>
+      </span>
+      <p><strong>เมาส์หรือคีย์บอร์ด:</strong> กดที่การ์ดแล้วลากไปวางในอีกช่องหนึ่ง • หรือกด <kbd class="key">Tab</kbd> ไปยังการ์ด กด <kbd class="key">Space</kbd> หรือ <kbd class="key">Enter</kbd> เพื่อหยิบ แล้วกดอีกครั้งเพื่อวางในช่องที่ไฮไลต์ • <kbd class="key">Esc</kbd> ยกเลิก</p>
+    </div>
+
+    <div class="drag-layout">
+      <section class="panel board-panel" aria-labelledby="board-title">
+        <div class="panel-head">
+          <h2 id="board-title">กระดานตัวอย่าง</h2>
+          <span class="tag">ลากได้ทั้งเมาส์และแป้นพิมพ์</span>
+        </div>
+        <p class="board-help" id="drag-instructions">ลากการ์ดด้วยเมาส์ไปวางในช่อง “เสร็จแล้ว” หรือหยิบด้วย <kbd class="key">Space</kbd>/<kbd class="key">Enter</kbd> แล้ววางในช่องที่ไฮไลต์ • วางนอกช่องหรือกด <kbd class="key">Esc</kbd> = ยกเลิกโดยไม่เปลี่ยนกระดาน • การ์ดที่ย้ายจะต่อท้ายช่องปลายทาง</p>
+
+        <div class="board" id="board">
+          <section class="drop-zone zone-pending" data-drop-zone="pending" aria-labelledby="zone-pending-title">
+            <header class="zone-head">
+              <h3 id="zone-pending-title"><span class="zone-dot" aria-hidden="true"></span>รายการรอ</h3>
+              <span class="zone-count"><output id="count-pending" data-testid="count-pending">3</output> ใบ</span>
+            </header>
+            <ul class="drop-list" id="list-pending" data-empty="false" data-empty-text="ลากการ์ดมาวางที่นี่" aria-label="การ์ดในรายการรอ"></ul>
+          </section>
+
+          <section class="drop-zone zone-done" data-drop-zone="done" aria-labelledby="zone-done-title">
+            <header class="zone-head">
+              <h3 id="zone-done-title"><span class="zone-dot" aria-hidden="true"></span>เสร็จแล้ว</h3>
+              <span class="zone-count"><output id="count-done" data-testid="count-done">0</output> ใบ</span>
+            </header>
+            <ul class="drop-list" id="list-done" data-empty="true" data-empty-text="ลากการ์ดมาวางที่นี่" aria-label="การ์ดในช่องเสร็จแล้ว"></ul>
+          </section>
+        </div>
+      </section>
+
+      <aside class="drag-side">
+        <section class="readout drag-readout" aria-labelledby="drag-readout-title">
+          <p class="readout-label">ผลลัพธ์ที่มองเห็น</p>
+          <h2 id="drag-readout-title">สรุปกระดาน</h2>
+          <p class="readout-big"><output id="board-summary" data-testid="board-summary">รอ 3 ใบ • เสร็จแล้ว 0 ใบ</output></p>
+          <dl class="readout-list">
+            <div>
+              <dt>รายการรอ</dt>
+              <dd><output id="summary-pending" data-testid="summary-pending">A, B, C</output></dd>
+            </div>
+            <div>
+              <dt>เสร็จแล้ว</dt>
+              <dd><output id="summary-done" data-testid="summary-done">—</output></dd>
+            </div>
+            <div>
+              <dt>การย้ายล่าสุด</dt>
+              <dd><output id="summary-last" data-testid="summary-last">ยังไม่มีการย้าย</output></dd>
+            </div>
+          </dl>
+          <p class="readout-hint">ค่าเริ่มต้น: รายการรอ <strong>A, B, C</strong> • เสร็จแล้ว <strong>—</strong><br>เป้าหมายตัวอย่าง: ย้ายการ์ด <strong>B</strong> ไป “เสร็จแล้ว” • กด “รีเซ็ต” เพื่อคืนการ์ดทั้งสาม</p>
+        </section>
+      </aside>
+    </div>
+
+    <p id="live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
+
+  <footer class="site-footer">
+    <p>Orbit Desktop · Offline UI Fixture Lab — ข้อมูลตัวอย่างเพื่อการทดสอบเท่านั้น · ไม่ส่งข้อมูลออก · ไม่บันทึกสถานะ</p>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const $ = (id) => document.getElementById(id);
+      const board = $('board');
+      const els = {
+        lists: { pending: $('list-pending'), done: $('list-done') },
+        counts: { pending: $('count-pending'), done: $('count-done') },
+        boardSummary: $('board-summary'),
+        summaryPending: $('summary-pending'),
+        summaryDone: $('summary-done'),
+        summaryLast: $('summary-last'),
+        live: $('live-status'),
+        reset: $('reset-button')
+      };
+
+      const CARD_DATA = {
+        a: { code: 'A', title: 'ตรวจใบสรุปตัวอย่าง' },
+        b: { code: 'B', title: 'แนบป้ายชื่อตัวอย่าง' },
+        c: { code: 'C', title: 'ส่งอีเมลตัวอย่าง' }
+      };
+      const ZONE_ORDER = ['pending', 'done'];
+      const ZONE_LABELS = { pending: 'รายการรอ', done: 'เสร็จแล้ว' };
+      const OTHER_ZONE = { pending: 'done', done: 'pending' };
+      const INITIAL_STATE = { pending: ['a', 'b', 'c'], done: [] };
+      const DRAG_THRESHOLD = 5;
+
+      let state = freshState();
+      let lastMove = null;
+      let drag = null;
+      let keyboardLift = null;
+      let resetTimer = 0;
+
+      function freshState() {
+        return { pending: INITIAL_STATE.pending.slice(), done: INITIAL_STATE.done.slice() };
+      }
+
+      function announce(message) {
+        window.clearTimeout(resetTimer);
+        els.live.textContent = '';
+        resetTimer = window.setTimeout(() => {
+          els.live.textContent = message;
+        }, 25);
+      }
+
+      function zoneOfCard(id) {
+        return ZONE_ORDER.find((zone) => state[zone].includes(id)) || null;
+      }
+
+      function zoneElement(zone) {
+        return board.querySelector('[data-drop-zone="' + zone + '"]');
+      }
+
+      function cardElement(id) {
+        return board.querySelector('.drag-card[data-card-id="' + id + '"]');
+      }
+
+      function clearDropTargets() {
+        for (const zone of board.querySelectorAll('[data-drop-zone]')) {
+          zone.classList.remove('is-drop-target');
+        }
+      }
+
+      function markDropTarget(zone) {
+        const element = zoneElement(zone);
+        if (element) element.classList.add('is-drop-target');
+      }
+
+      function createCard(id) {
+        const data = CARD_DATA[id];
+        const card = document.createElement('li');
+        card.className = 'drag-card';
+        card.dataset.cardId = id;
+        card.tabIndex = 0;
+        card.setAttribute('role', 'button');
+        card.setAttribute('aria-pressed', 'false');
+        card.setAttribute('aria-roledescription', 'การ์ดที่ลากได้');
+        card.setAttribute('aria-label', 'การ์ด ' + data.code + ': ' + data.title);
+        card.setAttribute('aria-describedby', 'drag-instructions');
+        card.setAttribute('draggable', 'false');
+
+        const badge = document.createElement('span');
+        badge.className = 'card-code';
+        badge.setAttribute('aria-hidden', 'true');
+        badge.textContent = data.code;
+
+        const title = document.createElement('span');
+        title.className = 'card-title';
+        title.textContent = data.title;
+
+        const grip = document.createElement('span');
+        grip.className = 'card-grip';
+        grip.setAttribute('aria-hidden', 'true');
+
+        card.append(badge, title, grip);
+        return card;
+      }
+
+      function renderBoard() {
+        for (const zone of ZONE_ORDER) {
+          const list = els.lists[zone];
+          list.replaceChildren();
+          for (const id of state[zone]) {
+            list.appendChild(createCard(id));
+          }
+          list.dataset.empty = state[zone].length === 0 ? 'true' : 'false';
+          els.counts[zone].textContent = String(state[zone].length);
+        }
+
+        const pendingCodes = state.pending.map((id) => CARD_DATA[id].code).join(', ') || '—';
+        const doneCodes = state.done.map((id) => CARD_DATA[id].code).join(', ') || '—';
+        els.boardSummary.textContent = 'รอ ' + state.pending.length + ' ใบ • เสร็จแล้ว ' + state.done.length + ' ใบ';
+        els.summaryPending.textContent = pendingCodes;
+        els.summaryDone.textContent = doneCodes;
+        els.summaryLast.textContent = lastMove || 'ยังไม่มีการย้าย';
+      }
+
+      function moveCard(id, fromZone, toZone) {
+        if (fromZone === toZone) return;
+        const index = state[fromZone].indexOf(id);
+        if (index === -1) return;
+
+        state[fromZone].splice(index, 1);
+        state[toZone].push(id);
+        const code = CARD_DATA[id].code;
+        lastMove = code + ': ' + ZONE_LABELS[fromZone] + ' → ' + ZONE_LABELS[toZone];
+        renderBoard();
+
+        const movedCard = cardElement(id);
+        if (movedCard) movedCard.focus({ preventScroll: true });
+        announce('ย้ายการ์ด ' + code + ' ไปยัง “' + ZONE_LABELS[toZone] + '” แล้ว — ตอนนี้รอ ' + state.pending.length + ' ใบ เสร็จแล้ว ' + state.done.length + ' ใบ');
+      }
+
+      /* Pointer drag: a clone follows the pointer; the real card moves on drop. */
+
+      function startPointerTracking(event, card) {
+        if (drag) return;
+        if (keyboardLift) cancelKeyboardLift(false);
+        const id = card.dataset.cardId;
+        const zone = card.closest('[data-drop-zone]');
+        if (!zone || !CARD_DATA[id]) return;
+
+        event.preventDefault();
+        const rect = card.getBoundingClientRect();
+        drag = {
+          id,
+          card,
+          pointerId: event.pointerId,
+          sourceZone: zone.dataset.dropZone,
+          startX: event.clientX,
+          startY: event.clientY,
+          offsetX: event.clientX - rect.left,
+          offsetY: event.clientY - rect.top,
+          width: rect.width,
+          height: rect.height,
+          moved: false,
+          ghost: null,
+          hoverZone: null
+        };
+        try {
+          card.setPointerCapture(event.pointerId);
+        } catch (error) {
+          /* Capture is an enhancement; window listeners still receive the gesture. */
+        }
+        card.focus({ preventScroll: true });
+      }
+
+      function moveGhost(d, x, y) {
+        if (!d.ghost) return;
+        d.ghost.style.transform = 'translate3d(' + (x - d.offsetX) + 'px, ' + (y - d.offsetY) + 'px, 0) rotate(1.5deg)';
+      }
+
+      function beginVisualDrag(d, event) {
+        d.moved = true;
+        const ghost = d.card.cloneNode(true);
+        ghost.classList.remove('is-lifted', 'is-dragging');
+        ghost.classList.add('drag-ghost');
+        ghost.removeAttribute('tabindex');
+        ghost.removeAttribute('role');
+        ghost.removeAttribute('aria-pressed');
+        ghost.removeAttribute('aria-describedby');
+        ghost.removeAttribute('draggable');
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.style.width = d.width + 'px';
+        ghost.style.height = d.height + 'px';
+        ghost.style.left = '0px';
+        ghost.style.top = '0px';
+        document.body.appendChild(ghost);
+        d.ghost = ghost;
+
+        d.card.classList.add('is-dragging');
+        document.body.classList.add('is-dragging');
+        moveGhost(d, event.clientX, event.clientY);
+        announce('กำลังลากการ์ด ' + CARD_DATA[d.id].code + ' ไปยังช่องที่ต้องการ หรือปล่อยนอกช่องเพื่อยกเลิก');
+      }
+
+      function rawZoneAt(x, y) {
+        const element = document.elementFromPoint(x, y);
+        const zone = element && element.closest ? element.closest('[data-drop-zone]') : null;
+        return zone && board.contains(zone) ? zone.dataset.dropZone : null;
+      }
+
+      function updateHover(d, x, y) {
+        const rawZone = rawZoneAt(x, y);
+        const nextZone = rawZone && rawZone !== d.sourceZone ? rawZone : null;
+        if (nextZone === d.hoverZone) return;
+        clearDropTargets();
+        d.hoverZone = nextZone;
+        if (nextZone) markDropTarget(nextZone);
+      }
+
+      function cleanupPointerDrag(d) {
+        if (d.ghost && d.ghost.parentNode) {
+          d.ghost.parentNode.removeChild(d.ghost);
+        }
+        d.card.classList.remove('is-dragging');
+        document.body.classList.remove('is-dragging');
+        clearDropTargets();
+        try {
+          if (d.card.hasPointerCapture(d.pointerId)) {
+            d.card.releasePointerCapture(d.pointerId);
+          }
+        } catch (error) {
+          /* The browser may already have released capture. */
+        }
+        if (drag === d) drag = null;
+      }
+
+      function onPointerMove(event) {
+        const d = drag;
+        if (!d || event.pointerId !== d.pointerId) return;
+        if (!d.moved) {
+          const distance = Math.hypot(event.clientX - d.startX, event.clientY - d.startY);
+          if (distance < DRAG_THRESHOLD) return;
+          beginVisualDrag(d, event);
+        }
+        if (event.cancelable) event.preventDefault();
+        moveGhost(d, event.clientX, event.clientY);
+        updateHover(d, event.clientX, event.clientY);
+      }
+
+      function finishPointerDrag(event, cancelled) {
+        const d = drag;
+        if (!d || event.pointerId !== d.pointerId) return;
+        const rawZone = cancelled ? null : rawZoneAt(event.clientX, event.clientY);
+        const wasMoved = d.moved;
+        const code = CARD_DATA[d.id].code;
+        cleanupPointerDrag(d);
+
+        if (!wasMoved) return;
+
+        if (!cancelled && rawZone && rawZone !== d.sourceZone) {
+          moveCard(d.id, d.sourceZone, rawZone);
+          return;
+        }
+
+        const card = cardElement(d.id);
+        if (card) card.focus({ preventScroll: true });
+        if (cancelled) {
+          announce('ยกเลิกการลากการ์ด ' + code + ' แล้ว การ์ดยังอยู่ในตำแหน่งเดิม');
+        } else if (rawZone === d.sourceZone) {
+          announce('ไม่ได้ย้ายการ์ด ' + code + ': ปล่อยในช่องเดิม การ์ดยังอยู่ที่เดิม');
+        } else {
+          announce('ยกเลิกการลากการ์ด ' + code + ': ปล่อยนอกช่องเป้าหมาย การ์ดกลับไปตำแหน่งเดิม');
+        }
+      }
+
+      function cancelPointerDrag(message) {
+        const d = drag;
+        if (!d) return;
+        const code = CARD_DATA[d.id].code;
+        cleanupPointerDrag(d);
+        const card = cardElement(d.id);
+        if (card) card.focus({ preventScroll: true });
+        if (message) announce(message.replace('{card}', code));
+      }
+
+      board.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || event.isPrimary === false) return;
+        const card = event.target.closest ? event.target.closest('.drag-card') : null;
+        if (!card || !board.contains(card)) return;
+        startPointerTracking(event, card);
+      });
+
+      window.addEventListener('pointermove', onPointerMove, { passive: false });
+      window.addEventListener('pointerup', (event) => finishPointerDrag(event, false));
+      window.addEventListener('pointercancel', (event) => finishPointerDrag(event, true));
+
+      /* Keyboard pick-up, move to the other zone, drop, or cancel. */
+
+      function startKeyboardLift(id, card) {
+        if (drag || keyboardLift || !CARD_DATA[id]) return;
+        const sourceZone = zoneOfCard(id);
+        if (!sourceZone) return;
+        const targetZone = OTHER_ZONE[sourceZone];
+        keyboardLift = { id, card, sourceZone, targetZone };
+        card.classList.add('is-lifted');
+        card.setAttribute('aria-pressed', 'true');
+        clearDropTargets();
+        markDropTarget(targetZone);
+        announce('หยิบการ์ด ' + CARD_DATA[id].code + ' แล้ว ช่องเป้าหมายคือ “' + ZONE_LABELS[targetZone] + '” กด Space หรือ Enter เพื่อวาง หรือ Esc เพื่อยกเลิก');
+      }
+
+      function endKeyboardLiftVisual(lift) {
+        lift.card.classList.remove('is-lifted');
+        lift.card.setAttribute('aria-pressed', 'false');
+        clearDropTargets();
+      }
+
+      function cancelKeyboardLift(withAnnouncement) {
+        const lift = keyboardLift;
+        if (!lift) return;
+        endKeyboardLiftVisual(lift);
+        keyboardLift = null;
+        if (withAnnouncement) {
+          announce('ยกเลิกการยกการ์ด ' + CARD_DATA[lift.id].code + ' แล้ว การ์ดยังอยู่ในตำแหน่งเดิม');
+        }
+      }
+
+      function completeKeyboardDrop() {
+        const lift = keyboardLift;
+        if (!lift) return;
+        endKeyboardLiftVisual(lift);
+        keyboardLift = null;
+        moveCard(lift.id, lift.sourceZone, lift.targetZone);
+      }
+
+      board.addEventListener('keydown', (event) => {
+        const card = event.target.closest ? event.target.closest('.drag-card') : null;
+        if (!card || !board.contains(card) || drag) return;
+        const id = card.dataset.cardId;
+        const key = event.key;
+
+        if (key === ' ' || key === 'Spacebar' || key === 'Enter') {
+          event.preventDefault();
+          if (event.repeat) return;
+          if (keyboardLift && keyboardLift.id !== id) {
+            cancelKeyboardLift(false);
+          }
+          if (!keyboardLift) {
+            startKeyboardLift(id, card);
+          } else {
+            completeKeyboardDrop();
+          }
+          return;
+        }
+
+        if (key === 'Escape' || key === 'Esc') {
+          if (keyboardLift) {
+            event.preventDefault();
+            cancelKeyboardLift(true);
+          }
+          return;
+        }
+
+        if (key === 'Tab' && keyboardLift) {
+          cancelKeyboardLift(false);
+        }
+      });
+
+      board.addEventListener('focusout', (event) => {
+        if (keyboardLift && event.target === keyboardLift.card) {
+          cancelKeyboardLift(false);
+        }
+      });
+
+      document.addEventListener('pointerdown', (event) => {
+        if (!keyboardLift) return;
+        const target = event.target;
+        const onCard = target && target.closest ? target.closest('.drag-card') : null;
+        if (!onCard) cancelKeyboardLift(false);
+      }, true);
+
+      window.addEventListener('keydown', (event) => {
+        if (drag && (event.key === 'Escape' || event.key === 'Esc')) {
+          event.preventDefault();
+          cancelPointerDrag('ยกเลิกการลากการ์ด {card} แล้ว การ์ดยังอยู่ในตำแหน่งเดิม');
+        }
+      });
+
+      window.addEventListener('blur', () => {
+        if (drag) cancelPointerDrag(null);
+        if (keyboardLift) cancelKeyboardLift(false);
+      });
+
+      els.reset.addEventListener('click', () => {
+        if (drag) cancelPointerDrag(null);
+        if (keyboardLift) cancelKeyboardLift(false);
+        state = freshState();
+        lastMove = null;
+        renderBoard();
+        announce('รีเซ็ตแล้ว: การ์ด A, B, C กลับไปที่รายการรอ ช่องเสร็จแล้วว่าง และล้างการย้ายล่าสุดแล้ว');
+      });
+
+      renderBoard();
+    })();
+  </script>
+</body>
+</html>

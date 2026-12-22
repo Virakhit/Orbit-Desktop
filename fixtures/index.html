@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>Orbit Desktop — Offline UI Fixtures</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="assets/theme.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">ข้ามไปยังเนื้อหา</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="index.html" aria-label="Orbit Offline Fixture Lab — กลับหน้าภาพรวม">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="36" height="36" focusable="false">
+            <ellipse cx="20" cy="20" rx="16" ry="7.5" fill="none" stroke="currentColor" stroke-width="2.2" transform="rotate(-28 20 20)"/>
+            <circle cx="20" cy="20" r="5.5" fill="currentColor"/>
+            <circle cx="34.1" cy="12.5" r="2.2" fill="#ffffff"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">ORBIT</span>
+          <span class="brand-sub">Offline Fixture Lab</span>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="เมนู fixture">
+        <a href="index.html" aria-current="page">ภาพรวม</a>
+        <a href="click.html">Click</a>
+        <a href="typing.html">Typing</a>
+        <a href="select.html">Select</a>
+        <a href="scroll.html">Scroll</a>
+        <a href="drag.html">Drag</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-content">
+        <p class="hero-kicker">Orbit Desktop · Offline UI Fixtures</p>
+        <h1 id="hero-title">ชุดทดสอบ UI แบบออฟไลน์<br>สำหรับงานตรวจผลผ่านหน้าจอ</h1>
+        <p class="hero-lede">เป้าหมายทดสอบ 5 ทักษะ ได้แก่ คลิก พิมพ์ เลือก เลื่อน และลาก ทุกหน้าทำงานจากไฟล์ในเครื่องโดยตรง มีผลลัพธ์ที่มองเห็นได้ และมีปุ่มรีเซ็ตให้เริ่มรอบใหม่ได้เสมอ</p>
+        <div class="hero-badges" aria-label="คุณสมบัติของชุดทดสอบ">
+          <span class="badge-soft">ไม่ต้องใช้ server</span>
+          <span class="badge-soft">ไม่ต้องติดตั้ง dependency</span>
+          <span class="badge-soft">ไม่โหลด asset ภายนอก</span>
+          <span class="badge-soft">ไม่ส่งข้อมูลออก</span>
+        </div>
+      </div>
+      <svg class="hero-orbit" viewBox="0 0 360 360" aria-hidden="true" focusable="false">
+        <defs>
+          <radialGradient id="hero-planet" cx="35%" cy="30%" r="75%">
+            <stop offset="0" stop-color="#d8fff6"/>
+            <stop offset="0.55" stop-color="#62eccd"/>
+            <stop offset="1" stop-color="#1c8d9b"/>
+          </radialGradient>
+        </defs>
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <ellipse cx="180" cy="180" rx="164" ry="70" transform="rotate(-24 180 180)" opacity="0.28"/>
+          <ellipse cx="180" cy="180" rx="148" ry="54" transform="rotate(32 180 180)" opacity="0.22"/>
+          <ellipse cx="180" cy="180" rx="112" ry="112" opacity="0.15" stroke-dasharray="3 9"/>
+        </g>
+        <circle cx="180" cy="180" r="68" fill="url(#hero-planet)" opacity="0.95"/>
+        <ellipse cx="180" cy="180" rx="108" ry="38" transform="rotate(-24 180 180)" fill="none" stroke="#07172c" stroke-width="8" opacity="0.36"/>
+        <ellipse cx="180" cy="180" rx="164" ry="70" transform="rotate(-24 180 180)" fill="none" stroke="#9effeb" stroke-width="1.8" opacity="0.65"/>
+        <circle cx="324" cy="118" r="7" fill="#ffffff" opacity="0.96"/>
+        <circle cx="73" cy="248" r="4.5" fill="#62eccd" opacity="0.96"/>
+        <circle cx="258" cy="260" r="3" fill="#a9fff0" opacity="0.8"/>
+      </svg>
+    </section>
+
+    <nav class="fixture-grid" aria-label="เลือก fixture">
+      <a class="fixture-card" href="click.html">
+        <span class="fixture-card-top">
+          <span class="fixture-num">01</span>
+          <span class="fixture-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M5 3.5l12.5 8.2-5.4 1.2 2.9 6.1-2.5 1.2-2.9-6.1-4.6 3.1z"/></svg>
+          </span>
+        </span>
+        <h2 class="fixture-title">คลิกปุ่มและดูผล</h2>
+        <p class="fixture-en">Click</p>
+        <p class="fixture-desc">กดปุ่มเพิ่ม–ลดคะแนนและสลับไฟตัวอย่าง แล้วอ่านค่าที่เปลี่ยนกับบันทึกกิจกรรม</p>
+        <span class="fixture-go">เปิด fixture <span class="arrow" aria-hidden="true">→</span></span>
+      </a>
+
+      <a class="fixture-card fixture-card--teal" href="typing.html">
+        <span class="fixture-card-top">
+          <span class="fixture-num">02</span>
+          <span class="fixture-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6 9.5h1M9.5 9.5h1M13 9.5h1M16.5 9.5h1M7 14.5h10"/></svg>
+          </span>
+        </span>
+        <h2 class="fixture-title">พิมพ์แล้วเห็นข้อความ</h2>
+        <p class="fixture-en">Typing</p>
+        <p class="fixture-desc">พิมพ์ข้อความสั้นและหลายบรรทัด ดูข้อความที่สะท้อนกลับแบบตรงทุกตัวอักษรพร้อมจำนวนที่อัปเดต</p>
+        <span class="fixture-go">เปิด fixture <span class="arrow" aria-hidden="true">→</span></span>
+      </a>
+
+      <a class="fixture-card fixture-card--amber" href="select.html">
+        <span class="fixture-card-top">
+          <span class="fixture-num">03</span>
+          <span class="fixture-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M9.5 6h10.5M9.5 12h10.5M9.5 18h10.5"/><path d="M3.5 6l1.6 1.5L7.6 4.8M3.5 12l1.6 1.5 2.5-2.7M3.5 18l1.6 1.5 2.5-2.7"/></svg>
+          </span>
+        </span>
+        <h2 class="fixture-title">เลือกตัวเลือกแล้วตรวจสรุป</h2>
+        <p class="fixture-en">Select</p>
+        <p class="fixture-desc">เลือกรายการจากดรอปดาวน์ ตัวเลือกความสำคัญแบบเลือกหนึ่งรายการ และช่องทำเครื่องหมายหลายรายการ แล้วอ่านสรุปที่เลือก</p>
+        <span class="fixture-go">เปิด fixture <span class="arrow" aria-hidden="true">→</span></span>
+      </a>
+
+      <a class="fixture-card fixture-card--teal" href="scroll.html">
+        <span class="fixture-card-top">
+          <span class="fixture-num">04</span>
+          <span class="fixture-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="7" y="2.5" width="10" height="19" rx="5"/><path d="M12 6.5V10"/></svg>
+          </span>
+        </span>
+        <h2 class="fixture-title">เลื่อนจนพบรายการเป้าหมาย</h2>
+        <p class="fixture-en">Scroll</p>
+        <p class="fixture-desc">เลื่อนรายการตัวอย่าง 30 แถว อ่านค่าตำแหน่งและความคืบหน้า แล้วดูว่าเมื่อใดพบแถว SC-30 ครบทั้งแถว</p>
+        <span class="fixture-go">เปิด fixture <span class="arrow" aria-hidden="true">→</span></span>
+      </a>
+
+      <a class="fixture-card" href="drag.html">
+        <span class="fixture-card-top">
+          <span class="fixture-num">05</span>
+          <span class="fixture-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M12 3v18M3 12h18"/><path d="M9.2 5.8L12 3l2.8 2.8M9.2 18.2L12 21l2.8-2.8M5.8 9.2L3 12l2.8 2.8M18.2 9.2L21 12l-2.8 2.8"/></svg>
+          </span>
+        </span>
+        <h2 class="fixture-title">ลากการ์ดข้ามช่อง</h2>
+        <p class="fixture-en">Drag</p>
+        <p class="fixture-desc">ย้ายการ์ดตัวอย่างระหว่าง “รายการรอ” กับ “เสร็จแล้ว” ด้วยเมาส์ หรือใช้แป้นพิมพ์แบบหยิบ–วาง แล้วตรวจสรุปกระดาน</p>
+        <span class="fixture-go">เปิด fixture <span class="arrow" aria-hidden="true">→</span></span>
+      </a>
+    </nav>
+
+    <div class="hub-notes">
+      <section class="panel hub-note" aria-labelledby="howto-title">
+        <p class="kicker">Start here</p>
+        <h2 id="howto-title">เริ่มรอบทดสอบอย่างไร</h2>
+        <ol class="hub-steps">
+          <li>เปิดหน้านี้จากไฟล์ในเครื่อง แล้วเลือกการ์ดของทักษะที่ต้องการทดสอบ</li>
+          <li>ทุกหน้าเริ่มจากสถานะตั้งต้นเดียวกัน ใช้เฉพาะข้อมูลตัวอย่าง และอ่านผลได้จากแผง “ผลลัพธ์ที่มองเห็น”</li>
+          <li>เทียบกับผลที่คาดหวังใน <code>README.md</code> แล้วกดปุ่ม <strong>รีเซ็ต</strong> มุมขวาบนก่อนเริ่มรอบซ้ำ</li>
+        </ol>
+      </section>
+
+      <section class="panel hub-note" aria-labelledby="data-title">
+        <p class="kicker">Synthetic data only</p>
+        <h2 id="data-title">ข้อมูลตัวอย่างและขอบเขต</h2>
+        <p>ทุกชื่อ รายการ ตัวเลข และข้อความเป็นข้อมูลสมมติสำหรับทดสอบ UI ไม่ใช่ข้อมูลจริง และไม่ควรพิมพ์ข้อมูลจริงลงในช่องข้อความ</p>
+        <div class="sample-strip" aria-label="ตัวอย่างบันทึกสมมติ">
+          <span>Orbit Test A</span><span>2026-01-01</span><span>42 USD</span>
+        </div>
+        <p class="fine-print">ไม่มีการเรียกเครือข่าย ไม่ใช้คุกกี้หรือที่เก็บข้อมูลถาวร ไม่มีฟิลด์รหัสผ่านหรือข้อมูลรับรอง และไม่โหลด asset ภายนอก</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>Orbit Desktop · Offline UI Fixture Lab — ข้อมูลตัวอย่างเพื่อการทดสอบเท่านั้น · ไม่ส่งข้อมูลออก · ไม่บันทึกสถานะ</p>
+  </footer>
+</body>
+</html>
