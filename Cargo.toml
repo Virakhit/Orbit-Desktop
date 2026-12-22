@@ -1,0 +1,6 @@
+[package]
+name = "orbit-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Rust scaffold for the Orbit Desktop Windows AI assistant"
+license = "MIT"
