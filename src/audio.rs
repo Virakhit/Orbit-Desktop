@@ -5,6 +5,8 @@
 //! invokes a real transcriber, persists audio, or sends audio over the
 //! network. No microphone or transcription backend ships with this crate.
 
+pub mod live;
+
 use std::fmt;
 
 /// In-memory mono or interleaved PCM samples from one capture.
