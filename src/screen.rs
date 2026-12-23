@@ -920,6 +920,32 @@ mod tests {
     }
 
     #[test]
+    fn contains_rect_characterizes_empty_rectangle_behavior() {
+        let outer = Rect::new(0, 0, 10, 10);
+        let empty_inside = Rect::new(5, 5, 0, 0);
+        let zero_width_at_right_edge = Rect::new(10, 0, 0, 10);
+        let empty_at_bottom_right_corner = Rect::new(10, 10, 0, 0);
+        let empty_outside = Rect::new(11, 5, 0, 0);
+
+        // Characterization of the current contract gap: `contains` and
+        // `intersects` exclude empty rectangles and right/bottom edges, while
+        // `contains_rect` neither rejects empty operands nor applies the
+        // half-open right/bottom boundary to a zero-area operand.
+        assert!(empty_inside.is_empty());
+        assert!(zero_width_at_right_edge.is_empty());
+        assert!(empty_at_bottom_right_corner.is_empty());
+        assert!(outer.contains_rect(empty_inside));
+        assert!(outer.contains_rect(zero_width_at_right_edge));
+        assert!(outer.contains_rect(empty_at_bottom_right_corner));
+        assert!(!outer.contains_rect(empty_outside));
+        assert!(empty_inside.contains_rect(empty_inside));
+        assert!(!empty_inside.contains(Point::new(5, 5)));
+        assert!(!outer.intersects(empty_inside));
+        assert!(!outer.contains(Point::new(10, 0)));
+        assert!(!outer.contains(Point::new(10, 10)));
+    }
+
+    #[test]
     fn display_scale_validates_and_reports_percentages() {
         assert_eq!(DisplayScale::default(), DisplayScale::DEFAULT);
         assert_eq!(DisplayScale::DEFAULT.dpi(), 96);
@@ -1072,6 +1098,56 @@ mod tests {
             scale(1).pixel_rect_to_dip_rect(Rect::new(i32::MAX / 96, 0, 1, 1)),
             None
         );
+    }
+
+    #[test]
+    fn wide_local_extent_characterizes_topology_and_conversion_divergence() {
+        let width = 2_147_484_647_u32;
+        let bounds = Rect::new(-1000, 0, width, 1);
+        let wide_display = DisplayInfo {
+            id: DisplayId(1),
+            bounds,
+            work_area: bounds,
+            scale: DisplayScale::DEFAULT,
+            is_primary: true,
+        };
+
+        // Characterization of the current contract gap: topology validation
+        // accepts a display whose virtual edges fit i32, even though its
+        // local extent is wider than i32::MAX. The edge-checked conversion
+        // helpers then disagree about the same display-local rectangle.
+        assert_eq!(
+            i64::from(bounds.x) + i64::from(bounds.width),
+            i64::from(i32::MAX)
+        );
+        let topology = DisplayTopology::new(vec![wide_display])
+            .expect("virtual edges fit i32 even though the local right edge does not");
+        let display = topology
+            .display(DisplayId(1))
+            .expect("fixture display is present");
+        let local = Rect::new(0, 0, width, 1);
+        assert!(
+            i64::from(local.x) + i64::from(local.width) > i64::from(i32::MAX),
+            "fixture local extent must exceed i32::MAX"
+        );
+
+        let resolved = topology
+            .resolve_capture_target(&CaptureTarget::Display(DisplayId(1)))
+            .expect("mock/control-plane display target resolves");
+        assert_eq!(resolved.local_pixels, local);
+        assert_eq!(resolved.virtual_pixels, bounds);
+        assert_eq!(display.local_rect_to_virtual(local), Some(bounds));
+        assert_eq!(
+            display.local_dip_rect_to_virtual(local),
+            None,
+            "100% scaling still fails because the intermediate local pixel edge exceeds i32"
+        );
+        assert_eq!(
+            DisplayScale::DEFAULT.dip_rect_to_pixel_rect(local),
+            None
+        );
+        assert_eq!(display.virtual_rect_to_local(bounds), None);
+        assert_eq!(display.virtual_rect_to_local_dip(bounds), None);
     }
 
     #[test]

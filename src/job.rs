@@ -270,6 +270,11 @@ impl Job {
     /// Changes already made are kept; this method only updates the status.
     /// Cleanup is marked pending again because resumed work can hold input and
     /// create temporary resources again.
+    ///
+    /// This is the job-vocabulary rule only: `Job` neither stores nor restores
+    /// permission state. A higher-level runtime may end job-scoped permissions
+    /// when stopping and reject in-place resume of a stopped job; that policy
+    /// must be enforced before calling this method.
     pub fn resume(&mut self) -> Result<(), TransitionError> {
         match self.status {
             JobStatus::WaitingForUser | JobStatus::Paused | JobStatus::Stopped => {
@@ -601,6 +606,17 @@ mod tests {
         job_with_cleanup(status, canonical_cleanup_complete(status))
     }
 
+    fn stopped_job_after_cleanup() -> Job {
+        let mut job = sample_job();
+        job.start().expect("queued job should start");
+        job.request_stop().expect("running job should begin stopping");
+        job.mark_cleanup_complete();
+        job.finish_stop().expect("cleaned-up stopping job should stop");
+        assert_eq!(job.status(), JobStatus::Stopped);
+        assert!(job.cleanup_complete);
+        job
+    }
+
     fn assert_rejected(
         job: &mut Job,
         to: JobStatus,
@@ -908,6 +924,71 @@ mod tests {
             assert!(!job.cleanup_complete, "resume must require fresh cleanup");
             assert_cleanup_pending(&mut job, JobStatus::Completed, Job::complete);
         }
+    }
+
+    #[test]
+    fn resume_from_stopped_rearms_cleanup_before_any_cleanup_gated_transition() {
+        let mut job = stopped_job_after_cleanup();
+        let before_resume = job.clone();
+
+        // Job-layer contract snapshot: `Stopped` is nonterminal here and an
+        // explicit user request may resume it. `Runtime` applies a stricter
+        // job-scoped permission policy and rejects in-place resume of a stopped
+        // job; permission state is outside `Job`.
+        job.resume()
+            .expect("stopped job should remain resumable at the job layer");
+        assert_eq!(job.status(), JobStatus::Running);
+        assert!(!job.cleanup_complete, "resume must rearm cleanup");
+        assert_eq!(job.id, before_resume.id);
+        assert_eq!(job.request, before_resume.request);
+
+        // The acknowledgement that allowed Stopped must not authorize any
+        // outcome or safe state on the resumed run.
+        assert_cleanup_pending(&mut job, JobStatus::WaitingForUser, Job::wait_for_user);
+        assert_cleanup_pending(&mut job, JobStatus::Paused, Job::pause);
+        assert_cleanup_pending(&mut job, JobStatus::Completed, Job::complete);
+        assert_cleanup_pending(&mut job, JobStatus::Failed, Job::fail);
+        assert_invalid(&mut job, JobStatus::Stopped, Job::finish_stop);
+        assert_invalid(&mut job, JobStatus::Cancelled, Job::cancel);
+        assert_invalid(&mut job, JobStatus::Running, Job::start);
+        assert_invalid(&mut job, JobStatus::Running, Job::resume);
+        assert_eq!(job.status(), JobStatus::Running);
+        assert!(!job.cleanup_complete);
+    }
+
+    #[test]
+    fn resumed_stopped_job_requires_fresh_cleanup_for_completion_and_a_later_stop() {
+        let mut completing = stopped_job_after_cleanup();
+        completing.resume().expect("stopped job should resume");
+        assert_cleanup_pending(&mut completing, JobStatus::Completed, Job::complete);
+        completing.mark_cleanup_complete();
+        completing
+            .complete()
+            .expect("fresh cleanup acknowledgement should permit completion");
+        assert_eq!(completing.status(), JobStatus::Completed);
+        assert!(completing.status().is_terminal());
+        assert_all_operations_rejected(&mut completing);
+
+        let mut stopped_again = stopped_job_after_cleanup();
+        stopped_again.resume().expect("stopped job should resume");
+        stopped_again.mark_cleanup_complete();
+        stopped_again
+            .request_stop()
+            .expect("resumed job should accept another stop request");
+        assert_eq!(stopped_again.status(), JobStatus::Stopping);
+        assert!(
+            !stopped_again.cleanup_complete,
+            "a new stop must discard prior cleanup acknowledgement"
+        );
+        assert_cleanup_pending(&mut stopped_again, JobStatus::Stopped, Job::finish_stop);
+        assert_eq!(stopped_again.status(), JobStatus::Stopping);
+
+        stopped_again.mark_cleanup_complete();
+        stopped_again
+            .finish_stop()
+            .expect("fresh cleanup acknowledgement should permit Stopped again");
+        assert_eq!(stopped_again.status(), JobStatus::Stopped);
+        assert!(!stopped_again.status().is_terminal());
     }
 
     #[test]

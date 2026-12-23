@@ -4,9 +4,12 @@
 //! deterministic in-process mock for tests. Real provider adapters, endpoints,
 //! credential handling, and network I/O are not implemented here.
 
+use std::cell::Cell;
+use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::fmt;
 
-use crate::input::ActionProposal;
+use crate::input::{validate_proposal, ActionProposal, InputValidationError};
 use crate::job::JobId;
 
 /// Identifies a provider that Orbit can be configured to use.
@@ -490,6 +493,332 @@ impl Provider for MockProvider {
     }
 
     fn complete(&mut self, _request: ModelRequest) -> Result<ModelReply, Self::Error> {
+        Ok(self.reply.clone())
+    }
+}
+
+/// A scripted failure returned by [`CheckedMockProvider`].
+///
+/// These values are offline test inputs only. They stand in for failure
+/// categories a real adapter might report, but the mock performs no network
+/// I/O, reads no credentials, inspects no endpoint, and infers nothing about
+/// any real provider or account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MockProviderFault {
+    /// The offline exchange reports an authentication/authorization rejection.
+    AuthenticationRejected,
+    /// The offline exchange reports a rate-limit rejection.
+    RateLimited,
+    /// The offline exchange reports a timeout.
+    Timeout,
+    /// The offline exchange reports a disconnected transport.
+    Disconnected,
+    /// The offline exchange reports a server-side error.
+    ServerError,
+}
+
+impl fmt::Display for MockProviderFault {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::AuthenticationRejected => "mock provider rejected authentication",
+            Self::RateLimited => "mock provider rate-limited the request",
+            Self::Timeout => "mock provider request timed out",
+            Self::Disconnected => "mock provider connection was disconnected",
+            Self::ServerError => "mock provider returned a server error",
+        })
+    }
+}
+
+/// Why a supplied [`ModelReply`] failed offline shape validation.
+///
+/// This is not wire parsing or proof that a real reply is well formed. It
+/// checks only the typed data already present in a [`ModelReply`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MalformedReply {
+    /// The reply has no non-whitespace text and no proposed actions.
+    Empty,
+    /// A proposed action at `index` failed [`validate_proposal`].
+    InvalidProposal {
+        /// Zero-based position in [`ModelReply::proposed_actions`].
+        index: usize,
+        /// Shape error reported by the existing action validation.
+        error: InputValidationError,
+    },
+}
+
+impl fmt::Display for MalformedReply {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("reply has no text and no proposed actions"),
+            Self::InvalidProposal { index, error } => {
+                write!(
+                    formatter,
+                    "invalid proposed action at index {}: {}",
+                    index, error
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for MalformedReply {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidProposal { error, .. } => Some(error),
+            Self::Empty => None,
+        }
+    }
+}
+
+/// Explicit failure returned by [`CheckedMockProvider`].
+///
+/// Every variant is produced from caller-supplied fixture data and local
+/// checks. It carries no reply text, screen image, credential, or endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MockProviderError {
+    /// The request's provider/model pair is not in this mock's own offering.
+    SelectionNotOffered(ProviderSelection),
+    /// The selected model needs `capability` but its resolved report is not
+    /// [`CapabilityStatus::Verified`]. Missing, unverified, conflicting, and
+    /// unsupported reports all produce this error.
+    CapabilityMismatch {
+        /// Capability required by the request or supplied reply.
+        capability: ModelCapability,
+        /// Resolved report explaining the status; its detail is preserved
+        /// here rather than echoed in error text.
+        report: CapabilityReport,
+    },
+    /// The supplied reply failed offline shape validation and was not
+    /// returned as a success.
+    MalformedReply(MalformedReply),
+    /// A queued fault was returned before the supplied reply.
+    Injected(MockProviderFault),
+}
+
+impl fmt::Display for MockProviderError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SelectionNotOffered(selection) => write!(
+                formatter,
+                "mock provider does not offer provider {:?} model {:?}",
+                selection.provider.0, selection.model.0
+            ),
+            Self::CapabilityMismatch { capability, report } => write!(
+                formatter,
+                "selected model does not have a verified {} capability: {}",
+                capability_name(*capability),
+                status_name(report.status)
+            ),
+            Self::MalformedReply(error) => write!(formatter, "malformed model reply: {}", error),
+            Self::Injected(fault) => fmt::Display::fmt(fault, formatter),
+        }
+    }
+}
+
+impl std::error::Error for MockProviderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::MalformedReply(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+fn capability_name(capability: ModelCapability) -> &'static str {
+    match capability {
+        ModelCapability::ImageInput => "image input",
+        ModelCapability::ActionProposals => "action proposal",
+    }
+}
+
+fn status_name(status: CapabilityStatus) -> &'static str {
+    match status {
+        CapabilityStatus::Verified => "verified",
+        CapabilityStatus::Unsupported => "unsupported",
+        CapabilityStatus::Unverified => "unverified",
+    }
+}
+
+/// Offline provider double that rejects capability mismatches, malformed
+/// replies, unknown selections, and scripted faults explicitly.
+///
+/// Unlike [`MockProvider`], which always returns its supplied reply unchanged
+/// and has `Error = Infallible`, this opt-in double implements the same
+/// [`Provider`] port with [`MockProviderError`]. Each `complete` call:
+///
+/// 1. Rejects a selection that is not in this mock's offering.
+/// 2. Rejects a request containing images unless the selected model's
+///    `ImageInput` report resolves to [`CapabilityStatus::Verified`].
+/// 3. Returns the next queued [`MockProviderFault`], if any, without
+///    validating or returning the reply. A rejected preflight does not consume
+///    a queued fault.
+/// 4. Rejects a supplied reply containing proposed actions unless the selected
+///    model's `ActionProposals` report resolves to `Verified`.
+/// 5. Rejects an empty reply or a reply whose proposed actions fail
+///    [`validate_proposal`].
+///
+/// It also returns a queued fault from `models` instead of the supplied
+/// catalog. Failures never change the mock's catalog or reply.
+///
+/// This is an offline test double, not a provider adapter. It performs no
+/// network I/O, reads no credentials, checks no endpoint, and never probes a
+/// provider. Every capability report and fault is caller-supplied fixture
+/// data; `Verified` here is not evidence about any real provider or model.
+/// The mock also neither enforces image-sharing consent nor executes proposed
+/// actions; callers still need those separate controls.
+#[derive(Clone)]
+pub struct CheckedMockProvider {
+    provider_id: ProviderId,
+    models: Vec<ModelInfo>,
+    reply: ModelReply,
+    next_models_fault: Cell<Option<MockProviderFault>>,
+    next_complete_faults: VecDeque<MockProviderFault>,
+    complete_calls: usize,
+    models_calls: Cell<usize>,
+}
+
+impl CheckedMockProvider {
+    /// Creates a checked mock from a provider identifier, fixture models, and
+    /// a supplied reply. No fault is queued initially.
+    pub fn new(provider_id: ProviderId, models: Vec<ModelInfo>, reply: ModelReply) -> Self {
+        Self {
+            provider_id,
+            models,
+            reply,
+            next_models_fault: Cell::new(None),
+            next_complete_faults: VecDeque::new(),
+            complete_calls: 0,
+            models_calls: Cell::new(0),
+        }
+    }
+
+    /// Creates a checked mock from the data of an existing [`MockProvider`].
+    pub fn from_mock(mock: MockProvider) -> Self {
+        Self::new(mock.provider_id, mock.models, mock.reply)
+    }
+
+    /// Returns the provider identifier this mock was created with.
+    pub fn provider_id(&self) -> &ProviderId {
+        &self.provider_id
+    }
+
+    /// Returns an offering suitable for registration with `ProviderChoices`.
+    pub fn offering(&self) -> ProviderOffering {
+        ProviderOffering {
+            provider: self.provider_id.clone(),
+            models: self.models.clone(),
+        }
+    }
+
+    /// Makes the next `models` call return the supplied fault.
+    ///
+    /// Arming another models fault before it is consumed replaces the pending
+    /// one. Complete faults and the supplied catalog are unaffected.
+    pub fn fail_next_models(&mut self, fault: MockProviderFault) {
+        self.next_models_fault.set(Some(fault));
+    }
+
+    /// Queues a fault for a later `complete` call.
+    ///
+    /// Faults are returned in first-in, first-out order. A call consumes one
+    /// only after selection and image-input preflight checks pass, and before
+    /// reply capability and shape validation. The mock does not retry.
+    pub fn fail_next_complete(&mut self, fault: MockProviderFault) {
+        self.next_complete_faults.push_back(fault);
+    }
+
+    /// Returns how many queued complete faults have not been consumed.
+    pub fn pending_complete_faults(&self) -> usize {
+        self.next_complete_faults.len()
+    }
+
+    /// Returns how many times `complete` has been called, including calls that
+    /// returned an error. No request content is retained.
+    pub fn complete_calls(&self) -> usize {
+        self.complete_calls
+    }
+
+    /// Returns how many times `models` has been called, including calls that
+    /// returned an injected fault.
+    pub fn models_calls(&self) -> usize {
+        self.models_calls.get()
+    }
+
+    fn offered_model(
+        &self,
+        selection: &ProviderSelection,
+    ) -> Result<&ModelInfo, MockProviderError> {
+        if selection.provider != self.provider_id {
+            return Err(MockProviderError::SelectionNotOffered(selection.clone()));
+        }
+        self.models
+            .iter()
+            .find(|entry| entry.id == selection.model)
+            .ok_or_else(|| MockProviderError::SelectionNotOffered(selection.clone()))
+    }
+
+    fn require_verified(
+        &self,
+        model: &ModelInfo,
+        capability: ModelCapability,
+    ) -> Result<(), MockProviderError> {
+        let report = model.capability_report(capability);
+        if report.status == CapabilityStatus::Verified {
+            Ok(())
+        } else {
+            Err(MockProviderError::CapabilityMismatch { capability, report })
+        }
+    }
+
+    fn check_reply(&self, model: &ModelInfo, reply: &ModelReply) -> Result<(), MockProviderError> {
+        if !reply.proposed_actions.is_empty() {
+            self.require_verified(model, ModelCapability::ActionProposals)?;
+        }
+
+        let has_text = reply
+            .text
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty());
+        if !has_text && reply.proposed_actions.is_empty() {
+            return Err(MockProviderError::MalformedReply(MalformedReply::Empty));
+        }
+
+        for (index, proposal) in reply.proposed_actions.iter().enumerate() {
+            if let Err(error) = validate_proposal(proposal) {
+                return Err(MockProviderError::MalformedReply(
+                    MalformedReply::InvalidProposal { index, error },
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Provider for CheckedMockProvider {
+    type Error = MockProviderError;
+
+    fn models(&self) -> Result<Vec<ModelInfo>, Self::Error> {
+        self.models_calls.set(self.models_calls.get() + 1);
+        if let Some(fault) = self.next_models_fault.take() {
+            return Err(MockProviderError::Injected(fault));
+        }
+        Ok(self.models.clone())
+    }
+
+    fn complete(&mut self, request: ModelRequest) -> Result<ModelReply, Self::Error> {
+        self.complete_calls += 1;
+
+        {
+            let model = self.offered_model(&request.selection)?;
+            if !request.images.is_empty() {
+                self.require_verified(model, ModelCapability::ImageInput)?;
+            }
+        }
+        if let Some(fault) = self.next_complete_faults.pop_front() {
+            return Err(MockProviderError::Injected(fault));
+        }
+        let model = self.offered_model(&request.selection)?;
+        self.check_reply(model, &self.reply)?;
         Ok(self.reply.clone())
     }
 }

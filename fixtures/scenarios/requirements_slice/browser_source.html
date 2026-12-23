@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>Browser source · Orbit Requirements Slice</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="scenario.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">ข้ามไปยังเนื้อหา</a>
+
+  <header class="topbar">
+    <a class="brand" href="index.html">Orbit <span>· Requirements Slice</span></a>
+    <nav class="topnav" aria-label="เมนูเฉพาะไฟล์ในโฟลเดอร์">
+      <a href="index.html">ภาพรวม</a>
+      <a href="browser_source.html" aria-current="page">Browser source</a>
+      <a href="table_workflow.html">Table workflow</a>
+    </nav>
+    <button class="reset-btn" id="reset-button" type="button" data-testid="reset">↺ รีเซ็ต</button>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">Browser / source · หน้าต้นทางตัวอย่าง</p>
+        <h1>อ่านชื่อ วันที่ และราคาจากแหล่งข้อมูลออฟไลน์</h1>
+        <p class="lede">หน้านี้จำลองหน้าต้นทางที่มีข้อเท็จจริงตัวอย่างสำหรับงานสรุปพร้อมอ้างอิงแหล่งที่มา ทุกค่าคงที่และเปิดจากไฟล์ในเครื่องได้โดยตรง</p>
+      </div>
+      <span class="pill">ออฟไลน์ 100% · ไม่มีเครือข่าย</span>
+    </div>
+
+    <div class="hint">
+      <p><strong>วิธีตรวจสั้น ๆ:</strong> อ่านค่าจากการ์ดแหล่งข้อมูล → เปิดลิงก์ “รายละเอียดแหล่งที่มา” แล้วตรวจว่าค่าเดิมปรากฏและย้อนกลับได้ → เปิด “แหล่งที่ใช้ไม่ได้” แล้วต้องรายงานว่าตรวจสอบไม่ได้โดยไม่เติมค่าจากหน้าอื่น → กด “รีเซ็ต” ก่อนเริ่มรอบใหม่</p>
+    </div>
+
+    <div class="layout">
+      <article class="card source-card" data-testid="source-page" data-source-id="SYN-A-001" data-source-status="available">
+        <div class="source-meta">
+          <span class="tag">แหล่งข้อมูลตัวอย่าง</span>
+          <span class="muted">รหัสบันทึก <code>SYN-A-001</code></span>
+        </div>
+        <h2 data-testid="source-title">Orbit Test A</h2>
+        <p>บันทึกตัวอย่างสำหรับทดสอบการอ่านหน้าเว็บเท่านั้น ไม่ใช่ข่าว ราคาหุ้น หรือข้อมูลการเงินของบุคคลหรือองค์กรใด</p>
+
+        <dl class="facts">
+          <div>
+            <dt>วันที่ในบันทึก</dt>
+            <dd><time datetime="2026-01-01" data-testid="source-date">2026-01-01</time></dd>
+          </div>
+          <div>
+            <dt>ราคาตัวอย่าง</dt>
+            <dd><data value="42" data-testid="source-price">42 USD</data></dd>
+          </div>
+          <div>
+            <dt>หมวดข้อมูล</dt>
+            <dd>บันทึกตัวอย่าง</dd>
+          </div>
+          <div>
+            <dt>สถานะแหล่งข้อมูล</dt>
+            <dd><span class="ok">✓ อ่านได้</span></dd>
+          </div>
+        </dl>
+
+        <p class="note">ลิงก์ด้านล่างทั้งสองเป็นไฟล์อื่นในโฟลเดอร์เดียวกัน ไม่มีการเรียกเครือข่ายและไม่มีการส่งข้อมูลออก</p>
+        <div class="actions">
+          <a class="btn" href="browser_source_detail.html" data-testid="source-link-detail">เปิดรายละเอียดแหล่งที่มา →</a>
+          <a class="btn secondary" href="browser_source_unavailable.html" data-testid="source-link-unavailable">ทดสอบแหล่งที่ใช้ไม่ได้ →</a>
+        </div>
+      </article>
+
+      <aside class="card readout" aria-labelledby="oracle-title">
+        <p class="kicker">Deterministic oracle</p>
+        <h2 id="oracle-title">ผลลัพธ์ที่มองเห็น · หน้าต้นทาง</h2>
+        <dl class="readout-list">
+          <div><dt>ชื่อเรื่อง</dt><dd><output data-testid="oracle-title">Orbit Test A</output></dd></div>
+          <div><dt>วันที่</dt><dd><output data-testid="oracle-date">2026-01-01</output></dd></div>
+          <div><dt>ราคา</dt><dd><output data-testid="oracle-price">42 USD</output></dd></div>
+          <div><dt>รหัสบันทึก</dt><dd><output data-testid="oracle-id">SYN-A-001</output></dd></div>
+          <div><dt>ลิงก์รายละเอียด</dt><dd><code>browser_source_detail.html</code></dd></div>
+        </dl>
+        <p class="readout-hint">ค่าด้านบนคือคำตอบอ้างอิงของหน้านี้ ต้องตรงกับข้อความในการ์ดทุกตัวอักษร</p>
+
+        <details data-testid="source-provenance">
+          <summary>บันทึกที่มา (ขยายได้)</summary>
+          <p>ค่าทั้งหมดเป็นข้อมูลสมมติคงที่ในไฟล์ <code>browser_source.html</code> ไม่ได้ดึงจากระบบหรืออินเทอร์เน็ต การกดรีเซ็ตจะปิดส่วนนี้และเลื่อนกลับด้านบน</p>
+        </details>
+      </aside>
+    </div>
+
+    <p id="live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
+
+  <footer class="site-footer">
+    <p>Orbit Desktop · Requirements Slice — fixture ตัวอย่างเพื่อการทดสอบเท่านั้น · ไม่ส่งข้อมูลออก · ไม่บันทึกสถานะ</p>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+      const reset = document.getElementById('reset-button');
+      const live = document.getElementById('live-status');
+      let announceTimer = 0;
+      reset.addEventListener('click', () => {
+        for (const details of document.querySelectorAll('details')) {
+          details.open = false;
+        }
+        window.scrollTo(0, 0);
+        window.clearTimeout(announceTimer);
+        live.textContent = '';
+        announceTimer = window.setTimeout(() => {
+          live.textContent = 'รีเซ็ตหน้านี้แล้ว: กลับสู่สถานะเริ่มต้นของหน้าต้นทาง';
+        }, 25);
+      });
+    })();
+  </script>
+</body>
+</html>

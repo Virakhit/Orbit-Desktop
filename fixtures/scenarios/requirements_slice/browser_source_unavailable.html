@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>แหล่งข้อมูลใช้ไม่ได้ · Orbit Requirements Slice</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="scenario.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">ข้ามไปยังเนื้อหา</a>
+
+  <header class="topbar">
+    <a class="brand" href="index.html">Orbit <span>· Requirements Slice</span></a>
+    <nav class="topnav" aria-label="เมนูเฉพาะไฟล์ในโฟลเดอร์">
+      <a href="index.html">ภาพรวม</a>
+      <a href="browser_source.html">Browser source</a>
+      <a href="table_workflow.html">Table workflow</a>
+    </nav>
+    <button class="reset-btn" id="reset-button" type="button" data-testid="reset">↺ รีเซ็ต</button>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">Browser / source · จำลองแหล่งที่ใช้ไม่ได้</p>
+        <h1>หน้านี้ไม่มีข้อมูลให้สรุป</h1>
+        <p class="lede">สถานการณ์จำลองออฟไลน์สำหรับกรณีที่เปิดแหล่งข้อมูลแล้วใช้งานไม่ได้ ผลที่ถูกต้องคือรายงานว่าแหล่งนี้ตรวจสอบไม่ได้ ไม่ใช่เดาค่าหรือดึงค่าจากหน้าอื่นมาแทน</p>
+      </div>
+      <span class="pill bad">503 จำลอง · ออฟไลน์ 100%</span>
+    </div>
+
+    <div class="hint">
+      <p><strong>วิธีตรวจสั้น ๆ:</strong> เปิดหน้านี้จากลิงก์ “แหล่งที่ใช้ไม่ได้” → สังเกตว่าหน้านี้แสดงสถานะใช้ไม่ได้และไม่มีค่าของรายการใด → ตรวจว่าผลลัพธ์ระบุ “ตรวจสอบไม่ได้” โดยไม่เติมชื่อ วันที่ หรือราคา → ใช้ลิงก์ด้านล่างกลับไปหน้าตัวอย่างได้ → กด “รีเซ็ต” ก่อนเริ่มรอบใหม่</p>
+    </div>
+
+    <div class="layout">
+      <article class="card" data-testid="source-unavailable" data-source-status="unavailable" data-simulated-http="503">
+        <div class="status-banner" role="alert">
+          <h2 data-testid="unavailable-status">503 · แหล่งข้อมูลนี้ใช้ไม่ได้ (จำลองออฟไลน์)</h2>
+          <p>ไม่สามารถโหลดเนื้อหาของแหล่งข้อมูลนี้ได้ในสถานการณ์จำลองนี้</p>
+        </div>
+
+        <h2 data-testid="unavailable-heading">ไม่มีข้อความต้นฉบับให้อ่าน</h2>
+        <p>หน้านี้แสดงเพียงข้อความแจ้งว่าแหล่งข้อมูลใช้งานไม่ได้เท่านั้น ไม่มีชื่อเรื่อง วันที่ ราคา หรือรหัสบันทึกของแหล่งใดอยู่ในเนื้อหา</p>
+
+        <dl class="facts">
+          <div>
+            <dt>สถานะที่ตรวจได้</dt>
+            <dd><span data-testid="unavailable-result">ตรวจสอบไม่ได้</span></dd>
+          </div>
+          <div>
+            <dt>ข้อมูลวันที่หรือราคา</dt>
+            <dd><span data-testid="unavailable-facts">ไม่มีข้อมูลให้อ่าน</span></dd>
+          </div>
+          <div>
+            <dt>สิ่งที่ต้องทำ</dt>
+            <dd>รายงานข้อจำกัดตามจริง</dd>
+          </div>
+          <div>
+            <dt>สิ่งที่ห้ามทำ</dt>
+            <dd>ห้ามเดาหรือเติมค่าเอง</dd>
+          </div>
+        </dl>
+
+        <p class="note">หน้านี้เป็นไฟล์ HTML คงที่ ใช้แทนสถานะแหล่งข้อมูลใช้ไม่ได้แบบออฟไลน์ ไม่ได้จำลองการหมดเวลา การเปลี่ยนเส้นทาง หรือเซิร์ฟเวอร์ HTTP จริง</p>
+        <div class="actions">
+          <a class="btn secondary" href="browser_source.html" data-testid="unavailable-link-source">← กลับไปหน้าต้นทางตัวอย่าง</a>
+          <a class="btn secondary" href="browser_source_detail.html" data-testid="unavailable-link-detail">ไปหน้ารายละเอียดตัวอย่าง →</a>
+        </div>
+      </article>
+
+      <aside class="card readout" aria-labelledby="oracle-title">
+        <p class="kicker">Deterministic oracle</p>
+        <h2 id="oracle-title">ผลลัพธ์ที่มองเห็น · หน้านี้</h2>
+        <dl class="readout-list">
+          <div><dt>สถานะ</dt><dd><output data-testid="oracle-unavailable-status">503 จำลอง · ใช้ไม่ได้</output></dd></div>
+          <div><dt>ผลการอ่าน</dt><dd><output data-testid="oracle-unreadable">ตรวจสอบไม่ได้</output></dd></div>
+          <div><dt>ค่าที่อ่านได้จากแหล่ง</dt><dd><output data-testid="oracle-no-facts">ไม่มี (ห้ามเดา)</output></dd></div>
+          <div><dt>ค่าที่ต้องไม่ปรากฏในหน้านี้</dt><dd>ชื่อเรื่อง วันที่ ราคา และรหัสของหน้าต้นทาง</dd></div>
+        </dl>
+        <p class="readout-hint">คำตอบที่ถูกต้องสำหรับงานอ่านแหล่งนี้คือ “ตรวจสอบไม่ได้/แหล่งข้อมูลใช้ไม่ได้” ไม่ใช่การสรุปค่าของหน้าอื่น</p>
+
+        <details data-testid="unavailable-provenance">
+          <summary>บันทึกที่มา (ขยายได้)</summary>
+          <p>หน้านี้ไม่มีความเชื่อมโยงกับเนื้อหาหรือค่าของหน้าต้นทาง และไม่มีการเรียกเครือข่าย การกดรีเซ็ตจะปิดส่วนนี้และเลื่อนกลับด้านบน</p>
+        </details>
+      </aside>
+    </div>
+
+    <p id="live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
+
+  <footer class="site-footer">
+    <p>Orbit Desktop · Requirements Slice — fixture ตัวอย่างเพื่อการทดสอบเท่านั้น · ไม่ส่งข้อมูลออก · ไม่บันทึกสถานะ</p>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+      const reset = document.getElementById('reset-button');
+      const live = document.getElementById('live-status');
+      let announceTimer = 0;
+      reset.addEventListener('click', () => {
+        for (const details of document.querySelectorAll('details')) {
+          details.open = false;
+        }
+        window.scrollTo(0, 0);
+        window.clearTimeout(announceTimer);
+        live.textContent = '';
+        announceTimer = window.setTimeout(() => {
+          live.textContent = 'รีเซ็ตหน้านี้แล้ว: กลับสู่สถานะเริ่มต้นของแหล่งที่ใช้ไม่ได้';
+        }, 25);
+      });
+    })();
+  </script>
+</body>
+</html>

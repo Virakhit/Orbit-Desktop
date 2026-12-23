@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>Table workflow · Orbit Requirements Slice</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="scenario.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">ข้ามไปยังเนื้อหา</a>
+
+  <header class="topbar">
+    <a class="brand" href="index.html">Orbit <span>· Requirements Slice</span></a>
+    <nav class="topnav" aria-label="เมนูเฉพาะไฟล์ในโฟลเดอร์">
+      <a href="index.html">ภาพรวม</a>
+      <a href="browser_source.html">Browser source</a>
+      <a href="table_workflow.html" aria-current="page">Table workflow</a>
+    </nav>
+    <button class="reset-btn" id="reset-button" type="button" data-testid="reset">↺ รีเซ็ต</button>
+  </header>
+
+  <main id="main" class="page page--table" tabindex="-1" data-testid="table-workflow" data-sort="id:asc" data-page="1" data-pages="3" data-matches="12" data-selected="">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">Table workflow · ตารางตัวอย่าง 12 แถว</p>
+        <h1>ค้นหา กรอง เรียง แบ่งหน้า และเลือกแถวในตาราง</h1>
+        <p class="lede">ตารางทะเบียนรายการสมมติสำหรับงานหลายขั้นผ่าน UI: พิมพ์ค้นหา เลือกหมวด คลิกหัวคอลัมน์เพื่อเรียง เปลี่ยนหน้า และเลือกแถวเพื่ออ่านคำตอบ</p>
+      </div>
+      <span class="pill">ออฟไลน์ 100% · สถานะในหน่วยความจำ</span>
+    </div>
+
+    <div class="hint">
+      <p><strong>วิธีตรวจสั้น ๆ:</strong> พิมพ์ในช่องค้นหา • เลือกหมวด • คลิกหัวคอลัมน์ <strong>รหัส / วันที่ / มูลค่า (USD)</strong> เพื่อเรียง • ใช้ปุ่มก่อนหน้า/ถัดไปเปลี่ยนหน้า • กด <strong>เลือกแถวนี้</strong> ในแถวที่ต้องการ • อ่านคำตอบจากแผง “ผลลัพธ์ที่มองเห็น” และกด “รีเซ็ต” ก่อนเริ่มรอบใหม่</p>
+    </div>
+
+    <div class="layout layout--table">
+      <section class="card" aria-labelledby="table-title">
+        <div class="panel-head">
+          <h2 id="table-title">ทะเบียนรายการตัวอย่าง</h2>
+          <span class="tag" id="table-range" data-testid="table-range">แสดง 1–5 จาก 12 แถว</span>
+        </div>
+
+        <div class="filters">
+          <div class="field">
+            <label for="search">ค้นหาชื่อหรือรหัส</label>
+            <input id="search" data-testid="table-search" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="เช่น Orbit หรือ TR-04" aria-describedby="search-help">
+            <p class="field-help" id="search-help">ตัดช่องว่างหัว–ท้าย และไม่สนตัวพิมพ์เล็ก/ใหญ่ • ค้นเฉพาะชื่อรายการกับรหัส</p>
+          </div>
+          <div class="field">
+            <label for="category">หมวด</label>
+            <select id="category" data-testid="table-category">
+              <option value="all" selected>ทั้งหมด</option>
+              <option value="เอกสาร">เอกสาร</option>
+              <option value="คลัง">คลัง</option>
+              <option value="กำหนดการ">กำหนดการ</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table id="records-table" data-testid="table">
+            <caption class="sr-only">ทะเบียนรายการตัวอย่าง 12 แถว เรียงได้ตามรหัส วันที่ และมูลค่า แสดงหน้าละ 5 แถว ข้อมูลทั้งหมดเป็นข้อมูลสมมติ</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-column="id" aria-sort="ascending">
+                  <button type="button" class="sort-btn" data-sort-key="id" data-testid="sort-id">รหัส <span class="sort-indicator" aria-hidden="true">▲</span></button>
+                </th>
+                <th scope="col">ชื่อรายการ</th>
+                <th scope="col">หมวด</th>
+                <th scope="col" data-column="date" aria-sort="none">
+                  <button type="button" class="sort-btn" data-sort-key="date" data-testid="sort-date">วันที่ <span class="sort-indicator" aria-hidden="true">↕</span></button>
+                </th>
+                <th scope="col" data-column="amount" aria-sort="none" class="num">
+                  <button type="button" class="sort-btn" data-sort-key="amount" data-testid="sort-amount">มูลค่า (USD) <span class="sort-indicator" aria-hidden="true">↕</span></button>
+                </th>
+                <th scope="col">สถานะ</th>
+                <th scope="col">เลือก</th>
+              </tr>
+            </thead>
+            <tbody id="records-body" data-testid="table-body"></tbody>
+          </table>
+        </div>
+        <p id="empty-state" class="empty" data-testid="table-empty" hidden>ไม่พบแถวที่ตรงกับตัวกรอง — ลองล้างคำค้นหรือเลือกหมวด “ทั้งหมด”</p>
+
+        <div class="pager">
+          <button type="button" class="btn secondary" id="prev-page" data-testid="table-prev">← ก่อนหน้า</button>
+          <output id="page-status" data-testid="table-page" aria-live="polite">หน้า 1 จาก 3</output>
+          <button type="button" class="btn secondary" id="next-page" data-testid="table-next">ถัดไป →</button>
+        </div>
+      </section>
+
+      <aside class="card readout" aria-labelledby="readout-title">
+        <p class="kicker">Deterministic oracle</p>
+        <h2 id="readout-title">ผลลัพธ์ที่มองเห็น</h2>
+        <dl class="readout-list">
+          <div><dt>ตัวกรอง</dt><dd><output id="filter-readout" data-testid="table-filter">ค้นหา: — • หมวด: ทั้งหมด</output></dd></div>
+          <div><dt>การเรียง</dt><dd><output id="sort-readout" data-testid="table-sort">รหัส A→Z</output></dd></div>
+          <div><dt>หน้า</dt><dd><output id="page-readout" data-testid="table-page-summary">1 / 3</output></dd></div>
+          <div><dt>แถวที่ตรงกัน</dt><dd><output id="count-readout" data-testid="table-total">12 แถวที่ตรงกัน • แสดง 5 แถว</output></dd></div>
+          <div><dt>แถวที่แสดง (ตามลำดับ)</dt><dd><output id="rows-readout" data-testid="table-rows">TR-01, TR-02, TR-03, TR-04, TR-05</output></dd></div>
+        </dl>
+
+        <section class="selection" aria-labelledby="selection-title">
+          <h3 id="selection-title">แถวที่เลือก</h3>
+          <p class="selection-empty" id="selection-empty" data-testid="table-selection-empty">ยังไม่ได้เลือกแถว</p>
+          <dl class="readout-list" id="selection-details" data-testid="table-selection" hidden>
+            <div><dt>รหัส • ชื่อรายการ</dt><dd><output id="sel-title" data-testid="table-selected-title"></output></dd></div>
+            <div><dt>วันที่</dt><dd><output id="sel-date" data-testid="table-selected-date"></output></dd></div>
+            <div><dt>มูลค่า</dt><dd><output id="sel-amount" data-testid="table-selected-amount"></output></dd></div>
+            <div><dt>หมวด • สถานะ</dt><dd><output id="sel-meta" data-testid="table-selected-meta"></output></dd></div>
+          </dl>
+          <p class="field-help" id="selection-note" data-testid="table-selection-note" hidden></p>
+        </section>
+
+        <p class="readout-hint">ค่าเริ่มต้น: ไม่มีตัวกรอง • เรียงรหัส A→Z • หน้า 1/3 • ยังไม่เลือกแถว<br>กด “รีเซ็ต” ด้านบนเพื่อกลับค่านี้ทุกครั้ง</p>
+      </aside>
+    </div>
+
+    <p id="live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
+
+  <footer class="site-footer">
+    <p>Orbit Desktop · Requirements Slice — fixture ตัวอย่างเพื่อการทดสอบเท่านั้น · ข้อมูลสมมติ 12 แถว · ไม่ส่งข้อมูลออก · ไม่บันทึกสถานะ</p>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const PAGE_SIZE = 5;
+      const RECORDS = Object.freeze([
+        Object.freeze({ id: 'TR-01', title: 'ใบสรุปตัวอย่าง 01', category: 'เอกสาร', date: '2026-01-12', amount: 15, status: 'พร้อมตรวจ' }),
+        Object.freeze({ id: 'TR-02', title: 'ป้ายคลังตัวอย่าง 02', category: 'คลัง', date: '2026-01-03', amount: 42, status: 'รอตรวจ' }),
+        Object.freeze({ id: 'TR-03', title: 'นัดหมายตัวอย่าง 03', category: 'กำหนดการ', date: '2026-01-09', amount: 8, status: 'พร้อมตรวจ' }),
+        Object.freeze({ id: 'TR-04', title: 'Orbit Test A', category: 'เอกสาร', date: '2026-01-01', amount: 42, status: 'พร้อมตรวจ' }),
+        Object.freeze({ id: 'TR-05', title: 'รายการคลังตัวอย่าง 05', category: 'คลัง', date: '2026-01-15', amount: 23, status: 'พร้อมตรวจ' }),
+        Object.freeze({ id: 'TR-06', title: 'กำหนดการตัวอย่าง 06', category: 'กำหนดการ', date: '2026-01-06', amount: 11, status: 'รอตรวจ' }),
+        Object.freeze({ id: 'TR-07', title: 'Orbit Test B', category: 'คลัง', date: '2026-01-05', amount: 18, status: 'รอตรวจ' }),
+        Object.freeze({ id: 'TR-08', title: 'ใบสรุปตัวอย่าง 08', category: 'เอกสาร', date: '2026-01-08', amount: 7, status: 'รอตรวจ' }),
+        Object.freeze({ id: 'TR-09', title: 'ป้ายคลังตัวอย่าง 09', category: 'คลัง', date: '2026-01-11', amount: 31, status: 'พร้อมตรวจ' }),
+        Object.freeze({ id: 'TR-10', title: 'Orbit Test C', category: 'เอกสาร', date: '2026-01-08', amount: 27, status: 'พร้อมตรวจ' }),
+        Object.freeze({ id: 'TR-11', title: 'นัดหมายตัวอย่าง 11', category: 'กำหนดการ', date: '2026-01-14', amount: 16, status: 'พร้อมตรวจ' }),
+        Object.freeze({ id: 'TR-12', title: 'รายการคลังตัวอย่าง 12', category: 'คลัง', date: '2026-01-02', amount: 9, status: 'รอตรวจ' })
+      ]);
+
+      const CATEGORY_LABELS = Object.freeze({ all: 'ทั้งหมด', 'เอกสาร': 'เอกสาร', 'คลัง': 'คลัง', 'กำหนดการ': 'กำหนดการ' });
+      const SORT_LABELS = Object.freeze({
+        'id:asc': 'รหัส A→Z', 'id:desc': 'รหัส Z→A',
+        'date:desc': 'วันที่ ใหม่→เก่า', 'date:asc': 'วันที่ เก่า→ใหม่',
+        'amount:desc': 'มูลค่า มาก→น้อย', 'amount:asc': 'มูลค่า น้อย→มาก'
+      });
+      const SORT_DEFAULT_DIR = Object.freeze({ id: 'asc', date: 'desc', amount: 'desc' });
+      const HIDDEN_SELECTION_NOTE = 'แถวที่เลือกไม่ได้แสดงในหน้านี้ (ยังคงเลือกไว้จนกว่าจะเลือกแถวอื่นหรือกดรีเซ็ต)';
+
+      const els = {
+        main: document.getElementById('main'),
+        search: document.getElementById('search'),
+        category: document.getElementById('category'),
+        body: document.getElementById('records-body'),
+        table: document.getElementById('records-table'),
+        range: document.getElementById('table-range'),
+        empty: document.getElementById('empty-state'),
+        prev: document.getElementById('prev-page'),
+        next: document.getElementById('next-page'),
+        pageStatus: document.getElementById('page-status'),
+        filterReadout: document.getElementById('filter-readout'),
+        sortReadout: document.getElementById('sort-readout'),
+        pageReadout: document.getElementById('page-readout'),
+        countReadout: document.getElementById('count-readout'),
+        rowsReadout: document.getElementById('rows-readout'),
+        selectionEmpty: document.getElementById('selection-empty'),
+        selectionDetails: document.getElementById('selection-details'),
+        selectionNote: document.getElementById('selection-note'),
+        selTitle: document.getElementById('sel-title'),
+        selDate: document.getElementById('sel-date'),
+        selAmount: document.getElementById('sel-amount'),
+        selMeta: document.getElementById('sel-meta'),
+        sortButtons: Array.from(document.querySelectorAll('.sort-btn')),
+        reset: document.getElementById('reset-button'),
+        live: document.getElementById('live-status')
+      };
+
+      const DEFAULT_STATE = Object.freeze({ query: '', category: 'all', sortKey: 'id', sortDir: 'asc', page: 1, selectedId: null });
+      let state = { ...DEFAULT_STATE };
+      let announceTimer = 0;
+
+      function announce(message) {
+        window.clearTimeout(announceTimer);
+        els.live.textContent = '';
+        announceTimer = window.setTimeout(() => {
+          els.live.textContent = message;
+        }, 25);
+      }
+
+      function compareText(a, b) {
+        return a < b ? -1 : (a > b ? 1 : 0);
+      }
+
+      function normalizeQuery(value) {
+        return value.trim().toLowerCase();
+      }
+
+      function getView() {
+        const query = normalizeQuery(state.query);
+        const matched = RECORDS.filter((record) => {
+          const categoryOk = state.category === 'all' || record.category === state.category;
+          const queryOk = query === '' || record.title.toLowerCase().includes(query) || record.id.toLowerCase().includes(query);
+          return categoryOk && queryOk;
+        });
+
+        const direction = state.sortDir === 'asc' ? 1 : -1;
+        matched.sort((a, b) => {
+          let primary = 0;
+          if (state.sortKey === 'id') {
+            primary = compareText(a.id, b.id) * direction;
+          } else if (state.sortKey === 'date') {
+            primary = compareText(a.date, b.date) * direction;
+          } else {
+            primary = (a.amount - b.amount) * direction;
+          }
+          // Tie-break is always by record ID ascending, regardless of sort direction.
+          return primary !== 0 ? primary : compareText(a.id, b.id);
+        });
+
+        const pages = Math.max(1, Math.ceil(matched.length / PAGE_SIZE));
+        const page = Math.min(Math.max(1, state.page), pages);
+        state.page = page;
+        const start = (page - 1) * PAGE_SIZE;
+        const rows = matched.slice(start, start + PAGE_SIZE);
+        return { query, matched, pages, page, rows };
+      }
+
+      function createCell(text, className) {
+        const cell = document.createElement('td');
+        if (className) cell.className = className;
+        cell.textContent = text;
+        return cell;
+      }
+
+      function render() {
+        const view = getView();
+        const fragment = document.createDocumentFragment();
+
+        for (const record of view.rows) {
+          const row = document.createElement('tr');
+          row.dataset.rowId = record.id;
+          row.dataset.selected = record.id === state.selectedId ? 'true' : 'false';
+
+          const idCell = document.createElement('th');
+          idCell.scope = 'row';
+          idCell.textContent = record.id;
+          row.append(idCell);
+
+          row.append(createCell(record.title));
+          row.append(createCell(record.category));
+
+          const dateCell = document.createElement('td');
+          const time = document.createElement('time');
+          time.dateTime = record.date;
+          time.textContent = record.date;
+          dateCell.append(time);
+          row.append(dateCell);
+
+          row.append(createCell(String(record.amount), 'num'));
+
+          const statusCell = document.createElement('td');
+          const statusTag = document.createElement('span');
+          statusTag.className = 'tag ' + (record.status === 'พร้อมตรวจ' ? 'status-ready' : 'status-wait');
+          statusTag.textContent = record.status;
+          statusCell.append(statusTag);
+          row.append(statusCell);
+
+          const actionCell = document.createElement('td');
+          const selectButton = document.createElement('button');
+          const isSelected = record.id === state.selectedId;
+          selectButton.type = 'button';
+          selectButton.className = 'btn small select-btn' + (isSelected ? '' : ' secondary');
+          selectButton.dataset.selectId = record.id;
+          selectButton.dataset.testid = 'select-' + record.id;
+          selectButton.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+          selectButton.setAttribute('aria-label', 'เลือกแถว ' + record.id + ' ' + record.title);
+          selectButton.textContent = isSelected ? 'เลือกแล้ว ✓' : 'เลือกแถวนี้';
+          actionCell.append(selectButton);
+          row.append(actionCell);
+
+          fragment.append(row);
+        }
+
+        els.body.replaceChildren(fragment);
+
+        for (const button of els.sortButtons) {
+          const key = button.dataset.sortKey;
+          const active = key === state.sortKey;
+          const header = button.closest('th');
+          header.setAttribute('aria-sort', active ? (state.sortDir === 'asc' ? 'ascending' : 'descending') : 'none');
+          const indicator = button.querySelector('.sort-indicator');
+          indicator.textContent = active ? (state.sortDir === 'asc' ? '▲' : '▼') : '↕';
+        }
+
+        const queryLabel = view.query === '' ? '—' : state.query.trim();
+        els.filterReadout.textContent = 'ค้นหา: ' + queryLabel + ' • หมวด: ' + CATEGORY_LABELS[state.category];
+        els.sortReadout.textContent = SORT_LABELS[state.sortKey + ':' + state.sortDir];
+        els.pageReadout.textContent = view.page + ' / ' + view.pages;
+        els.pageStatus.textContent = 'หน้า ' + view.page + ' จาก ' + view.pages;
+        els.countReadout.textContent = view.matched.length + ' แถวที่ตรงกัน • แสดง ' + view.rows.length + ' แถว';
+        els.rowsReadout.textContent = view.rows.length === 0 ? '—' : view.rows.map((record) => record.id).join(', ');
+
+        if (view.rows.length === 0) {
+          els.range.textContent = 'ไม่พบรายการ';
+        } else {
+          const first = (view.page - 1) * PAGE_SIZE + 1;
+          const last = first + view.rows.length - 1;
+          els.range.textContent = 'แสดง ' + first + '–' + last + ' จาก ' + view.matched.length + ' แถว';
+        }
+        els.empty.hidden = view.matched.length !== 0;
+        els.prev.disabled = view.page <= 1;
+        els.next.disabled = view.page >= view.pages;
+
+        const selected = state.selectedId === null ? null : RECORDS.find((record) => record.id === state.selectedId);
+        if (selected === null) {
+          els.selectionEmpty.hidden = false;
+          els.selectionDetails.hidden = true;
+          els.selectionNote.hidden = true;
+          els.selectionNote.textContent = '';
+          els.selTitle.textContent = '';
+          els.selDate.textContent = '';
+          els.selAmount.textContent = '';
+          els.selMeta.textContent = '';
+        } else {
+          els.selectionEmpty.hidden = true;
+          els.selectionDetails.hidden = false;
+          els.selTitle.textContent = selected.id + ' • ' + selected.title;
+          els.selDate.textContent = selected.date;
+          els.selAmount.textContent = selected.amount + ' USD';
+          els.selMeta.textContent = selected.category + ' • ' + selected.status;
+          const selectedIsVisible = view.rows.some((record) => record.id === selected.id);
+          els.selectionNote.hidden = selectedIsVisible;
+          els.selectionNote.textContent = selectedIsVisible ? '' : HIDDEN_SELECTION_NOTE;
+        }
+
+        els.main.dataset.sort = state.sortKey + ':' + state.sortDir;
+        els.main.dataset.page = String(view.page);
+        els.main.dataset.pages = String(view.pages);
+        els.main.dataset.matches = String(view.matched.length);
+        els.main.dataset.selected = state.selectedId === null ? '' : state.selectedId;
+        els.table.dataset.rowCount = String(view.rows.length);
+      }
+
+      function describeSelection() {
+        if (state.selectedId === null) return 'ยังไม่ได้เลือกแถว';
+        const record = RECORDS.find((item) => item.id === state.selectedId);
+        return record.id + ' • ' + record.title + ' • ' + record.date + ' • ' + record.amount + ' USD';
+      }
+
+      els.search.addEventListener('input', () => {
+        state.query = els.search.value;
+        state.page = 1;
+        render();
+        announce('ค้นหา “' + state.query.trim() + '” แล้ว: ' + els.countReadout.textContent);
+      });
+
+      els.category.addEventListener('change', () => {
+        state.category = CATEGORY_LABELS[els.category.value] ? els.category.value : 'all';
+        state.page = 1;
+        render();
+        announce('เลือกหมวด ' + CATEGORY_LABELS[state.category] + ' แล้ว: ' + els.countReadout.textContent);
+      });
+
+      for (const button of els.sortButtons) {
+        button.addEventListener('click', () => {
+          const key = button.dataset.sortKey;
+          if (state.sortKey === key) {
+            state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+          } else {
+            state.sortKey = key;
+            state.sortDir = SORT_DEFAULT_DIR[key];
+          }
+          state.page = 1;
+          render();
+          announce('เรียงตาม' + SORT_LABELS[state.sortKey + ':' + state.sortDir] + ' แล้ว: หน้า ' + state.page + ' จาก ' + els.main.dataset.pages);
+        });
+      }
+
+      els.prev.addEventListener('click', () => {
+        if (els.prev.disabled) return;
+        state.page -= 1;
+        render();
+        announce('อยู่ที่หน้า ' + state.page + ' จาก ' + els.main.dataset.pages);
+      });
+
+      els.next.addEventListener('click', () => {
+        if (els.next.disabled) return;
+        state.page += 1;
+        render();
+        announce('อยู่ที่หน้า ' + state.page + ' จาก ' + els.main.dataset.pages);
+      });
+
+      els.body.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-select-id]');
+        if (!button) return;
+        const id = button.dataset.selectId;
+        state.selectedId = id;
+        render();
+        const freshButton = els.body.querySelector('button[data-select-id="' + id + '"]');
+        if (freshButton) freshButton.focus();
+        announce('เลือกแถวแล้ว: ' + describeSelection());
+      });
+
+      els.reset.addEventListener('click', () => {
+        state = { ...DEFAULT_STATE };
+        els.search.value = '';
+        els.category.value = 'all';
+        render();
+        window.scrollTo(0, 0);
+        announce('รีเซ็ตแล้ว: ' + els.rowsReadout.textContent + ' • ' + describeSelection());
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

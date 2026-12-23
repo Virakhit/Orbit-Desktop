@@ -19,12 +19,20 @@
 //! the runtime regains control and cleanup succeeds. It is not an immediate or
 //! asynchronous cancellation mechanism.
 //!
-//! No implementation here enumerates a screen, checks focus, obtains user
-//! consent, persists data, or performs real I/O. Callers must still check
-//! target focus and state before invoking [`Runtime::perform_action`], and must
-//! obtain the user decisions represented by [`PermissionPolicy`]. The provider
-//! and screen ports are retained for a future planning loop but are not called
-//! by this control-plane implementation.
+//! [`Runtime`] does not trust a caller's claim that the target is still valid.
+//! Before each permission review, and again immediately before execution, it
+//! asks its [`ActionGuard`] for fresh target, focus, and topology evidence.
+//! It rejects missing, stale, mismatched, unfocused, or changed evidence, and
+//! it reviews the policy again after the second observation. Evidence is a
+//! mock-level contract seam, not a Windows safety mechanism: no implementation
+//! here enumerates a screen, checks OS focus, observes real display topology,
+//! DPI, or UAC state, obtains consent, persists data, or performs real I/O.
+//! The guard is only as truthful as its adapter. All calls are synchronous
+//! and cooperative, so focus, permissions, UAC state, or topology can still
+//! change after the final check and before or during
+//! `InputController::execute`; this does not close that TOCTOU window or prove
+//! Windows behavior. The provider and screen ports are retained for a future
+//! planning loop but are not called by this control-plane implementation.
 
 use std::fmt;
 
@@ -32,7 +40,9 @@ use crate::audio::{
     MicrophoneCapture, SpeechController, SpeechError, SpeechState, SpeechTranscriber,
     Transcription,
 };
-use crate::authorization::{ActionReview, PermissionLedger, PermissionPolicy, PolicyDecision};
+use crate::authorization::{
+    ActionReview, ActionTargetScope, PermissionLedger, PermissionPolicy, PolicyDecision,
+};
 use crate::input::{
     validate_proposal, ActionProposal, InputController, InputCoordinator, InputError, InputState,
 };
@@ -40,6 +50,7 @@ use crate::job::{
     Job, JobId, JobStatus, TransitionError, TransitionErrorKind, UserRequest,
 };
 use crate::overlay::Overlay;
+use crate::screen::{DisplayId, WindowId};
 
 /// Front door for a future assistant runtime used by UI and input adapters.
 pub trait Assistant {
@@ -66,7 +77,7 @@ pub trait Assistant {
 /// Constructing this value does not run, check, or enforce anything by itself.
 /// [`Runtime::new`] wraps the input, speech, and overlay adapters in their
 /// coordinating guards; no concrete hardware or network adapter ships here.
-pub struct AssistantPorts<P, S, I, A, T, O, Y> {
+pub struct AssistantPorts<P, S, I, A, T, O, Y, G> {
     /// Provider/model adapter.
     pub provider: P,
     /// Screen observation adapter.
@@ -81,6 +92,8 @@ pub struct AssistantPorts<P, S, I, A, T, O, Y> {
     pub overlay: O,
     /// Permission review policy.
     pub policy: Y,
+    /// Fresh target, focus, and topology evidence provider.
+    pub guard: G,
 }
 
 /// Job-scoped permission cleanup required by [`Runtime`].
@@ -288,20 +301,270 @@ where
 {
 }
 
+/// Point in the review/execute sequence at which an [`ActionGuard`] is asked
+/// for evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActionCheckpoint {
+    /// Fresh evidence is required before permission review.
+    BeforeReview,
+    /// Fresh evidence is required again after an `Allow` review and
+    /// immediately before input execution.
+    BeforeExecution,
+}
+
+/// Top-level target window and display an action is directed at.
+///
+/// The guard adapter resolves these from the current operating system state;
+/// the runtime only checks that the same target is reported at both
+/// checkpoints and is bound to the reviewed job and proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ActionTarget {
+    /// Window the action is intended for.
+    pub window: WindowId,
+    /// Display on which that window or pointer target currently sits.
+    pub display: DisplayId,
+}
+
+/// What the guard observed about focus of the intended target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FocusObservation {
+    /// The intended target was confirmed focused.
+    Focused,
+    /// Focus was observed on another target (or no target).
+    NotFocused,
+    /// Focus could not be determined; the runtime treats this as a denial.
+    Unknown,
+}
+
+/// Evidence reported by an [`ActionGuard`] for one proposed action.
+///
+/// These values are adapter observations, not proof. The runtime enforces
+/// binding to the job and proposal, a strictly increasing `revision`, confirmed
+/// focus, and equality of `target`, `topology_revision`, and `target_revision`
+/// across the two checkpoints of one action. A real adapter must fill these
+/// fields from fresh operating-system queries. A scaffold mock can only make
+/// claims about its own fixture state. The validated target/topology/target-
+/// revision scope is also presented to [`PermissionPolicy`] with each action
+/// review, so a grant for one target never authorizes another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionEvidence {
+    /// Job for which this evidence was gathered.
+    pub job_id: JobId,
+    /// Exact proposed action this evidence covers.
+    pub proposal: ActionProposal,
+    /// Guard-issued observation revision. For one runtime this must increase
+    /// strictly on every accepted observation for the lifetime of the guard,
+    /// starting above zero. Replaying an old revision is stale evidence.
+    pub revision: u64,
+    /// Window and display the action is aimed at.
+    pub target: ActionTarget,
+    /// Fingerprint of the display topology and scaling state. The adapter
+    /// must change it when displays, arrangement, or scaling change.
+    pub topology_revision: u64,
+    /// Fingerprint of target geometry and content/layout state. The adapter
+    /// must change it when the target moves, resizes, navigates, or reloads.
+    pub target_revision: u64,
+    /// Focus state of the intended target.
+    pub focus: FocusObservation,
+}
+
+/// One answer from an [`ActionGuard`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionObservation {
+    /// Fresh evidence was obtained.
+    Evidence(ActionEvidence),
+    /// No usable evidence is available. The runtime must not execute.
+    Unavailable,
+}
+
+/// Port that supplies fresh target, focus, and topology evidence for actions.
+///
+/// [`Runtime`] calls this twice for every allowed action: once with
+/// [`ActionCheckpoint::BeforeReview`], and, only after an `Allow` policy
+/// review, again with [`ActionCheckpoint::BeforeExecution`]. The second call
+/// receives the evidence from the first as `previous`. Returning a cached or
+/// synthetic answer defeats the guard; a real implementation must observe the
+/// operating system at each call. Returning `Unavailable`, an error, or
+/// evidence the runtime rejects prevents execution and enters the same cleanup
+/// and wait-for-user path as a policy denial.
+///
+/// This trait is deliberately absent from any real Windows backend in this
+/// scaffold. Implementations must still account for changes that happen after
+/// their final observation returns, because the runtime cannot close that
+/// window (see the module safety-boundary notes).
+pub trait ActionGuard {
+    /// Adapter-specific failure type.
+    type Error;
+
+    /// Reports fresh evidence for `proposal` in `job_id`.
+    ///
+    /// `previous` is `None` before review and `Some(reviewed_evidence)` on the
+    /// pre-execution recheck. A guard must re-observe rather than echo it.
+    fn observe_action(
+        &mut self,
+        job_id: JobId,
+        proposal: &ActionProposal,
+        checkpoint: ActionCheckpoint,
+        previous: Option<&ActionEvidence>,
+    ) -> Result<ActionObservation, Self::Error>;
+}
+
+/// Why the runtime refused evidence supplied by an [`ActionGuard`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionBlock {
+    /// The guard returned [`ActionObservation::Unavailable`].
+    MissingEvidence,
+    /// Evidence was bound to a different job than the action being reviewed.
+    EvidenceForAnotherJob {
+        /// Job currently being reviewed.
+        expected: JobId,
+        /// Job named by the evidence.
+        observed: JobId,
+    },
+    /// Evidence was bound to a different proposal than the one being reviewed.
+    EvidenceForAnotherAction,
+    /// The revision was zero, repeated, or older than an accepted observation.
+    StaleEvidence,
+    /// Focus was observed on another target or was absent.
+    FocusLost,
+    /// Focus could not be confirmed.
+    FocusUnknown,
+    /// The target window or display changed between the two observations.
+    TargetChanged,
+    /// The display topology or scaling fingerprint changed.
+    TopologyChanged,
+    /// The target geometry or layout fingerprint changed after review.
+    TargetStateChanged,
+    /// No runtime-issued review ticket is pending for this action.
+    UntrustedReview,
+    /// The supplied review ticket is not the exact pending ticket issued by
+    /// this runtime for the active job.
+    ReviewMismatch,
+}
+
+impl fmt::Display for ActionBlock {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingEvidence => formatter.write_str("no fresh action evidence was supplied"),
+            Self::EvidenceForAnotherJob { expected, observed } => write!(
+                formatter,
+                "evidence names job {} but job {} is being reviewed",
+                observed.0, expected.0
+            ),
+            Self::EvidenceForAnotherAction => {
+                formatter.write_str("evidence covers a different proposed action")
+            }
+            Self::StaleEvidence => {
+                formatter.write_str("evidence revision is not newer than the last accepted one")
+            }
+            Self::FocusLost => {
+                formatter.write_str("the intended target was not observed focused")
+            }
+            Self::FocusUnknown => formatter.write_str("focus could not be confirmed"),
+            Self::TargetChanged => {
+                formatter.write_str("the target window or display changed after review")
+            }
+            Self::TopologyChanged => {
+                formatter.write_str("the display topology changed after review")
+            }
+            Self::TargetStateChanged => {
+                formatter.write_str("the target state changed after review")
+            }
+            Self::UntrustedReview => {
+                formatter.write_str("no runtime-issued review is pending for this action")
+            }
+            Self::ReviewMismatch => {
+                formatter.write_str("the review claim does not match the pending runtime review")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ActionBlock {}
+
+/// Failure to obtain or accept fresh action evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardError<GE> {
+    /// The guard adapter failed or reported that it could not observe.
+    Adapter(GE),
+    /// The guard answered, but its evidence was missing or rejected.
+    Evidence(ActionBlock),
+}
+
+impl<GE: fmt::Display> fmt::Display for GuardError<GE> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Adapter(error) => {
+                write!(formatter, "action guard could not observe fresh evidence: {}", error)
+            }
+            Self::Evidence(block) => write!(formatter, "action guard evidence rejected: {}", block),
+        }
+    }
+}
+
+impl<GE> std::error::Error for GuardError<GE> where GE: fmt::Debug + fmt::Display {}
+
+/// Claim that one proposed action was reviewed and may be executed.
+///
+/// This is plain, caller-copyable data, not a capability. The runtime records
+/// the exact ticket it issues and [`Runtime::execute_reviewed_action`] accepts
+/// only that pending value, once. A fabricated, tampered, replayed, or
+/// expired ticket never executes and instead triggers cleanup and a wait for
+/// the user. The ticket also binds the evidence captured before review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewedAction {
+    /// Job the ticket was reviewed for.
+    pub job_id: JobId,
+    /// Exact action the ticket was reviewed for.
+    pub proposal: ActionProposal,
+    /// Fresh evidence captured before the review that allowed the ticket.
+    pub evidence: ActionEvidence,
+}
+
+/// Result of [`Runtime::review_action`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionReviewOutcome {
+    /// The policy allowed the action and issued a one-use ticket that still
+    /// requires fresh revalidation before execution.
+    Reviewed(ReviewedAction),
+    /// The policy requires user confirmation and this outcome carries no scope.
+    ///
+    /// A UI must bind the displayed request and recorded grant to the exact job,
+    /// proposal, and observed [`ActionTargetScope`] reviewed by policy. Request
+    /// confirmation again if that scope cannot be matched or has changed.
+    NeedsConfirmation,
+    /// The policy refused the action.
+    Denied,
+}
+
 /// What happened to a proposal submitted through [`Runtime::perform_action`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionOutcome {
-    /// The policy allowed the action and the input coordinator executed it.
+    /// Both evidence checks and both policy reviews passed and the input
+    /// coordinator executed the action.
     Executed,
-    /// The policy requires the user to confirm before this action may run.
+    /// The policy requires user confirmation and this outcome carries no scope.
+    ///
+    /// See [`ActionReviewOutcome::NeedsConfirmation`] for the UI approval contract.
     NeedsConfirmation,
     /// The policy refused this action.
     Denied,
 }
 
-/// Why a proposal was not executed by [`Runtime::perform_action`].
+/// Target/state scope that policy must bind to an action permission.
+fn action_target_scope(evidence: &ActionEvidence) -> ActionTargetScope {
+    ActionTargetScope {
+        window: evidence.target.window,
+        display: evidence.target.display,
+        topology_revision: evidence.topology_revision,
+        target_revision: evidence.target_revision,
+    }
+}
+
+/// Why a proposal was not executed by [`Runtime::perform_action`],
+/// [`Runtime::review_action`], or [`Runtime::execute_reviewed_action`].
 #[derive(Debug, PartialEq, Eq)]
-pub enum ActionError<IE, AE, OE, YE> {
+pub enum ActionError<IE, AE, OE, YE, GE = std::convert::Infallible> {
     /// The supplied job id is unknown.
     UnknownJob(JobId),
     /// The job is not the active, running job; no policy or input call was made.
@@ -314,6 +577,9 @@ pub enum ActionError<IE, AE, OE, YE> {
     /// Policy review failed and cleanup succeeded, so the job was moved to
     /// [`JobStatus::WaitingForUser`].
     Policy(YE),
+    /// Fresh target/focus evidence was unavailable or rejected and cleanup
+    /// succeeded, so the job was moved to [`JobStatus::WaitingForUser`].
+    Guard(GuardError<GE>),
     /// Input validation, execution, or its coordinator reported a failure.
     Input(InputError<IE>),
     /// An input failure halted input, but cleanup attempted afterward left
@@ -334,14 +600,24 @@ pub enum ActionError<IE, AE, OE, YE> {
         /// Stages that are still unconfirmed and can be retried with `stop`.
         errors: CleanupErrors<IE, AE, OE>,
     },
+    /// Guard evidence was unavailable or rejected, and the cleanup attempted
+    /// before waiting failed. The job is [`JobStatus::Stopping`]; call
+    /// [`Runtime::stop`] to retry only pending cleanup.
+    CleanupAfterGuard {
+        /// Original guard failure.
+        guard: GuardError<GE>,
+        /// Stages that are still unconfirmed and can be retried with `stop`.
+        errors: CleanupErrors<IE, AE, OE>,
+    },
 }
 
-impl<IE, AE, OE, YE> fmt::Display for ActionError<IE, AE, OE, YE>
+impl<IE, AE, OE, YE, GE> fmt::Display for ActionError<IE, AE, OE, YE, GE>
 where
     IE: fmt::Display,
     AE: fmt::Display,
     OE: fmt::Display,
     YE: fmt::Display,
+    GE: fmt::Display,
 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -352,6 +628,7 @@ where
                 job_id.0, status
             ),
             Self::Policy(error) => write!(formatter, "policy review failed: {}", error),
+            Self::Guard(error) => write!(formatter, "{}", error),
             Self::Input(error) => write!(formatter, "input action was not completed: {}", error),
             Self::CleanupAfterInput { input, errors } => write!(
                 formatter,
@@ -366,16 +643,22 @@ where
                 ),
                 None => write!(formatter, "cleanup remains pending: {}", errors),
             },
+            Self::CleanupAfterGuard { guard, errors } => write!(
+                formatter,
+                "{}; cleanup remains pending: {}",
+                guard, errors
+            ),
         }
     }
 }
 
-impl<IE, AE, OE, YE> std::error::Error for ActionError<IE, AE, OE, YE>
+impl<IE, AE, OE, YE, GE> std::error::Error for ActionError<IE, AE, OE, YE, GE>
 where
     IE: fmt::Debug + fmt::Display,
     AE: fmt::Debug + fmt::Display,
     OE: fmt::Debug + fmt::Display,
     YE: fmt::Debug + fmt::Display,
+    GE: fmt::Debug + fmt::Display,
 {
 }
 
@@ -434,7 +717,12 @@ struct CleanupProgress {
 /// cancellation flag, or background scheduler. It makes no claim of
 /// preemption. A stopped job is not resumed in place because stopping ended
 /// its permissions; submit a new request for further work.
-pub struct Runtime<P, S, I, A, T, O, Y>
+///
+/// Every execution path asks the [`ActionGuard`] for fresh evidence before
+/// review and again immediately before input execution, and checks the policy
+/// again after that second observation. With no real guard adapter this only
+/// proves the mock contract, not Windows focus, DPI, UAC, timing, or safety.
+pub struct Runtime<P, S, I, A, T, O, Y, G>
 where
     I: InputController,
     A: MicrophoneCapture,
@@ -446,27 +734,31 @@ where
     speech: SpeechController<A, T>,
     overlay: O,
     policy: Y,
+    guard: G,
     jobs: Vec<Job>,
     next_job_id: u64,
     active_job: Option<JobId>,
+    pending_review: Option<ReviewedAction>,
+    last_guard_revision: Option<u64>,
     cleanup: CleanupProgress,
     closed: bool,
 }
 
-impl<P, S, I, A, T, O, Y> Runtime<P, S, I, A, T, O, Y>
+impl<P, S, I, A, T, O, Y, G> Runtime<P, S, I, A, T, O, Y, G>
 where
     I: InputController,
     A: MicrophoneCapture,
     T: SpeechTranscriber,
     O: Overlay,
     Y: PermissionPolicy + EndJobPermissions,
+    G: ActionGuard,
 {
     /// Creates an open runtime with an empty queue and no active job.
     ///
     /// This does not call any adapter. The input coordinator starts active;
     /// speech starts idle. Successfully stopping a job leaves input halted
     /// until an explicit [`Runtime::resume_job`] call.
-    pub fn new(ports: AssistantPorts<P, S, I, A, T, O, Y>) -> Self {
+    pub fn new(ports: AssistantPorts<P, S, I, A, T, O, Y, G>) -> Self {
         let AssistantPorts {
             provider,
             screen,
@@ -475,6 +767,7 @@ where
             transcriber,
             overlay,
             policy,
+            guard,
         } = ports;
         Self {
             _provider: provider,
@@ -483,9 +776,12 @@ where
             speech: SpeechController::new(audio, transcriber),
             overlay,
             policy,
+            guard,
             jobs: Vec::new(),
             next_job_id: 1,
             active_job: None,
+            pending_review: None,
+            last_guard_revision: None,
             cleanup: CleanupProgress::default(),
             closed: false,
         }
@@ -553,8 +849,9 @@ where
     /// Returns `Ok(None)` when the queue has no runnable job. A closed runtime
     /// returns [`RuntimeError::Closed`] without changing the queue. The input
     /// coordinator is resumed through its guard before the job starts, so a
-    /// new job can act after an earlier stop's cleanup was confirmed. The
-    /// caller must still observe the screen and target before acting.
+    /// new job can act after an earlier stop's cleanup was confirmed. Starting
+    /// a job invalidates any pending review ticket. The action guard is still
+    /// consulted before every action; this method does not send input.
     pub fn start_next(
         &mut self,
     ) -> Result<Option<JobId>, RuntimeError<I::Error, A::Error, O::Error>> {
@@ -577,6 +874,7 @@ where
             self.cleanup.input = false;
             return Err(RuntimeError::Input(error));
         }
+        self.pending_review = None;
         self.jobs[index]
             .start()
             .map_err(RuntimeError::Transition)?;
@@ -586,52 +884,53 @@ where
         Ok(Some(job_id))
     }
 
-    /// Reviews and, only when allowed, executes one proposed action for a job.
+    /// Reviews a proposal without executing it and, on `Allow`, returns a
+    /// one-use [`ReviewedAction`] ticket.
     ///
     /// Only the active job in [`JobStatus::Running`] with an active input
-    /// coordinator may act. [`PolicyDecision::NeedsConfirmation`],
-    /// [`PolicyDecision::Deny`], and policy errors first attempt cleanup of
-    /// input, speech, and overlay. The input adapter's `release_all` may run,
-    /// but no proposed action is executed. Only after every cleanup stage is
-    /// confirmed does the runtime call [`Job::mark_cleanup_complete`] and move
-    /// the job to [`JobStatus::WaitingForUser`]. If that cleanup fails, the
-    /// job becomes [`JobStatus::Stopping`] instead and the returned
-    /// [`ActionError::Cleanup`] carries the failed stages plus any policy
-    /// error. Calling `stop` retries only unconfirmed stages.
+    /// coordinator may act. The proposal is structurally validated first. The
+    /// [`ActionGuard`] must then supply fresh evidence bound to this job and
+    /// proposal with a newer revision and confirmed focus. Without that
+    /// evidence the action is blocked before policy review. If the policy
+    /// allows the action for the observed [`ActionTargetScope`], the runtime
+    /// records this exact ticket as its only pending review and returns
+    /// [`ActionReviewOutcome::Reviewed`]; the ticket is not permission to
+    /// execute by itself. [`Runtime::execute_reviewed_action`] must still
+    /// obtain fresh evidence, detect target/topology/target-state changes, and
+    /// review the policy again with the matching scope.
     ///
-    /// Proposals are structurally validated before permission review. An
-    /// invalid proposal is rejected with [`ActionError::Input`] containing
-    /// [`InputError::Invalid`] without consulting policy, halting input,
-    /// cleaning up resources, or leaving [`JobStatus::Running`]. Any other
-    /// input error means the coordinator is halted (or detecting that it
-    /// already was): the runtime records `Stopping`, ends permissions, and
-    /// immediately attempts cleanup. If that cleanup is confirmed, the input
-    /// error is returned and the job has reached `Stopped`; if any stage
-    /// remains unconfirmed, [`ActionError::CleanupAfterInput`] preserves both
-    /// the input error and the cleanup errors. Call [`Runtime::stop`] to retry
-    /// only the pending cleanup stages.
+    /// Calling this method again, stopping the job, resuming it, finishing
+    /// it, or shutting the runtime down invalidates any earlier ticket.
     ///
-    /// This method does not check target-window focus, action scope, or
-    /// coordinate bounds beyond the policy and input contracts. A caller must
-    /// perform those checks before each call.
-    pub fn perform_action(
+    /// [`PolicyDecision::NeedsConfirmation`], [`PolicyDecision::Deny`], and
+    /// policy errors first attempt cleanup of input, speech, and overlay. The
+    /// input adapter's `release_all` may run, but no proposed action is
+    /// executed. Only after every cleanup stage is confirmed does the runtime
+    /// call [`Job::mark_cleanup_complete`] and move the job to
+    /// [`JobStatus::WaitingForUser`]. If that cleanup fails, the job becomes
+    /// [`JobStatus::Stopping`] instead and the returned [`ActionError::Cleanup`]
+    /// carries the failed stages plus any policy error. Guard failures and
+    /// rejected evidence follow the same cleanup rule and return
+    /// [`ActionError::Guard`] or [`ActionError::CleanupAfterGuard`]. Calling
+    /// `stop` retries only unconfirmed stages.
+    pub fn review_action(
         &mut self,
         job_id: JobId,
         proposal: ActionProposal,
     ) -> Result<
-        ActionOutcome,
-        ActionError<I::Error, A::Error, O::Error, Y::Error>,
+        ActionReviewOutcome,
+        ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>,
     > {
+        // A new review supersedes any earlier ticket, even if this review
+        // later fails. Old tickets must never remain executable.
+        self.pending_review = None;
         let index = self
             .jobs
             .iter()
             .position(|job| job.id == job_id)
             .ok_or(ActionError::UnknownJob(job_id))?;
         let status = self.jobs[index].status();
-        if self.closed
-            || self.active_job != Some(job_id)
-            || status != JobStatus::Running
-        {
+        if self.closed || self.active_job != Some(job_id) || status != JobStatus::Running {
             return Err(ActionError::JobNotReady { job_id, status });
         }
 
@@ -644,15 +943,156 @@ where
         }
 
         // Structural validation is side-effect free. Reject malformed
-        // proposals before policy review so invalid input can neither trigger
-        // cleanup nor turn into a denial or confirmation wait.
+        // proposals before guard observation or policy review so invalid input
+        // can neither trigger cleanup nor turn into a denial or confirmation
+        // wait.
         if let Err(error) = validate_proposal(&proposal) {
             return Err(ActionError::Input(InputError::Invalid(error)));
         }
 
+        let evidence = match self.observe_evidence(
+            job_id,
+            &proposal,
+            ActionCheckpoint::BeforeReview,
+            None,
+        ) {
+            Ok(evidence) => evidence,
+            Err(error) => return Err(self.block_action(index, job_id, error)),
+        };
+
         let review = ActionReview {
             job_id,
             proposal: proposal.clone(),
+            target: Some(action_target_scope(&evidence)),
+        };
+        match self.policy.review_action(&review) {
+            Ok(PolicyDecision::Allow) => {
+                let reviewed = ReviewedAction {
+                    job_id,
+                    proposal,
+                    evidence,
+                };
+                self.pending_review = Some(reviewed.clone());
+                Ok(ActionReviewOutcome::Reviewed(reviewed))
+            }
+            Ok(decision) => {
+                if let Err(errors) = self.prepare_wait_after_cleanup(index) {
+                    let _ = self.enter_stopping(job_id);
+                    return Err(ActionError::Cleanup {
+                        policy: None,
+                        errors,
+                    });
+                }
+                let outcome = match decision {
+                    PolicyDecision::NeedsConfirmation => ActionReviewOutcome::NeedsConfirmation,
+                    PolicyDecision::Deny => ActionReviewOutcome::Denied,
+                    PolicyDecision::Allow => unreachable!("allow handled above"),
+                };
+                Ok(outcome)
+            }
+            Err(error) => {
+                if let Err(errors) = self.prepare_wait_after_cleanup(index) {
+                    let _ = self.enter_stopping(job_id);
+                    return Err(ActionError::Cleanup {
+                        policy: Some(error),
+                        errors,
+                    });
+                }
+                Err(ActionError::Policy(error))
+            }
+        }
+    }
+
+    /// Executes one action only if `reviewed` is the exact pending ticket and
+    /// fresh evidence still matches what was reviewed.
+    ///
+    /// A missing, fabricated, tampered, replayed, or superseded ticket never
+    /// executes: it returns [`ActionError::Guard`] after cleanup (or
+    /// [`ActionError::CleanupAfterGuard`] if cleanup is incomplete), and the
+    /// job waits for an explicit user decision. The same applies when the
+    /// guard reports no evidence, an error, a stale revision, lost or unknown
+    /// focus, a changed target, a changed topology, or changed target state.
+    ///
+    /// After the second evidence check the policy is reviewed again
+    /// immediately before input execution using the same observed target
+    /// scope. If that review is no longer `Allow`, the ticket is spent,
+    /// cleanup runs, and the job waits for the user without executing. A
+    /// nonexistent, inactive, non-running, or closed job returns
+    /// [`ActionError::JobNotReady`] without adapter calls.
+    pub fn execute_reviewed_action(
+        &mut self,
+        reviewed: ReviewedAction,
+    ) -> Result<
+        ActionOutcome,
+        ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>,
+    > {
+        let job_id = reviewed.job_id;
+        let index = self
+            .jobs
+            .iter()
+            .position(|job| job.id == job_id)
+            .ok_or(ActionError::UnknownJob(job_id))?;
+        let status = self.jobs[index].status();
+        if self.closed || self.active_job != Some(job_id) || status != JobStatus::Running {
+            return Err(ActionError::JobNotReady { job_id, status });
+        }
+
+        // The ticket is single-use. Consume whatever is pending before any
+        // later check so a rejected claim cannot leave an executable review.
+        let pending = self.pending_review.take();
+        if !self.input.is_active() {
+            let reason = match self.input.state() {
+                InputState::Halted(reason) => reason,
+                InputState::Active => unreachable!("input state checked above"),
+            };
+            return Err(self.handle_input_failure(job_id, InputError::Halted(reason)));
+        }
+        match pending {
+            Some(expected) if expected == reviewed => {}
+            Some(_) => {
+                return Err(self.block_action(
+                    index,
+                    job_id,
+                    GuardError::Evidence(ActionBlock::ReviewMismatch),
+                ))
+            }
+            None => {
+                return Err(self.block_action(
+                    index,
+                    job_id,
+                    GuardError::Evidence(ActionBlock::UntrustedReview),
+                ))
+            }
+        }
+
+        let fresh = match self.observe_evidence(
+            job_id,
+            &reviewed.proposal,
+            ActionCheckpoint::BeforeExecution,
+            Some(&reviewed.evidence),
+        ) {
+            Ok(evidence) => evidence,
+            Err(error) => return Err(self.block_action(index, job_id, error)),
+        };
+        let changed = if fresh.target != reviewed.evidence.target {
+            Some(ActionBlock::TargetChanged)
+        } else if fresh.topology_revision != reviewed.evidence.topology_revision {
+            Some(ActionBlock::TopologyChanged)
+        } else if fresh.target_revision != reviewed.evidence.target_revision {
+            Some(ActionBlock::TargetStateChanged)
+        } else {
+            None
+        };
+        if let Some(block) = changed {
+            return Err(self.block_action(index, job_id, GuardError::Evidence(block)));
+        }
+
+        // Review again after the second observation. A permission revoked
+        // while the recheck ran must stop the action before input.
+        let review = ActionReview {
+            job_id,
+            proposal: reviewed.proposal.clone(),
+            target: Some(action_target_scope(&fresh)),
         };
         match self.policy.review_action(&review) {
             Ok(PolicyDecision::Allow) => {}
@@ -683,9 +1123,51 @@ where
             }
         }
 
-        match self.input.execute_proposal(&proposal) {
+        match self.input.execute_proposal(&reviewed.proposal) {
             Ok(()) => Ok(ActionOutcome::Executed),
             Err(error) => Err(self.handle_input_failure(job_id, error)),
+        }
+    }
+
+    /// Reviews and, only when still allowed and freshly verified, executes one
+    /// proposed action for a job.
+    ///
+    /// This is [`Runtime::review_action`] followed immediately by
+    /// [`Runtime::execute_reviewed_action`] with the ticket just issued. The
+    /// observable sequence for an allowed action is: structural validation,
+    /// guard evidence before review, first policy review, guard evidence
+    /// before execution (strictly newer revision and matching
+    /// target/topology/target-state, with confirmed focus), second policy
+    /// review carrying the same scope, then input execution. Any failed step
+    /// before execution follows
+    /// the cleanup and wait-for-user rules described on those methods. An
+    /// invalid proposal is rejected with [`ActionError::Input`] containing
+    /// [`InputError::Invalid`] without consulting the guard or policy, halting
+    /// input, cleaning up resources, or leaving [`JobStatus::Running`]. Any
+    /// other input error means the coordinator is halted (or detecting that it
+    /// already was): the runtime records `Stopping`, ends permissions, and
+    /// immediately attempts cleanup. If that cleanup is confirmed, the input
+    /// error is returned and the job has reached `Stopped`; if any stage
+    /// remains unconfirmed, [`ActionError::CleanupAfterInput`] preserves both
+    /// the input error and the cleanup errors. Call [`Runtime::stop`] to retry
+    /// only the pending cleanup stages.
+    ///
+    /// The guard and policy are contracts, not proof of operating-system
+    /// state. This method does not inspect real focus, display topology, DPI,
+    /// UAC, or permissions itself, and it cannot prevent a change after the
+    /// final check and before or during `InputController::execute`.
+    pub fn perform_action(
+        &mut self,
+        job_id: JobId,
+        proposal: ActionProposal,
+    ) -> Result<
+        ActionOutcome,
+        ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>,
+    > {
+        match self.review_action(job_id, proposal)? {
+            ActionReviewOutcome::Reviewed(reviewed) => self.execute_reviewed_action(reviewed),
+            ActionReviewOutcome::NeedsConfirmation => Ok(ActionOutcome::NeedsConfirmation),
+            ActionReviewOutcome::Denied => Ok(ActionOutcome::Denied),
         }
     }
 
@@ -730,6 +1212,7 @@ where
         self.jobs[index]
             .resume()
             .map_err(RuntimeError::Transition)?;
+        self.pending_review = None;
         self.active_job = Some(job_id);
         self.cleanup = CleanupProgress::default();
         Ok(())
@@ -785,6 +1268,7 @@ where
                 if self.active_job != Some(job_id) {
                     return Err(RuntimeError::JobNotActive(job_id));
                 }
+                self.pending_review = None;
                 self.enter_stopping(job_id)?;
                 self.confirm_stopping(job_id)
             }
@@ -792,6 +1276,7 @@ where
                 if self.active_job != Some(job_id) {
                     return Err(RuntimeError::JobNotActive(job_id));
                 }
+                self.pending_review = None;
                 self.policy.end_job_permissions(job_id);
                 self.confirm_stopping(job_id)
             }
@@ -851,6 +1336,7 @@ where
         &mut self,
     ) -> Result<(), RuntimeError<I::Error, A::Error, O::Error>> {
         self.closed = true;
+        self.pending_review = None;
         let active = self.active_job;
 
         if let Some(job_id) = active {
@@ -921,10 +1407,72 @@ where
             .ok_or(RuntimeError::UnknownJob(job_id))
     }
 
+    fn observe_evidence(
+        &mut self,
+        job_id: JobId,
+        proposal: &ActionProposal,
+        checkpoint: ActionCheckpoint,
+        previous: Option<&ActionEvidence>,
+    ) -> Result<ActionEvidence, GuardError<G::Error>> {
+        let observation = self
+            .guard
+            .observe_action(job_id, proposal, checkpoint, previous)
+            .map_err(GuardError::Adapter)?;
+        let evidence = match observation {
+            ActionObservation::Evidence(evidence) => evidence,
+            ActionObservation::Unavailable => {
+                return Err(GuardError::Evidence(ActionBlock::MissingEvidence))
+            }
+        };
+        if evidence.job_id != job_id {
+            return Err(GuardError::Evidence(ActionBlock::EvidenceForAnotherJob {
+                expected: job_id,
+                observed: evidence.job_id,
+            }));
+        }
+        if evidence.proposal != *proposal {
+            return Err(GuardError::Evidence(ActionBlock::EvidenceForAnotherAction));
+        }
+        let fresh = match self.last_guard_revision {
+            Some(last) => evidence.revision > last,
+            None => evidence.revision > 0,
+        };
+        if !fresh {
+            return Err(GuardError::Evidence(ActionBlock::StaleEvidence));
+        }
+        match evidence.focus {
+            FocusObservation::Focused => {}
+            FocusObservation::NotFocused => {
+                return Err(GuardError::Evidence(ActionBlock::FocusLost))
+            }
+            FocusObservation::Unknown => {
+                return Err(GuardError::Evidence(ActionBlock::FocusUnknown))
+            }
+        }
+        self.last_guard_revision = Some(evidence.revision);
+        Ok(evidence)
+    }
+
+    fn block_action(
+        &mut self,
+        index: usize,
+        job_id: JobId,
+        guard: GuardError<G::Error>,
+    ) -> ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error> {
+        match self.prepare_wait_after_cleanup(index) {
+            Ok(()) => ActionError::Guard(guard),
+            Err(errors) => {
+                let _ = self.enter_stopping(job_id);
+                ActionError::CleanupAfterGuard { guard, errors }
+            }
+        }
+    }
+
     fn prepare_wait_after_cleanup(
         &mut self,
         index: usize,
     ) -> Result<(), CleanupErrors<I::Error, A::Error, O::Error>> {
+        self.pending_review = None;
         let errors = self.attempt_cleanup();
         if !errors.is_empty() {
             return Err(errors);
@@ -942,6 +1490,7 @@ where
         &mut self,
         job_id: JobId,
     ) -> Result<(), RuntimeError<I::Error, A::Error, O::Error>> {
+        self.pending_review = None;
         let index = self.job_index(job_id)?;
         self.jobs[index]
             .request_stop()
@@ -954,7 +1503,8 @@ where
         &mut self,
         job_id: JobId,
         input: InputError<I::Error>,
-    ) -> ActionError<I::Error, A::Error, O::Error, Y::Error> {
+    ) -> ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error> {
+        self.pending_review = None;
         if matches!(&input, InputError::Invalid(_)) || self.enter_stopping(job_id).is_err() {
             return ActionError::Input(input);
         }
@@ -971,6 +1521,7 @@ where
         &mut self,
         job_id: JobId,
     ) -> Result<(), RuntimeError<I::Error, A::Error, O::Error>> {
+        self.pending_review = None;
         let errors = self.attempt_cleanup();
         if !errors.is_empty() {
             return Err(RuntimeError::CleanupFailed {
@@ -1043,6 +1594,7 @@ where
         if status != JobStatus::Running {
             return Err(Self::invalid_transition(status, target));
         }
+        self.pending_review = None;
 
         let errors = self.attempt_cleanup();
         if !errors.is_empty() {
@@ -1090,13 +1642,14 @@ where
     }
 }
 
-impl<P, S, I, A, T, O, Y> Assistant for Runtime<P, S, I, A, T, O, Y>
+impl<P, S, I, A, T, O, Y, G> Assistant for Runtime<P, S, I, A, T, O, Y, G>
 where
     I: InputController,
     A: MicrophoneCapture,
     T: SpeechTranscriber,
     O: Overlay,
     Y: PermissionPolicy + EndJobPermissions,
+    G: ActionGuard,
 {
     type Error = RuntimeError<I::Error, A::Error, O::Error>;
 
@@ -1115,6 +1668,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::convert::Infallible;
     use std::fmt;
 
     use super::*;
@@ -1339,10 +1893,65 @@ mod tests {
         }
     }
 
+    /// Test guard that reports focused, stable evidence with a fresh revision
+    /// every time it is asked. It models a healthy adapter, not OS behavior.
+    struct AllowGuard {
+        revision: u64,
+    }
+
+    impl AllowGuard {
+        fn new() -> Self {
+            Self { revision: 0 }
+        }
+    }
+
+    fn allow_guard_scope() -> ActionTargetScope {
+        ActionTargetScope {
+            window: WindowId(1),
+            display: DisplayId(1),
+            topology_revision: 1,
+            target_revision: 1,
+        }
+    }
+
+    impl ActionGuard for AllowGuard {
+        type Error = Infallible;
+
+        fn observe_action(
+            &mut self,
+            job_id: JobId,
+            proposal: &ActionProposal,
+            _checkpoint: ActionCheckpoint,
+            _previous: Option<&ActionEvidence>,
+        ) -> Result<ActionObservation, Self::Error> {
+            self.revision += 1;
+            Ok(ActionObservation::Evidence(ActionEvidence {
+                job_id,
+                proposal: proposal.clone(),
+                revision: self.revision,
+                target: ActionTarget {
+                    window: WindowId(1),
+                    display: DisplayId(1),
+                },
+                topology_revision: 1,
+                target_revision: 1,
+                focus: FocusObservation::Focused,
+            }))
+        }
+    }
+
     type RuntimeErrorForTests =
         RuntimeError<TestInputError, MockAudioError, MockOverlayError>;
-    type TestRuntime =
-        Runtime<(), (), ScriptedInput, MockMicrophone, MockTranscriber, CountingOverlay, ScriptedPolicy>;
+    type TestRuntime = Runtime<
+        (),
+        (),
+        ScriptedInput,
+        MockMicrophone,
+        MockTranscriber,
+        CountingOverlay,
+        ScriptedPolicy,
+        AllowGuard,
+    >;
     type LedgerRuntime = Runtime<
         (),
         (),
@@ -1351,6 +1960,7 @@ mod tests {
         MockTranscriber,
         CountingOverlay,
         PermissionLedger,
+        AllowGuard,
     >;
 
     fn clip() -> AudioClip {
@@ -1386,6 +1996,7 @@ mod tests {
             transcriber,
             overlay,
             policy,
+            guard: AllowGuard::new(),
         })
     }
 
@@ -1817,7 +2428,7 @@ mod tests {
         assert_eq!(runtime.input().controller().release_attempts, 1);
         assert_eq!(runtime.overlay.clear_attempts, 1);
         assert_eq!(runtime.perform_action(job, press_key()), Ok(ActionOutcome::Executed));
-        assert_eq!(runtime.policy.reviews, 2);
+        assert_eq!(runtime.policy.reviews, 3);
         assert_eq!(
             runtime.input().controller().executed,
             vec![press_key().0]
@@ -2399,7 +3010,7 @@ mod tests {
                 status: JobStatus::Stopped,
             })
         );
-        assert_eq!(runtime.policy.reviews, 1);
+        assert_eq!(runtime.policy.reviews, 2);
         assert_eq!(runtime.input().controller().executed.len(), 1);
 
         assert_eq!(
@@ -2410,7 +3021,7 @@ mod tests {
         assert_eq!(runtime.active_job(), None);
         assert!(!runtime.input().is_active());
         assert_eq!(runtime.input().controller().release_attempts, 1);
-        assert_eq!(runtime.policy.reviews, 1);
+        assert_eq!(runtime.policy.reviews, 2);
 
         let fresh = runtime.submit(request("press Enter again")).unwrap();
         assert_ne!(fresh, job);
@@ -2420,7 +3031,7 @@ mod tests {
             runtime.perform_action(fresh, press_key()),
             Ok(ActionOutcome::Executed)
         );
-        assert_eq!(runtime.policy.reviews, 2);
+        assert_eq!(runtime.policy.reviews, 4);
         assert_eq!(runtime.input().controller().executed.len(), 2);
         assert_eq!(runtime.complete_job(fresh), Ok(()));
         assert_eq!(runtime.job(fresh).unwrap().status(), JobStatus::Completed);
@@ -2650,6 +3261,7 @@ mod tests {
             transcriber: MockTranscriber::new("unused"),
             overlay: CountingOverlay::new(),
             policy: PermissionLedger::new(),
+            guard: AllowGuard::new(),
         });
         let job = runtime.submit(request("press Enter")).unwrap();
         assert_eq!(runtime.start_next(), Ok(Some(job)));
@@ -2666,7 +3278,7 @@ mod tests {
 
         runtime
             .policy
-            .grant_action(job, proposal.clone())
+            .grant_action(job, proposal.clone(), allow_guard_scope())
             .expect("explicit fixture approval should be recorded");
         assert_eq!(runtime.resume_job(job), Ok(()));
         assert_eq!(
@@ -2679,10 +3291,11 @@ mod tests {
         let review = ActionReview {
             job_id: job,
             proposal: proposal.clone(),
+            target: Some(allow_guard_scope()),
         };
         assert_eq!(runtime.policy.review_action(&review), Ok(PolicyDecision::Deny));
         assert_eq!(
-            runtime.policy.grant_action(job, proposal),
+            runtime.policy.grant_action(job, proposal, allow_guard_scope()),
             Err(AuthorizationError::JobEnded)
         );
     }

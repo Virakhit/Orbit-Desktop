@@ -12,6 +12,7 @@
 //! runtime. These are contract checks against mocks, not Windows behavior.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fmt;
 use std::rc::Rc;
@@ -21,8 +22,8 @@ use orbit_desktop::audio::{
     SpeechState,
 };
 use orbit_desktop::authorization::{
-    ActionReview, AuthorizationError, PermissionLedger, PermissionPolicy, PolicyDecision,
-    ScreenShareRequest,
+    ActionReview, ActionTargetScope, AuthorizationError, PermissionLedger, PermissionPolicy,
+    PolicyDecision, ScreenShareRequest,
 };
 use orbit_desktop::input::{
     ActionProposal, HeldInput, InputAction, InputController, InputError, InputHaltReason,
@@ -35,17 +36,24 @@ use orbit_desktop::overlay::{
     Annotation, MockOverlay, MockOverlayError, Overlay, OverlayCue, OverlayId,
 };
 use orbit_desktop::runtime::{
-    ActionError, ActionOutcome, AssistantPorts, CleanupErrors, EndJobPermissions, Runtime,
-    RuntimeError, VoiceError,
+    ActionBlock, ActionCheckpoint, ActionError, ActionEvidence, ActionGuard, ActionObservation,
+    ActionOutcome, ActionReviewOutcome, ActionTarget, AssistantPorts, CleanupErrors,
+    EndJobPermissions, FocusObservation, GuardError, ReviewedAction, Runtime, RuntimeError,
+    VoiceError,
 };
-use orbit_desktop::screen::Point;
+use orbit_desktop::screen::{DisplayId, Point, WindowId};
 
 /// One ordered record shared by the mock adapters and the permission wrapper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Call {
+    GuardObserve {
+        checkpoint: ActionCheckpoint,
+        job_id: JobId,
+    },
     ReviewAction {
         job_id: JobId,
         action: InputAction,
+        target: Option<ActionTargetScope>,
         decision: PolicyDecision,
     },
     EndJob(JobId),
@@ -99,12 +107,26 @@ fn resource_effects(log: &CallLog) -> Vec<Call> {
         .collect()
 }
 
-fn review_call(job_id: JobId, proposal: &ActionProposal, decision: PolicyDecision) -> Call {
+fn review_call_in_scope(
+    job_id: JobId,
+    proposal: &ActionProposal,
+    target: Option<ActionTargetScope>,
+    decision: PolicyDecision,
+) -> Call {
     Call::ReviewAction {
         job_id,
         action: proposal.0.clone(),
+        target,
         decision,
     }
+}
+
+fn review_call(job_id: JobId, proposal: &ActionProposal, decision: PolicyDecision) -> Call {
+    review_call_in_scope(job_id, proposal, Some(scope(target(7, 3))), decision)
+}
+
+fn guard_call(checkpoint: ActionCheckpoint, job_id: JobId) -> Call {
+    Call::GuardObserve { checkpoint, job_id }
 }
 
 fn execute_call(proposal: &ActionProposal) -> Call {
@@ -424,6 +446,7 @@ impl PermissionPolicy for SharedLedgerPolicy {
             Call::ReviewAction {
                 job_id: review.job_id,
                 action: review.proposal.0.clone(),
+                target: review.target,
                 decision,
             },
         );
@@ -448,6 +471,195 @@ impl EndJobPermissions for SharedLedgerPolicy {
     }
 }
 
+/// Scripted adapter failure from the mock action guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuardFault {
+    Observe,
+}
+
+impl fmt::Display for GuardFault {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("scripted guard observation failure")
+    }
+}
+
+impl std::error::Error for GuardFault {}
+
+/// What the mock guard should report on its next observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuardResponse {
+    Fresh,
+    Unavailable,
+    Fail,
+    Stale,
+    FocusLost,
+    FocusUnknown,
+    ChangedTarget,
+    ChangedTopology,
+    ChangedTargetState,
+    WrongJob,
+    WrongProposal,
+}
+
+/// One mock-guard observation, retained so tests can verify the two-check
+/// sequence and the evidence revision linkage. This is fixture state only and
+/// says nothing about real focus, topology, or timing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GuardObservationRecord {
+    checkpoint: ActionCheckpoint,
+    job_id: JobId,
+    previous_revision: Option<u64>,
+    returned_revision: Option<u64>,
+    target: Option<ActionTarget>,
+    response: GuardResponse,
+}
+
+struct GuardState {
+    next_revision: u64,
+    responses: VecDeque<GuardResponse>,
+    observations: Vec<GuardObservationRecord>,
+    on_before_execution: Option<Box<dyn FnOnce()>>,
+    target: ActionTarget,
+}
+
+impl Default for GuardState {
+    fn default() -> Self {
+        Self {
+            next_revision: 0,
+            responses: VecDeque::new(),
+            observations: Vec::new(),
+            on_before_execution: None,
+            target: ActionTarget {
+                window: WindowId(7),
+                display: DisplayId(3),
+            },
+        }
+    }
+}
+
+/// In-process action guard double. Its "evidence" is scripted fixture data with
+/// deterministic revisions; it never queries Windows or any real display.
+struct RecordingGuard {
+    state: Rc<RefCell<GuardState>>,
+    log: CallLog,
+}
+
+impl RecordingGuard {
+    fn new(log: CallLog) -> (Self, Rc<RefCell<GuardState>>) {
+        let state = Rc::new(RefCell::new(GuardState::default()));
+        (
+            Self {
+                state: Rc::clone(&state),
+                log,
+            },
+            state,
+        )
+    }
+}
+
+impl ActionGuard for RecordingGuard {
+    type Error = GuardFault;
+
+    fn observe_action(
+        &mut self,
+        job_id: JobId,
+        proposal: &ActionProposal,
+        checkpoint: ActionCheckpoint,
+        previous: Option<&ActionEvidence>,
+    ) -> Result<ActionObservation, Self::Error> {
+        record(&self.log, Call::GuardObserve { checkpoint, job_id });
+        let response = self
+            .state
+            .borrow_mut()
+            .responses
+            .pop_front()
+            .unwrap_or(GuardResponse::Fresh);
+        let observation = {
+            let mut state = self.state.borrow_mut();
+            state.next_revision = state
+                .next_revision
+                .checked_add(1)
+                .expect("mock guard revision counter should not overflow");
+            let revision = match response {
+                GuardResponse::Stale => previous.map_or(0, |evidence| evidence.revision),
+                _ => state.next_revision,
+            };
+            let mut evidence = previous.cloned().unwrap_or_else(|| ActionEvidence {
+                job_id,
+                proposal: proposal.clone(),
+                revision,
+                target: state.target,
+                topology_revision: 1,
+                target_revision: 1,
+                focus: FocusObservation::Focused,
+            });
+            evidence.job_id = job_id;
+            evidence.proposal = proposal.clone();
+            evidence.revision = revision;
+            let observation: Result<ActionObservation, GuardFault> = match response {
+                GuardResponse::Fresh | GuardResponse::Stale => {
+                    Ok(ActionObservation::Evidence(evidence))
+                }
+                GuardResponse::Unavailable => Ok(ActionObservation::Unavailable),
+                GuardResponse::Fail => Err(GuardFault::Observe),
+                GuardResponse::FocusLost => {
+                    evidence.focus = FocusObservation::NotFocused;
+                    Ok(ActionObservation::Evidence(evidence))
+                }
+                GuardResponse::FocusUnknown => {
+                    evidence.focus = FocusObservation::Unknown;
+                    Ok(ActionObservation::Evidence(evidence))
+                }
+                GuardResponse::ChangedTarget => {
+                    evidence.target.window = WindowId(evidence.target.window.0 + 100);
+                    Ok(ActionObservation::Evidence(evidence))
+                }
+                GuardResponse::ChangedTopology => {
+                    evidence.topology_revision += 1;
+                    Ok(ActionObservation::Evidence(evidence))
+                }
+                GuardResponse::ChangedTargetState => {
+                    evidence.target_revision += 1;
+                    Ok(ActionObservation::Evidence(evidence))
+                }
+                GuardResponse::WrongJob => {
+                    evidence.job_id = JobId(job_id.0 + 100);
+                    Ok(ActionObservation::Evidence(evidence))
+                }
+                GuardResponse::WrongProposal => {
+                    evidence.proposal = ActionProposal(InputAction::MovePointer {
+                        to: Point::new(1, 2),
+                    });
+                    Ok(ActionObservation::Evidence(evidence))
+                }
+            };
+            let returned_revision = match &observation {
+                Ok(ActionObservation::Evidence(evidence)) => Some(evidence.revision),
+                _ => None,
+            };
+            let target = match &observation {
+                Ok(ActionObservation::Evidence(evidence)) => Some(evidence.target),
+                _ => None,
+            };
+            state.observations.push(GuardObservationRecord {
+                checkpoint,
+                job_id,
+                previous_revision: previous.map(|evidence| evidence.revision),
+                returned_revision,
+                target,
+                response,
+            });
+            observation
+        };
+        if checkpoint == ActionCheckpoint::BeforeExecution {
+            if let Some(hook) = self.state.borrow_mut().on_before_execution.take() {
+                hook();
+            }
+        }
+        observation
+    }
+}
+
 type TestRuntime = Runtime<
     (),
     (),
@@ -456,6 +668,7 @@ type TestRuntime = Runtime<
     MockTranscriber,
     SharedOverlay,
     SharedLedgerPolicy,
+    RecordingGuard,
 >;
 
 struct Fixture {
@@ -463,6 +676,7 @@ struct Fixture {
     log: CallLog,
     ledger: Rc<RefCell<PermissionLedger>>,
     overlay: SharedOverlay,
+    guard: Rc<RefCell<GuardState>>,
 }
 
 impl Fixture {
@@ -470,6 +684,7 @@ impl Fixture {
         let log = Rc::clone(&input.log);
         let overlay = SharedOverlay::new(Rc::clone(&log));
         let (policy, ledger) = SharedLedgerPolicy::new(Rc::clone(&log));
+        let (guard, guard_state) = RecordingGuard::new(Rc::clone(&log));
         let runtime = Runtime::new(AssistantPorts {
             provider: (),
             screen: (),
@@ -478,12 +693,14 @@ impl Fixture {
             transcriber: MockTranscriber::new("unused transcription"),
             overlay: overlay.clone(),
             policy,
+            guard,
         });
         Self {
             runtime,
             log,
             ledger,
             overlay,
+            guard: guard_state,
         }
     }
 
@@ -493,6 +710,48 @@ impl Fixture {
 
     fn effects(&self) -> Vec<Call> {
         resource_effects(&self.log)
+    }
+
+    fn review_count(&self) -> usize {
+        self.calls()
+            .iter()
+            .filter(|call| matches!(call, Call::ReviewAction { .. }))
+            .count()
+    }
+
+    fn execute_count(&self) -> usize {
+        self.calls()
+            .iter()
+            .filter(|call| matches!(call, Call::Execute { .. }))
+            .count()
+    }
+
+    fn guard_observations(&self) -> Vec<GuardObservationRecord> {
+        self.guard.borrow().observations.clone()
+    }
+
+    fn script_guard(&self, responses: impl IntoIterator<Item = GuardResponse>) {
+        self.guard.borrow_mut().responses.extend(responses);
+    }
+
+    fn set_guard_target(&self, target: ActionTarget) {
+        self.guard.borrow_mut().target = target;
+    }
+
+    fn current_scope(&self) -> ActionTargetScope {
+        scope(self.guard.borrow().target)
+    }
+
+    fn revoke_on_recheck(&self, job_id: JobId, proposal: &ActionProposal) {
+        let ledger = Rc::clone(&self.ledger);
+        let proposal = proposal.clone();
+        let target = self.current_scope();
+        self.guard.borrow_mut().on_before_execution = Some(Box::new(move || {
+            ledger
+                .borrow_mut()
+                .revoke_action(job_id, proposal.clone(), target)
+                .expect("revoking an open job's explicit approval should succeed");
+        }));
     }
 
     fn start(&mut self, text: &str) -> JobId {
@@ -507,21 +766,21 @@ impl Fixture {
     fn grant(&self, job_id: JobId, proposal: &ActionProposal) {
         self.ledger
             .borrow_mut()
-            .grant_action(job_id, proposal.clone())
+            .grant_action(job_id, proposal.clone(), self.current_scope())
             .expect("granting an open job's explicit approval should succeed");
     }
 
     fn deny(&self, job_id: JobId, proposal: &ActionProposal) {
         self.ledger
             .borrow_mut()
-            .deny_action(job_id, proposal.clone())
+            .deny_action(job_id, proposal.clone(), self.current_scope())
             .expect("denying an open job's concrete action should succeed");
     }
 
     fn revoke(&self, job_id: JobId, proposal: &ActionProposal) {
         self.ledger
             .borrow_mut()
-            .revoke_action(job_id, proposal.clone())
+            .revoke_action(job_id, proposal.clone(), self.current_scope())
             .expect("revoking an open job's approval should succeed");
     }
 
@@ -529,6 +788,7 @@ impl Fixture {
         let review = ActionReview {
             job_id,
             proposal: proposal.clone(),
+            target: Some(self.current_scope()),
         };
         self.ledger
             .borrow_mut()
@@ -557,6 +817,22 @@ fn click() -> ActionProposal {
         at: Point::new(100, 200),
         button: MouseButton::Left,
     })
+}
+
+fn target(window: u64, display: u64) -> ActionTarget {
+    ActionTarget {
+        window: WindowId(window),
+        display: DisplayId(display),
+    }
+}
+
+fn scope(target: ActionTarget) -> ActionTargetScope {
+    ActionTargetScope {
+        window: target.window,
+        display: target.display,
+        topology_revision: 1,
+        target_revision: 1,
+    }
 }
 
 fn cue() -> OverlayCue {
@@ -601,6 +877,7 @@ fn unapproved_action_requires_confirmation_and_never_executes() {
         fixture.calls(),
         vec![
             mic_start_call(),
+            guard_call(ActionCheckpoint::BeforeReview, job),
             review_call(job, &proposal, PolicyDecision::NeedsConfirmation),
             release_call(&backend_held, true),
             mic_cancel_call(true),
@@ -656,6 +933,7 @@ fn explicit_denial_survives_resume_and_never_executes() {
         Ok(ActionOutcome::Denied)
     );
     let denied_cleanup = vec![
+        guard_call(ActionCheckpoint::BeforeReview, job),
         review_call(job, &proposal, PolicyDecision::Deny),
         release_call(&[], true),
         overlay_clear_call(true, 0),
@@ -688,6 +966,7 @@ fn explicit_denial_survives_resume_and_never_executes() {
     );
     let mut expected = denied_cleanup.clone();
     expected.extend([
+        guard_call(ActionCheckpoint::BeforeReview, job),
         review_call(job, &proposal, PolicyDecision::Deny),
         release_call(&[], true),
         overlay_clear_call(true, 0),
@@ -718,6 +997,9 @@ fn revocation_is_rechecked_before_every_action_and_regrant_is_required() {
         Ok(ActionOutcome::Executed)
     );
     let mut expected = vec![
+        guard_call(ActionCheckpoint::BeforeReview, job),
+        review_call(job, &proposal, PolicyDecision::Allow),
+        guard_call(ActionCheckpoint::BeforeExecution, job),
         review_call(job, &proposal, PolicyDecision::Allow),
         execute_call(&proposal),
     ];
@@ -737,6 +1019,7 @@ fn revocation_is_rechecked_before_every_action_and_regrant_is_required() {
         Ok(ActionOutcome::Denied)
     );
     let denied_cleanup = vec![
+        guard_call(ActionCheckpoint::BeforeReview, job),
         review_call(job, &proposal, PolicyDecision::Deny),
         release_call(&[], true),
         overlay_clear_call(true, 0),
@@ -790,6 +1073,9 @@ fn revocation_is_rechecked_before_every_action_and_regrant_is_required() {
         Ok(ActionOutcome::Executed)
     );
     expected.extend([
+        guard_call(ActionCheckpoint::BeforeReview, job),
+        review_call(job, &proposal, PolicyDecision::Allow),
+        guard_call(ActionCheckpoint::BeforeExecution, job),
         review_call(job, &proposal, PolicyDecision::Allow),
         execute_call(&proposal),
     ]);
@@ -824,6 +1110,7 @@ fn confirmation_cleanup_failure_keeps_stopping_instead_of_acknowledging_wait_or_
         fixture.calls(),
         vec![
             mic_start_call(),
+            guard_call(ActionCheckpoint::BeforeReview, job),
             review_call(job, &proposal, PolicyDecision::NeedsConfirmation),
             release_call(&backend_held, false),
             mic_cancel_call(true),
@@ -850,7 +1137,10 @@ fn confirmation_cleanup_failure_keeps_stopping_instead_of_acknowledging_wait_or_
     assert!(fixture.overlay.is_empty());
     assert_eq!(fixture.decision(job, &proposal), PolicyDecision::Deny);
     assert_eq!(
-        fixture.ledger.borrow_mut().grant_action(job, proposal.clone()),
+        fixture
+            .ledger
+            .borrow_mut()
+            .grant_action(job, proposal.clone(), fixture.current_scope()),
         Err(AuthorizationError::JobEnded)
     );
 
@@ -880,6 +1170,7 @@ fn confirmation_cleanup_failure_keeps_stopping_instead_of_acknowledging_wait_or_
         fixture.effects(),
         vec![
             mic_start_call(),
+            guard_call(ActionCheckpoint::BeforeReview, job),
             review_call(job, &proposal, PolicyDecision::NeedsConfirmation),
             release_call(&backend_held, false),
             mic_cancel_call(true),
@@ -949,6 +1240,9 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
     );
     let first_effects = vec![
         mic_start_call(),
+        guard_call(ActionCheckpoint::BeforeReview, job),
+        review_call(job, &proposal, PolicyDecision::Allow),
+        guard_call(ActionCheckpoint::BeforeExecution, job),
         review_call(job, &proposal, PolicyDecision::Allow),
         execute_call(&proposal),
         release_call(&backend_held, false),
@@ -994,7 +1288,10 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
     assert!(fixture.overlay.is_empty());
     assert_eq!(fixture.decision(job, &proposal), PolicyDecision::Deny);
     assert_eq!(
-        fixture.ledger.borrow_mut().grant_action(job, proposal.clone()),
+        fixture
+            .ledger
+            .borrow_mut()
+            .grant_action(job, proposal.clone(), fixture.current_scope()),
         Err(AuthorizationError::JobEnded)
     );
 
@@ -1127,6 +1424,7 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
     );
     let mut after_next_confirmation = stopped_effects.clone();
     after_next_confirmation.extend([
+        guard_call(ActionCheckpoint::BeforeReview, next),
         review_call(next, &proposal, PolicyDecision::NeedsConfirmation),
         release_call(&[], true),
         overlay_clear_call(true, 0),
@@ -1199,7 +1497,10 @@ fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledg
         );
         assert_eq!(fixture.decision(job_id, &proposal), PolicyDecision::Deny);
         assert_eq!(
-            fixture.ledger.borrow_mut().grant_action(job_id, proposal.clone()),
+            fixture
+                .ledger
+                .borrow_mut()
+                .grant_action(job_id, proposal.clone(), fixture.current_scope()),
             Err(AuthorizationError::JobEnded)
         );
     }
@@ -1405,7 +1706,10 @@ fn malformed_proposals_fail_validation_before_permission_review_or_cleanup() {
         assert_eq!(fixture.overlay.len(), 1);
         assert_eq!(fixture.decision(job, &proposal), PolicyDecision::Deny);
         assert_eq!(
-            fixture.ledger.borrow_mut().grant_action(job, proposal),
+            fixture
+                .ledger
+                .borrow_mut()
+                .grant_action(job, proposal, fixture.current_scope()),
             Err(AuthorizationError::IncompleteAction)
         );
         assert_eq!(fixture.calls(), after_start);
@@ -1420,6 +1724,7 @@ fn malformed_proposals_fail_validation_before_permission_review_or_cleanup() {
     );
     let mut expected = after_start;
     expected.extend([
+        guard_call(ActionCheckpoint::BeforeReview, job),
         review_call(job, &valid, PolicyDecision::NeedsConfirmation),
         release_call(&backend_held, true),
         mic_cancel_call(true),
@@ -1469,6 +1774,9 @@ fn input_failure_preserves_pending_cleanup_errors_and_retries_only_pending_stage
     assert_eq!(
         fixture.calls(),
         vec![
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call(job, &proposal, PolicyDecision::Allow),
+            guard_call(ActionCheckpoint::BeforeExecution, job),
             review_call(job, &proposal, PolicyDecision::Allow),
             Call::Execute {
                 action: proposal.0.clone(),
@@ -1508,7 +1816,10 @@ fn input_failure_preserves_pending_cleanup_errors_and_retries_only_pending_stage
     assert_eq!(fixture.overlay.len(), 1);
     assert_eq!(fixture.decision(job, &proposal), PolicyDecision::Deny);
     assert_eq!(
-        fixture.ledger.borrow_mut().grant_action(job, proposal.clone()),
+        fixture
+            .ledger
+            .borrow_mut()
+            .grant_action(job, proposal.clone(), fixture.current_scope()),
         Err(AuthorizationError::JobEnded)
     );
 
@@ -1564,4 +1875,927 @@ fn input_failure_preserves_pending_cleanup_errors_and_retries_only_pending_stage
     let settled = fixture.calls();
     assert_eq!(fixture.runtime.stop(job), Ok(()));
     assert_eq!(fixture.calls(), settled);
+}
+
+/// A guard/policy block must leave the job waiting only after input, speech,
+/// and overlay cleanup were all confirmed, with no input executed.
+fn assert_blocked_waiting_clean(fixture: &Fixture, job: JobId) {
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::WaitingForUser
+    );
+    assert_eq!(fixture.runtime.active_job(), Some(job));
+    assert_eq!(
+        fixture.runtime.input().state(),
+        InputState::Halted(InputHaltReason::StopRequested)
+    );
+    assert!(!fixture.runtime.input().is_active());
+    assert!(!fixture.runtime.input().release_pending());
+    assert!(fixture.runtime.input().held_inputs().is_empty());
+    assert!(fixture.runtime.input().controller().held.is_empty());
+    assert!(fixture.runtime.input().controller().executed.is_empty());
+    assert_eq!(fixture.runtime.speech_state(), SpeechState::Idle);
+    assert!(!fixture.runtime.speech().capture().is_capturing());
+    assert!(fixture.overlay.is_empty());
+}
+
+#[test]
+fn fresh_matching_evidence_allows_one_execution_after_review_recheck_and_rereview() {
+    let mut fixture = Fixture::new(RecordingInput::new(Rc::new(RefCell::new(Vec::new()))));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    fixture.grant(job, &proposal);
+
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::Executed)
+    );
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call(job, &proposal, PolicyDecision::Allow),
+            guard_call(ActionCheckpoint::BeforeExecution, job),
+            review_call(job, &proposal, PolicyDecision::Allow),
+            execute_call(&proposal),
+        ],
+        "fresh evidence and a second permission review must sit between the first review and execution"
+    );
+    let observations = fixture.guard_observations();
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[0].checkpoint, ActionCheckpoint::BeforeReview);
+    assert_eq!(observations[0].job_id, job);
+    assert_eq!(observations[0].previous_revision, None);
+    assert_eq!(observations[0].returned_revision, Some(1));
+    assert_eq!(observations[0].response, GuardResponse::Fresh);
+    assert_eq!(
+        observations[1].checkpoint,
+        ActionCheckpoint::BeforeExecution
+    );
+    assert_eq!(observations[1].job_id, job);
+    assert_eq!(observations[1].previous_revision, Some(1));
+    assert_eq!(observations[1].returned_revision, Some(2));
+    assert_eq!(observations[1].response, GuardResponse::Fresh);
+
+    assert_eq!(fixture.review_count(), 2);
+    assert_eq!(fixture.execute_count(), 1);
+    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.input().controller().executed,
+        vec![proposal.0.clone()]
+    );
+    assert!(fixture
+        .calls()
+        .iter()
+        .all(|call| !matches!(call, Call::ReleaseAll { .. })));
+}
+
+#[test]
+fn missing_or_failed_guard_evidence_blocks_without_review_or_execution() {
+    let cases: [(Vec<GuardResponse>, GuardError<GuardFault>, usize, usize); 3] = [
+        (
+            vec![GuardResponse::Unavailable],
+            GuardError::Evidence(ActionBlock::MissingEvidence),
+            0,
+            1,
+        ),
+        (
+            vec![GuardResponse::Fresh, GuardResponse::Unavailable],
+            GuardError::Evidence(ActionBlock::MissingEvidence),
+            1,
+            2,
+        ),
+        (
+            vec![GuardResponse::Fail],
+            GuardError::Adapter(GuardFault::Observe),
+            0,
+            1,
+        ),
+    ];
+
+    for (script, expected_error, expected_reviews, expected_observations) in cases {
+        let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+        let backend_held = leftover_holds();
+        let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+        fixture.overlay.seed(&cue());
+        assert_eq!(fixture.runtime.start_listening(), Ok(()));
+        let job = fixture.start("click Settings");
+        let proposal = click();
+        fixture.grant(job, &proposal);
+        fixture.script_guard(script);
+
+        assert_eq!(
+            fixture.runtime.perform_action(job, proposal.clone()),
+            Err(ActionError::Guard(expected_error))
+        );
+        assert_eq!(fixture.guard_observations().len(), expected_observations);
+        assert_eq!(fixture.review_count(), expected_reviews);
+        assert_eq!(fixture.execute_count(), 0);
+        assert_blocked_waiting_clean(&fixture, job);
+    }
+}
+
+#[test]
+fn stale_evidence_at_either_checkpoint_blocks_execution() {
+    for (script, expected_observations, expected_reviews) in [
+        (vec![GuardResponse::Stale], 1usize, 0usize),
+        (vec![GuardResponse::Fresh, GuardResponse::Stale], 2, 1),
+    ] {
+        let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+        let backend_held = leftover_holds();
+        let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+        fixture.overlay.seed(&cue());
+        assert_eq!(fixture.runtime.start_listening(), Ok(()));
+        let job = fixture.start("click Settings");
+        let proposal = click();
+        fixture.grant(job, &proposal);
+        fixture.script_guard(script);
+
+        assert_eq!(
+            fixture.runtime.perform_action(job, proposal.clone()),
+            Err(ActionError::Guard(GuardError::Evidence(
+                ActionBlock::StaleEvidence
+            )))
+        );
+        let observations = fixture.guard_observations();
+        assert_eq!(observations.len(), expected_observations);
+        assert_eq!(fixture.review_count(), expected_reviews);
+        assert_eq!(fixture.execute_count(), 0);
+        if expected_observations == 1 {
+            // A zero revision is not fresh even on the first observation.
+            assert_eq!(observations[0].returned_revision, Some(0));
+        } else {
+            // The recheck replayed the reviewed revision instead of advancing.
+            assert_eq!(observations[0].returned_revision, Some(1));
+            assert_eq!(observations[1].previous_revision, Some(1));
+            assert_eq!(observations[1].returned_revision, Some(1));
+        }
+        assert_blocked_waiting_clean(&fixture, job);
+    }
+}
+
+#[test]
+fn changed_evidence_after_review_blocks_execution() {
+    let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+    let backend_held = leftover_holds();
+    let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+    fixture.overlay.seed(&cue());
+    assert_eq!(fixture.runtime.start_listening(), Ok(()));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    fixture.grant(job, &proposal);
+    fixture.script_guard([GuardResponse::Fresh, GuardResponse::ChangedTargetState]);
+
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Err(ActionError::Guard(GuardError::Evidence(
+            ActionBlock::TargetStateChanged
+        )))
+    );
+    assert_eq!(fixture.review_count(), 1);
+    assert_eq!(fixture.execute_count(), 0);
+    let observations = fixture.guard_observations();
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[1].checkpoint, ActionCheckpoint::BeforeExecution);
+    assert_eq!(observations[1].previous_revision, Some(1));
+    assert_eq!(observations[1].returned_revision, Some(2));
+    assert_blocked_waiting_clean(&fixture, job);
+}
+
+#[test]
+fn focus_loss_or_unknown_focus_at_either_checkpoint_blocks_execution() {
+    let cases = [
+        (vec![GuardResponse::FocusLost], ActionBlock::FocusLost),
+        (vec![GuardResponse::FocusUnknown], ActionBlock::FocusUnknown),
+        (
+            vec![GuardResponse::Fresh, GuardResponse::FocusLost],
+            ActionBlock::FocusLost,
+        ),
+        (
+            vec![GuardResponse::Fresh, GuardResponse::FocusUnknown],
+            ActionBlock::FocusUnknown,
+        ),
+    ];
+
+    for (script, expected_block) in cases {
+        let expected_reviews = if script.len() == 2 { 1 } else { 0 };
+        let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+        let backend_held = leftover_holds();
+        let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+        fixture.overlay.seed(&cue());
+        assert_eq!(fixture.runtime.start_listening(), Ok(()));
+        let job = fixture.start("click Settings");
+        let proposal = click();
+        fixture.grant(job, &proposal);
+        fixture.script_guard(script);
+
+        assert_eq!(
+            fixture.runtime.perform_action(job, proposal.clone()),
+            Err(ActionError::Guard(GuardError::Evidence(expected_block)))
+        );
+        assert_eq!(fixture.review_count(), expected_reviews);
+        assert_eq!(fixture.execute_count(), 0);
+        assert_blocked_waiting_clean(&fixture, job);
+    }
+}
+
+#[test]
+fn changed_target_or_topology_after_review_blocks_execution() {
+    for (response, expected_block) in [
+        (GuardResponse::ChangedTarget, ActionBlock::TargetChanged),
+        (
+            GuardResponse::ChangedTopology,
+            ActionBlock::TopologyChanged,
+        ),
+    ] {
+        let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+        let backend_held = leftover_holds();
+        let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+        fixture.overlay.seed(&cue());
+        assert_eq!(fixture.runtime.start_listening(), Ok(()));
+        let job = fixture.start("click Settings");
+        let proposal = click();
+        fixture.grant(job, &proposal);
+        fixture.script_guard([GuardResponse::Fresh, response]);
+
+        assert_eq!(
+            fixture.runtime.perform_action(job, proposal.clone()),
+            Err(ActionError::Guard(GuardError::Evidence(expected_block)))
+        );
+        assert_eq!(fixture.review_count(), 1);
+        assert_eq!(fixture.execute_count(), 0);
+        assert_blocked_waiting_clean(&fixture, job);
+    }
+}
+
+#[test]
+fn evidence_for_another_job_or_proposal_is_rejected_before_policy_review() {
+    let wrong_job_block = ActionBlock::EvidenceForAnotherJob {
+        expected: JobId(1),
+        observed: JobId(101),
+    };
+    for (response, expected_block) in [
+        (GuardResponse::WrongJob, wrong_job_block),
+        (
+            GuardResponse::WrongProposal,
+            ActionBlock::EvidenceForAnotherAction,
+        ),
+    ] {
+        let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+        let backend_held = leftover_holds();
+        let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+        fixture.overlay.seed(&cue());
+        assert_eq!(fixture.runtime.start_listening(), Ok(()));
+        let job = fixture.start("click Settings");
+        let proposal = click();
+        fixture.grant(job, &proposal);
+        fixture.script_guard([response]);
+
+        assert_eq!(
+            fixture.runtime.perform_action(job, proposal.clone()),
+            Err(ActionError::Guard(GuardError::Evidence(expected_block)))
+        );
+        assert_eq!(fixture.review_count(), 0);
+        assert_eq!(fixture.execute_count(), 0);
+        assert_blocked_waiting_clean(&fixture, job);
+    }
+}
+
+#[test]
+fn permission_revoked_between_review_and_execution_blocks_execution() {
+    let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+    let backend_held = leftover_holds();
+    let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+    fixture.overlay.seed(&cue());
+    assert_eq!(fixture.runtime.start_listening(), Ok(()));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    fixture.grant(job, &proposal);
+    fixture.revoke_on_recheck(job, &proposal);
+
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::Denied)
+    );
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            mic_start_call(),
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call(job, &proposal, PolicyDecision::Allow),
+            guard_call(ActionCheckpoint::BeforeExecution, job),
+            review_call(job, &proposal, PolicyDecision::Deny),
+            release_call(&backend_held, true),
+            mic_cancel_call(true),
+            overlay_clear_call(true, 0),
+        ],
+        "a withdrawal during the fresh-evidence recheck must be caught by the second review"
+    );
+    assert_eq!(fixture.guard_observations().len(), 2);
+    assert_eq!(fixture.review_count(), 2);
+    assert_eq!(fixture.execute_count(), 0);
+    assert_eq!(fixture.decision(job, &proposal), PolicyDecision::Deny);
+    assert_blocked_waiting_clean(&fixture, job);
+}
+
+#[test]
+fn untrusted_review_claim_without_a_pending_runtime_review_never_executes() {
+    let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+    let backend_held = leftover_holds();
+    let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+    fixture.overlay.seed(&cue());
+    assert_eq!(fixture.runtime.start_listening(), Ok(()));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    let forged = ReviewedAction {
+        job_id: job,
+        proposal: proposal.clone(),
+        evidence: ActionEvidence {
+            job_id: job,
+            proposal: proposal.clone(),
+            revision: 1,
+            target: ActionTarget {
+                window: WindowId(7),
+                display: DisplayId(3),
+            },
+            topology_revision: 1,
+            target_revision: 1,
+            focus: FocusObservation::Focused,
+        },
+    };
+
+    assert_eq!(
+        fixture.runtime.execute_reviewed_action(forged),
+        Err(ActionError::Guard(GuardError::Evidence(
+            ActionBlock::UntrustedReview
+        )))
+    );
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            mic_start_call(),
+            release_call(&backend_held, true),
+            mic_cancel_call(true),
+            overlay_clear_call(true, 0),
+        ],
+        "an untrusted ticket must not cause a guard observation, policy review, or execution"
+    );
+    assert_eq!(fixture.review_count(), 0);
+    assert_eq!(fixture.execute_count(), 0);
+    assert_blocked_waiting_clean(&fixture, job);
+}
+
+#[test]
+fn mismatched_and_replayed_review_tickets_never_execute() {
+    let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+    let backend_held = leftover_holds();
+    let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+    fixture.overlay.seed(&cue());
+    assert_eq!(fixture.runtime.start_listening(), Ok(()));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    fixture.grant(job, &proposal);
+
+    let reviewed = match fixture.runtime.review_action(job, proposal.clone()) {
+        Ok(ActionReviewOutcome::Reviewed(reviewed)) => reviewed,
+        other => panic!("expected a runtime-issued review ticket, got {:?}", other),
+    };
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            mic_start_call(),
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call(job, &proposal, PolicyDecision::Allow),
+        ]
+    );
+    assert_eq!(fixture.execute_count(), 0);
+
+    let mut mismatched = reviewed.clone();
+    mismatched.proposal = ActionProposal(InputAction::TypeText {
+        text: "different action".to_owned(),
+    });
+    assert_eq!(
+        fixture.runtime.execute_reviewed_action(mismatched),
+        Err(ActionError::Guard(GuardError::Evidence(
+            ActionBlock::ReviewMismatch
+        )))
+    );
+    assert_eq!(fixture.execute_count(), 0);
+    assert_blocked_waiting_clean(&fixture, job);
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Err(ActionError::JobNotReady {
+            job_id: job,
+            status: JobStatus::WaitingForUser,
+        }),
+        "a rejected claim must not leave an executable review behind"
+    );
+
+    // A genuine ticket is single-use even after a successful execution.
+    let mut replay = Fixture::new(RecordingInput::new(Rc::new(RefCell::new(Vec::new()))));
+    let replay_job = replay.start("click Settings again");
+    let replay_proposal = click();
+    replay.grant(replay_job, &replay_proposal);
+    let reviewed = match replay
+        .runtime
+        .review_action(replay_job, replay_proposal.clone())
+    {
+        Ok(ActionReviewOutcome::Reviewed(reviewed)) => reviewed,
+        other => panic!("expected a runtime-issued review ticket, got {:?}", other),
+    };
+    assert_eq!(
+        replay.runtime.execute_reviewed_action(reviewed.clone()),
+        Ok(ActionOutcome::Executed)
+    );
+    assert_eq!(
+        replay.runtime.execute_reviewed_action(reviewed),
+        Err(ActionError::Guard(GuardError::Evidence(
+            ActionBlock::UntrustedReview
+        )))
+    );
+    assert_eq!(replay.execute_count(), 1);
+    assert_eq!(
+        replay.runtime.input().controller().executed,
+        vec![replay_proposal.0.clone()]
+    );
+    assert_eq!(
+        replay.runtime.job(replay_job).unwrap().status(),
+        JobStatus::WaitingForUser
+    );
+    assert!(!replay.runtime.input().is_active());
+    assert_eq!(replay.runtime.speech_state(), SpeechState::Idle);
+    assert!(replay.overlay.is_empty());
+}
+
+#[test]
+fn guard_block_with_failed_cleanup_keeps_stopping_and_retries_only_pending_release() {
+    let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+    let backend_held = leftover_holds();
+    let mut fixture = Fixture::new(
+        RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(1),
+    );
+    fixture.overlay.seed(&cue());
+    assert_eq!(fixture.runtime.start_listening(), Ok(()));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    fixture.grant(job, &proposal);
+    fixture.script_guard([GuardResponse::Fresh, GuardResponse::FocusLost]);
+
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Err(ActionError::CleanupAfterGuard {
+            guard: GuardError::Evidence(ActionBlock::FocusLost),
+            errors: input_cleanup_errors(),
+        })
+    );
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            mic_start_call(),
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call(job, &proposal, PolicyDecision::Allow),
+            guard_call(ActionCheckpoint::BeforeExecution, job),
+            release_call(&backend_held, false),
+            mic_cancel_call(true),
+            overlay_clear_call(true, 0),
+            Call::EndJob(job),
+        ]
+    );
+    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopping);
+    assert_eq!(fixture.runtime.active_job(), Some(job));
+    assert!(fixture.runtime.input().release_pending());
+    assert!(!fixture.runtime.input().is_active());
+    assert_eq!(fixture.runtime.input().controller().held, backend_held);
+    assert!(fixture.runtime.input().controller().executed.is_empty());
+    assert_eq!(fixture.decision(job, &proposal), PolicyDecision::Deny);
+    assert_eq!(
+        fixture
+            .ledger
+            .borrow_mut()
+            .grant_action(job, proposal.clone(), fixture.current_scope()),
+        Err(AuthorizationError::JobEnded)
+    );
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Err(ActionError::JobNotReady {
+            job_id: job,
+            status: JobStatus::Stopping,
+        })
+    );
+    assert_eq!(fixture.execute_count(), 0);
+
+    assert_eq!(fixture.runtime.stop(job), Ok(()));
+    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(fixture.runtime.active_job(), None);
+    assert!(!fixture.runtime.input().release_pending());
+    assert!(fixture.runtime.input().controller().held.is_empty());
+    assert_eq!(
+        fixture
+            .effects()
+            .iter()
+            .filter(|call| matches!(call, Call::ReleaseAll { .. }))
+            .count(),
+        2,
+        "the failed release must be retried once and no confirmed stage repeated"
+    );
+    assert_eq!(
+        fixture
+            .effects()
+            .iter()
+            .filter(|call| matches!(call, Call::OverlayClear { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        fixture
+            .effects()
+            .iter()
+            .filter(|call| matches!(call, Call::MicrophoneCancel { .. }))
+            .count(),
+        1
+    );
+    assert!(fixture.runtime.input().controller().executed.is_empty());
+    assert_eq!(fixture.execute_count(), 0);
+}
+
+/// P0 regression: the user authorizes while target A is current, then the
+/// target becomes B before the review. The grant is bound to scope A, so even
+/// though the guard reports B consistently at every checkpoint, the review
+/// presented to policy names B and must not execute under A's grant.
+#[test]
+fn grant_while_target_a_is_current_does_not_authorize_stable_target_b() {
+    let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+    let backend_held = leftover_holds();
+    let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+    fixture.overlay.seed(&cue());
+    fixture.set_guard_target(target(11, 3));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    // The user grants the exact action while A is the current target scope.
+    fixture.grant(job, &proposal);
+
+    // B is current before this attempt starts and is reported consistently
+    // at every checkpoint the runtime reaches.
+    fixture.set_guard_target(target(22, 3));
+    let result = fixture.runtime.perform_action(job, proposal.clone());
+
+    let observations = fixture.guard_observations();
+    assert!(!observations.is_empty());
+    assert_eq!(observations[0].checkpoint, ActionCheckpoint::BeforeReview);
+    for observation in &observations {
+        assert_eq!(
+            observation.target,
+            Some(target(22, 3)),
+            "the mock guard reports stable target B at every checkpoint"
+        );
+    }
+    assert_eq!(
+        result,
+        Ok(ActionOutcome::NeedsConfirmation),
+        "the scope-A grant must not execute the same proposal on target B; policy must ask"
+    );
+    let reviews: Vec<_> = fixture
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::ReviewAction {
+                target, decision, ..
+            } => Some((target, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reviews,
+        vec![(
+            Some(scope(target(22, 3))),
+            PolicyDecision::NeedsConfirmation
+        )],
+        "policy must receive the observed B scope, not the stale A grant"
+    );
+    assert!(
+        fixture.runtime.input().controller().executed.is_empty(),
+        "no input may be sent to target B under A's authorization"
+    );
+    assert_eq!(fixture.execute_count(), 0);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::WaitingForUser
+    );
+    assert!(!fixture.runtime.input().is_active());
+    assert!(!fixture.runtime.input().release_pending());
+    assert!(fixture.runtime.input().controller().held.is_empty());
+    assert!(fixture.overlay.is_empty());
+}
+
+/// P0 regression with an observed authorization flow: the runtime has already
+/// seen A and asked for permission, the user grants scope A, then B is current
+/// before the next review. The grant for A must not authorize B.
+#[test]
+fn grant_for_observed_target_a_does_not_authorize_target_b_before_next_review() {
+    let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+    let backend_held = leftover_holds();
+    let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+    fixture.set_guard_target(target(11, 3));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::NeedsConfirmation)
+    );
+    let first_review = fixture.guard_observations();
+    assert_eq!(first_review.len(), 1);
+    assert_eq!(first_review[0].target, Some(target(11, 3)));
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::WaitingForUser
+    );
+
+    // The user authorizes the action that was reviewed under A.
+    fixture.grant(job, &proposal);
+    assert_eq!(fixture.runtime.resume_job(job), Ok(()));
+
+    // Before the next review, the target changes to B.
+    fixture.set_guard_target(target(22, 3));
+    let result = fixture.runtime.perform_action(job, proposal.clone());
+
+    let observations = fixture.guard_observations();
+    assert_eq!(observations[0].target, Some(target(11, 3)));
+    for observation in &observations[1..] {
+        assert_eq!(
+            observation.target,
+            Some(target(22, 3)),
+            "every post-change checkpoint reports target B"
+        );
+    }
+    assert_eq!(
+        result,
+        Ok(ActionOutcome::NeedsConfirmation),
+        "the scope-A grant must not execute on B; the changed scope requires confirmation"
+    );
+    let reviews: Vec<_> = fixture
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::ReviewAction {
+                target, decision, ..
+            } => Some((target, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reviews,
+        vec![
+            (
+                Some(scope(target(11, 3))),
+                PolicyDecision::NeedsConfirmation
+            ),
+            (
+                Some(scope(target(22, 3))),
+                PolicyDecision::NeedsConfirmation
+            ),
+        ],
+        "each review must carry the scope observed at that review"
+    );
+    assert!(fixture.runtime.input().controller().executed.is_empty());
+    assert_eq!(fixture.execute_count(), 0);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::WaitingForUser
+    );
+}
+
+#[test]
+fn matching_target_still_executes_once_with_grant_and_checkpoints_aligned() {
+    let mut fixture = Fixture::new(RecordingInput::new(Rc::new(RefCell::new(Vec::new()))));
+    fixture.set_guard_target(target(11, 3));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    fixture.grant(job, &proposal);
+
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::Executed)
+    );
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call_in_scope(
+                job,
+                &proposal,
+                Some(scope(target(11, 3))),
+                PolicyDecision::Allow
+            ),
+            guard_call(ActionCheckpoint::BeforeExecution, job),
+            review_call_in_scope(
+                job,
+                &proposal,
+                Some(scope(target(11, 3))),
+                PolicyDecision::Allow
+            ),
+            execute_call(&proposal),
+        ],
+        "both reviews must carry the matching observed scope and execute exactly once"
+    );
+    let observations = fixture.guard_observations();
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[0].checkpoint, ActionCheckpoint::BeforeReview);
+    assert_eq!(
+        observations[1].checkpoint,
+        ActionCheckpoint::BeforeExecution
+    );
+    assert_eq!(observations[0].target, Some(target(11, 3)));
+    assert_eq!(observations[1].target, Some(target(11, 3)));
+    assert_eq!(fixture.review_count(), 2);
+    assert_eq!(fixture.execute_count(), 1);
+    assert_eq!(
+        fixture.runtime.input().controller().executed,
+        vec![proposal.0.clone()]
+    );
+    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+}
+
+#[test]
+fn missing_target_scoped_grant_never_executes_and_retry_executes_once_after_grant() {
+    let log: CallLog = Rc::new(RefCell::new(Vec::new()));
+    let backend_held = leftover_holds();
+    let mut fixture = Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held));
+    fixture.overlay.seed(&cue());
+    assert_eq!(fixture.runtime.start_listening(), Ok(()));
+    fixture.set_guard_target(target(11, 3));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+
+    // No grant exists for this observed target scope.
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::NeedsConfirmation)
+    );
+    assert_eq!(fixture.execute_count(), 0);
+    assert!(fixture.runtime.input().controller().executed.is_empty());
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::WaitingForUser
+    );
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            mic_start_call(),
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call_in_scope(
+                job,
+                &proposal,
+                Some(scope(target(11, 3))),
+                PolicyDecision::NeedsConfirmation
+            ),
+            release_call(&backend_held, true),
+            mic_cancel_call(true),
+            overlay_clear_call(true, 0),
+        ]
+    );
+    assert!(!fixture.runtime.input().is_active());
+    assert!(!fixture.runtime.input().release_pending());
+    assert!(fixture.runtime.input().controller().held.is_empty());
+    assert_eq!(fixture.runtime.speech_state(), SpeechState::Idle);
+    assert!(fixture.overlay.is_empty());
+
+    // An explicit grant for the observed scope plus an explicit resume lets a
+    // retry execute exactly once.
+    fixture.grant(job, &proposal);
+    assert_eq!(fixture.runtime.resume_job(job), Ok(()));
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::Executed)
+    );
+    assert_eq!(fixture.execute_count(), 1);
+    assert_eq!(
+        fixture.runtime.input().controller().executed,
+        vec![proposal.0.clone()]
+    );
+    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            mic_start_call(),
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call_in_scope(
+                job,
+                &proposal,
+                Some(scope(target(11, 3))),
+                PolicyDecision::NeedsConfirmation
+            ),
+            release_call(&backend_held, true),
+            mic_cancel_call(true),
+            overlay_clear_call(true, 0),
+            guard_call(ActionCheckpoint::BeforeReview, job),
+            review_call_in_scope(
+                job,
+                &proposal,
+                Some(scope(target(11, 3))),
+                PolicyDecision::Allow
+            ),
+            guard_call(ActionCheckpoint::BeforeExecution, job),
+            review_call_in_scope(
+                job,
+                &proposal,
+                Some(scope(target(11, 3))),
+                PolicyDecision::Allow
+            ),
+            execute_call(&proposal),
+        ],
+        "one denial, one matching grant, then exactly one execution"
+    );
+}
+
+#[test]
+fn target_scoped_revocation_and_retry_require_a_matching_regrant() {
+    let mut fixture = Fixture::new(RecordingInput::new(Rc::new(RefCell::new(Vec::new()))));
+    fixture.set_guard_target(target(11, 3));
+    let job = fixture.start("click Settings");
+    let proposal = click();
+    fixture.grant(job, &proposal);
+    fixture.revoke(job, &proposal);
+
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::Denied)
+    );
+    assert_eq!(fixture.execute_count(), 0);
+    assert!(fixture.runtime.input().controller().executed.is_empty());
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::WaitingForUser
+    );
+    assert_eq!(fixture.runtime.resume_job(job), Ok(()));
+
+    fixture.set_guard_target(target(22, 3));
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::NeedsConfirmation),
+        "the revoked A scope does not authorize B, and B needs its own confirmation"
+    );
+    assert_eq!(fixture.execute_count(), 0);
+    assert!(fixture.runtime.input().controller().executed.is_empty());
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::WaitingForUser
+    );
+    assert_eq!(fixture.runtime.resume_job(job), Ok(()));
+
+    // Explicit regrant for the target that is current now; the matching
+    // target retry executes once.
+    fixture.grant(job, &proposal);
+    assert_eq!(
+        fixture.runtime.perform_action(job, proposal.clone()),
+        Ok(ActionOutcome::Executed)
+    );
+    assert_eq!(fixture.execute_count(), 1);
+    assert_eq!(
+        fixture.runtime.input().controller().executed,
+        vec![proposal.0.clone()]
+    );
+    let reviews: Vec<_> = fixture
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::ReviewAction {
+                target, decision, ..
+            } => Some((target, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reviews,
+        vec![
+            (
+                Some(scope(target(11, 3))),
+                PolicyDecision::Deny
+            ),
+            (
+                Some(scope(target(22, 3))),
+                PolicyDecision::NeedsConfirmation
+            ),
+            (
+                Some(scope(target(22, 3))),
+                PolicyDecision::Allow
+            ),
+            (
+                Some(scope(target(22, 3))),
+                PolicyDecision::Allow
+            ),
+        ],
+        "revocation stays bound to A; B requires confirmation and a matching regrant"
+    );
+    let observations = fixture.guard_observations();
+    assert_eq!(observations.len(), 4);
+    assert_eq!(observations[0].target, Some(target(11, 3)));
+    assert_eq!(observations[1].target, Some(target(22, 3)));
+    assert_eq!(observations[2].checkpoint, ActionCheckpoint::BeforeReview);
+    assert_eq!(observations[2].target, Some(target(22, 3)));
+    assert_eq!(
+        observations[3].checkpoint,
+        ActionCheckpoint::BeforeExecution
+    );
+    assert_eq!(observations[3].target, Some(target(22, 3)));
 }

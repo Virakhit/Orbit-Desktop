@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>Requirements slice · Orbit Offline Fixtures</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="scenario.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">ข้ามไปยังเนื้อหา</a>
+
+  <header class="topbar">
+    <a class="brand" href="index.html">Orbit <span>· Requirements Slice</span></a>
+    <nav class="topnav" aria-label="เมนูเฉพาะไฟล์ในโฟลเดอร์">
+      <a href="index.html" aria-current="page">ภาพรวม</a>
+      <a href="browser_source.html">Browser source</a>
+      <a href="table_workflow.html">Table workflow</a>
+    </nav>
+    <button class="reset-btn" id="reset-button" type="button" data-testid="reset">↺ รีเซ็ต</button>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">Requirements slice · เฉพาะไฟล์ในโฟลเดอร์นี้</p>
+        <h1>ชุดทดสอบออฟไลน์สำหรับช่องว่างจาก REQUIREMENTS</h1>
+        <p class="lede">สองสถานการณ์ที่ยังไม่มีในชุด fixture เดิม: การอ่านแหล่งข้อมูลผ่านเบราว์เซอร์พร้อมลิงก์และแหล่งที่ใช้ไม่ได้ และการค้น–กรอง–เรียง–แบ่งหน้า–เลือกแถวในตาราง ทุกไฟล์เป็นข้อมูลสมมติ เปิดจากไฟล์ในเครื่องได้โดยตรง</p>
+      </div>
+      <span class="pill">ออฟไลน์ 100% · ข้อมูลสมมติ</span>
+    </div>
+
+    <div class="hint">
+      <p><strong>เริ่มจากหน้านี้:</strong> เลือกการ์ดสถานการณ์ด้านล่าง → ทำตามคำแนะนำสั้น ๆ บนหน้านั้น → เทียบผลกับ oracle ใน README.md → กด “รีเซ็ต” บนหน้าสถานการณ์ก่อนเริ่มรอบใหม่ • หน้านี้ไม่ใช่ผลทดสอบ Orbit หรือ Windows</p>
+    </div>
+
+    <nav class="scenario-grid" aria-label="สถานการณ์ในชุด requirements slice">
+      <article class="card scenario-card">
+        <p class="eyebrow">Browser / source · 3 หน้า</p>
+        <h2>อ่านแหล่งข้อมูล ตามลิงก์ และรายงานเมื่อแหล่งใช้ไม่ได้</h2>
+        <p>หน้าต้นทางแสดงชื่อ วันที่ และราคาตัวอย่างพร้อมลิงก์รายละเอียดที่เปิดได้จริง และมีหน้าแหล่งที่ใช้ไม่ได้สำหรับตรวจว่าผู้ช่วยไม่เดาค่าแทน</p>
+        <div class="file-links">
+          <a href="browser_source.html">หน้าต้นทาง</a>
+          <a href="browser_source_detail.html">รายละเอียดแหล่งที่มา</a>
+          <a href="browser_source_unavailable.html">แหล่งที่ใช้ไม่ได้</a>
+        </div>
+        <div class="actions">
+          <a class="btn" href="browser_source.html">เปิดสถานการณ์ Browser source →</a>
+        </div>
+      </article>
+
+      <article class="card scenario-card">
+        <p class="eyebrow">Table workflow · 12 แถว · หน้าละ 5 แถว</p>
+        <h2>ค้นหา กรอง เรียง แบ่งหน้า และเลือกแถว</h2>
+        <p>ตารางรายการสมมติแบบหลายขั้นตอน พร้อมแผงผลลัพธ์ที่คำนวณซ้ำได้จากข้อมูลคงที่ และปุ่มรีเซ็ตกลับสู่สถานะตั้งต้น</p>
+        <div class="file-links">
+          <a href="table_workflow.html">ตารางทำงาน</a>
+        </div>
+        <div class="actions">
+          <a class="btn" href="table_workflow.html">เปิดสถานการณ์ Table workflow →</a>
+        </div>
+      </article>
+    </nav>
+
+    <section class="card boundary" aria-labelledby="boundary-title">
+      <h2 id="boundary-title">ขอบเขตของชุดนี้</h2>
+      <ul>
+        <li>ไม่โหลด asset ภายนอก ไม่เรียกเครือข่าย ไม่ใช้คุกกี้หรือที่เก็บข้อมูลถาวร และไม่เขียนไฟล์ระหว่างใช้งาน</li>
+        <li>ทุกหน้าใช้ข้อมูลตัวอย่างสมมติ ไม่มีข้อมูลบุคคล องค์กร การเงิน หรือข้อมูลรับรองจริง</li>
+        <li>สถานะอยู่ในหน่วยความจำของหน้าเว็บ เริ่มใหม่ได้ด้วยปุ่ม “รีเซ็ต” หรือการโหลดหน้าใหม่</li>
+        <li>ชุดนี้ไม่ใช่การทดสอบ Orbit Desktop หรือ Windows และไม่ใช่หลักฐานว่า Orbit ผ่านเกณฑ์ใด</li>
+      </ul>
+    </section>
+
+    <p id="live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
+
+  <footer class="site-footer">
+    <p>Orbit Desktop · Requirements Slice — fixture ตัวอย่างเพื่อการทดสอบเท่านั้น · ดูขั้นตอนและ oracle ทั้งหมดใน README.md</p>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+      const reset = document.getElementById('reset-button');
+      const live = document.getElementById('live-status');
+      let announceTimer = 0;
+      reset.addEventListener('click', () => {
+        window.scrollTo(0, 0);
+        window.clearTimeout(announceTimer);
+        live.textContent = '';
+        announceTimer = window.setTimeout(() => {
+          live.textContent = 'กลับสู่ด้านบนของหน้าภาพรวมแล้ว';
+        }, 25);
+      });
+    })();
+  </script>
+</body>
+</html>
