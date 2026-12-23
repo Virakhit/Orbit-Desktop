@@ -233,6 +233,15 @@ fn batch(scope: MarkScope, steps: &[Step]) -> Fallible<ScopedMarks> {
     Ok(marks)
 }
 
+// Auxiliary pointer and badge share the main cue's anchor. Draw them
+// underneath the requested annotations, including the opaque text box.
+fn paint_order(marks: &ScopedMarks) -> impl Iterator<Item = (OverlayId, &Mark)> {
+    marks
+        .visible()
+        .filter(|(id, _)| matches!(id.0, 1 | 2))
+        .chain(marks.visible().filter(|(id, _)| !matches!(id.0, 1 | 2)))
+}
+
 pub struct Layer {
     hwnd: HWND,
     marks: ScopedMarks,
@@ -242,7 +251,10 @@ pub struct Layer {
 }
 impl Drop for Layer {
     fn drop(&mut self) {
-        let failed = unsafe { DestroyWindow(self.hwnd) }.is_err();
+        let failed = unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            DestroyWindow(self.hwnd).is_err()
+        };
         if let Ok(mut c) = self.control.0.lock() {
             c.active = false;
             c.tip = None;
@@ -386,7 +398,7 @@ impl Layer {
                 )
                 .0 != ERROR;
             }
-            for (_, mark) in self.marks.visible() {
+            for (_, mark) in paint_order(&self.marks) {
                 ok &= paint(dc, mark, style, self.scope.dpi);
             }
             ok &= GdiFlush().as_bool();
@@ -557,29 +569,91 @@ fn display(
     {
         return Err(STALE);
     }
-    let mut layer = Layer::open(window, steps, stop)?;
+    let layer = Layer::open(window, steps, stop)?;
     let start = Instant::now();
-    while start.elapsed() < duration {
-        stop.check()?;
-        unsafe {
-            let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                stop.check()?;
-                if msg.message == WM_PAINT {
-                    layer.painted = None
-                }
-                DispatchMessageW(&msg);
+    guard_layer(
+        layer,
+        stop,
+        |layer| {
+            if super::native::foreground() != window.root {
+                return Err(STALE);
             }
+            if start.elapsed() >= duration {
+                return Ok(false);
+            }
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    stop.check()?;
+                    if msg.message == WM_PAINT {
+                        layer.painted = None
+                    }
+                    DispatchMessageW(&msg);
+                }
+            }
+            if !layer.refresh()? {
+                return Err("Guidance cleared");
+            }
+            Ok(true)
+        },
+        |token| {
+            use windows::Win32::System::Com::*;
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                .ok()
+                .map_err(|_| ERR)?;
+            let result = (|| {
+                while start.elapsed() < duration {
+                    for _ in 0..7 {
+                        token.check()?;
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    if &window.capture(token)? != frame {
+                        return Err(STALE);
+                    }
+                }
+                Ok(())
+            })();
+            unsafe { CoUninitialize() }
+            result
+        },
+    )
+}
+
+// Keep the HWND on its creating thread. Blocking UIA/PrintWindow calls
+// must never own its lifetime. Joining is still required before returning.
+fn guard_layer<L>(
+    mut layer: L,
+    stop: &StopToken,
+    mut refresh: impl FnMut(&mut L) -> Fallible<bool>,
+    verify: impl FnOnce(&StopToken) -> Fallible<()> + Send,
+) -> Fallible<()> {
+    let cancel = stop.child();
+    std::thread::scope(|scope| {
+        let monitor = std::thread::Builder::new()
+            .name("orbit-mark-check".into())
+            .spawn_scoped(scope, || verify(&cancel))
+            .map_err(|_| ERR)?;
+        let result = loop {
+            if let Err(e) = stop.check() {
+                break Err(e);
+            }
+            if monitor.is_finished() {
+                break Ok(());
+            }
+            match refresh(&mut layer) {
+                Ok(true) => std::thread::sleep(Duration::from_millis(8)),
+                Ok(false) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
+        drop(layer);
+        if result.is_err() {
+            cancel.request_stop();
         }
-        if !layer.refresh()? {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(70));
-        if &window.capture(stop)? != frame {
-            return Err(STALE);
-        }
-    }
-    stop.check()
+        let checked = monitor.join().map_err(|_| ERR)?;
+        stop.check()?;
+        result.and(checked)
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -641,6 +715,10 @@ fn multiple_marks_share_one_observation_and_reject_mixed_revisions() {
     };
     let set = batch(scope, &[step.clone(), b.clone()]).unwrap();
     assert_eq!(set.visible().count(), 4);
+    // The pointer tip coincides with the label's first pixel. Neither the
+    // pointer nor its badge may paint over the requested text.
+    let order: Vec<_> = paint_order(&set).map(|(id, _)| id.0).collect();
+    assert_eq!(order, [1, 2, 0, 3]);
     b.observation = 3;
     assert!(batch(scope, &[step, b]).is_err());
 }
@@ -691,4 +769,35 @@ fn action_preview_is_draw_only_and_cannot_reuse_a_stale_point() {
     )
     .is_err());
     assert!(action_cue(&scope, &Step { x: 50, ..step }).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn stop_retires_layer_before_a_stalled_recheck_can_finish() {
+    use std::sync::mpsc;
+    struct Visible(mpsc::Sender<()>);
+    impl Drop for Visible {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+        }
+    }
+    let stop = StopToken::default();
+    let signal = stop.clone();
+    let (retired, rx) = mpsc::channel();
+    let seen = std::sync::atomic::AtomicBool::new(false);
+    let observed = &seen;
+    let result = guard_layer(
+        Visible(retired),
+        &stop,
+        |_| Ok(true),
+        move |_| {
+            signal.request_stop();
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("layer must drop before the monitor joins");
+            observed.store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        },
+    );
+    assert_eq!(result, Err("Stop requested"));
+    assert!(seen.load(std::sync::atomic::Ordering::Acquire));
 }
