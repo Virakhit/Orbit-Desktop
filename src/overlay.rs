@@ -1197,3 +1197,158 @@ mod tests {
         );
     }
 }
+
+/// One validated observation in virtual-screen physical pixels. Marks are local
+/// to its window bounds. Callers still verify process identity and freshness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkScope {
+    pub job: u64,
+    pub revision: u32,
+    pub window: crate::screen::WindowId,
+    pub monitor: crate::screen::DisplayId,
+    pub dpi: u32,
+    pub bounds: Rect,
+}
+
+/// Extend drawing without breaking exhaustive matches on the v1 Annotation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Shape(Annotation),
+    Circle(Rect),
+}
+
+/// One collection per observation. A mismatched observation retires it even
+/// when the old geometry later returns. Start afresh after revalidation.
+pub struct ScopedMarks {
+    scope: Option<MarkScope>,
+    entries: BTreeMap<OverlayId, (Mark, bool)>,
+}
+impl ScopedMarks {
+    pub fn new(scope: MarkScope) -> Result<Self, OverlayError> {
+        validate_rect(scope.bounds)?;
+        if scope.dpi == 0
+            || scope.bounds.width > i32::MAX as u32
+            || scope.bounds.height > i32::MAX as u32
+        {
+            return Err(OverlayError::OutOfBounds);
+        }
+        Ok(Self {
+            scope: Some(scope),
+            entries: BTreeMap::new(),
+        })
+    }
+    pub fn put(&mut self, scope: MarkScope, id: OverlayId, mark: Mark) -> Result<(), OverlayError> {
+        if self.scope != Some(scope) {
+            self.scope = None;
+            self.clear();
+            return Err(OverlayError::OutOfBounds);
+        }
+        let clip = Rect {
+            x: 0,
+            y: 0,
+            ..scope.bounds
+        };
+        match &mark {
+            Mark::Shape(a) => a.validate_within(clip)?,
+            Mark::Circle(bounds) => {
+                Annotation::Outline { bounds: *bounds }.validate_within(clip)?
+            }
+        }
+        self.entries.insert(id, (mark, true));
+        Ok(())
+    }
+    pub fn hide(&mut self, id: OverlayId, hidden: bool) {
+        if let Some((_, visible)) = self.entries.get_mut(&id) {
+            *visible = !hidden
+        }
+    }
+    pub fn remove(&mut self, id: OverlayId) {
+        self.entries.remove(&id);
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+    pub fn visible(&self) -> impl Iterator<Item = (OverlayId, &Mark)> {
+        self.entries
+            .iter()
+            .filter_map(|(id, (mark, visible))| visible.then_some((*id, mark)))
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    use crate::screen::{DisplayId, WindowId};
+    fn scope() -> MarkScope {
+        MarkScope {
+            job: 8,
+            revision: 1,
+            window: WindowId(1),
+            monitor: DisplayId(2),
+            dpi: 144,
+            bounds: Rect {
+                x: -1500,
+                y: 0,
+                width: 800,
+                height: 550,
+            },
+        }
+    }
+    fn cue(x: i32) -> Mark {
+        Mark::Circle(Rect {
+            x,
+            y: 20,
+            width: 30,
+            height: 40,
+        })
+    }
+    #[test]
+    fn replace_a_with_b_hide_remove_and_clear_independently() {
+        let s = scope();
+        let mut marks = ScopedMarks::new(s).unwrap();
+        marks.put(s, OverlayId(1), cue(10)).unwrap();
+        marks.put(s, OverlayId(2), cue(55)).unwrap();
+        marks.put(s, OverlayId(1), cue(100)).unwrap();
+        assert!(marks.put(s, OverlayId(1), cue(775)).is_err());
+        marks.hide(OverlayId(2), true);
+        assert_eq!(
+            marks.visible().collect::<Vec<_>>(),
+            vec![(OverlayId(1), &cue(100))]
+        );
+        marks.hide(OverlayId(2), false);
+        marks.remove(OverlayId(1));
+        assert_eq!(marks.visible().count(), 1);
+        marks.clear();
+        assert_eq!(marks.visible().count(), 0);
+    }
+    #[test]
+    fn move_dpi_revision_job_or_monitor_change_retires_every_id() {
+        let s = scope();
+        for stale in [
+            MarkScope {
+                bounds: Rect {
+                    x: -1499,
+                    ..s.bounds
+                },
+                ..s
+            },
+            MarkScope {
+                monitor: DisplayId(3),
+                ..s
+            },
+            MarkScope {
+                window: WindowId(5),
+                ..s
+            },
+            MarkScope { dpi: 96, ..s },
+            MarkScope { revision: 2, ..s },
+            MarkScope { job: 9, ..s },
+        ] {
+            let mut marks = ScopedMarks::new(s).unwrap();
+            marks.put(s, OverlayId(0), cue(50)).unwrap();
+            assert!(marks.put(stale, OverlayId(1), cue(100)).is_err());
+            assert_eq!(marks.visible().count(), 0);
+            assert!(marks.put(s, OverlayId(3), cue(40)).is_err());
+        }
+    }
+}
