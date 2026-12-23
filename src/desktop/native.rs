@@ -1,5 +1,13 @@
 //! Win32 handles never cross threads as Rust pointers. Revalidate both
 //! the owning process and the window before using an observed HWND.
+//!
+//! v2 additive submodules live beneath this owned namespace:
+//! * `native::observe` - verified identity/geometry/UIA/scoped pixels.
+//! * `native::actions` - scoped UIA actions with semantic effect checks.
+#[allow(dead_code)]
+pub mod actions;
+#[allow(dead_code)]
+pub mod observe;
 use super::Fallible;
 use orbit_desktop::input::*;
 use orbit_desktop::{runtime::StopToken, screen::*};
@@ -171,10 +179,13 @@ pub fn layout() -> Fallible<DisplayTopology> {
     Ok(t)
 }
 
-pub fn focused(w: WindowId) -> Fallible<()> {
+/// Typed focus and secure-desktop check used by observation and action
+/// adapters. Requires the default input desktop, the approved window in the
+/// foreground, and focus on a visible non-minimized descendant of that window.
+pub fn focus_issue(w: WindowId) -> Result<(), ObservationIssue> {
     unsafe {
         let desk = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
-            .map_err(|_| "Input desktop unavailable. Check for UAC.")?;
+            .map_err(|_| ObservationIssue::ProtectedSurface)?;
         let mut name = [0u16; 64];
         let read = GetUserObjectInformationW(
             HANDLE(desk.0),
@@ -186,10 +197,10 @@ pub fn focused(w: WindowId) -> Fallible<()> {
         let _ = CloseDesktop(desk);
         if read.is_err()
             || !String::from_utf16_lossy(&name)
-                .trim_end_matches('\0')
+                .trim_end_matches(char::from(0))
                 .eq_ignore_ascii_case("Default")
         {
-            return Err("Secure or unknown desktop");
+            return Err(ObservationIssue::ProtectedSurface);
         }
         let mut info = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as _,
@@ -203,94 +214,145 @@ pub fn focused(w: WindowId) -> Fallible<()> {
             || !IsWindowVisible(handle(w)).as_bool()
             || IsIconic(handle(w)).as_bool()
         {
-            return Err("Focus changed. No further input. Run again when ready.");
+            return Err(ObservationIssue::FocusLost);
         }
     }
     Ok(())
 }
 
+pub fn focused(w: WindowId) -> Fallible<()> {
+    focus_issue(w).map_err(issue_message)
+}
+
+/// Non-sensitive human-readable message for an observation issue code.
+pub fn issue_message(issue: ObservationIssue) -> &'static str {
+    match issue {
+        ObservationIssue::ProtectedSurface => {
+            "Protected, elevated or unknown window. Take over manually, then start a new command."
+        }
+        ObservationIssue::FocusLost => "Focus changed. No further input. Run again when ready.",
+        ObservationIssue::BlankCapture => "Window changed or capture was blank",
+        ObservationIssue::Unsupported => "Window too large or unsupported",
+        ObservationIssue::ScopeRevoked => "Stop requested",
+        ObservationIssue::TargetChanged => "Window changed",
+        ObservationIssue::Occluded => "Target is covered",
+        ObservationIssue::OutsideApprovedScope => "Outside approved window or display",
+        ObservationIssue::TopologyChanged | ObservationIssue::AmbiguousTopology => {
+            "Monitor configuration changed or ambiguous"
+        }
+        _ => "Capture unavailable",
+    }
+}
+
 pub struct Capture(pub StopToken);
+
+/// Captures only the requested HWND into a top-down 32-bit BGRA frame and
+/// returns typed issues for focus loss, protected surfaces, blank output, or
+/// geometry/identity change. Never falls back to desktop BitBlt.
+pub fn capture_window_frame(
+    w: WindowId,
+    stop: &StopToken,
+) -> Result<ScreenFrame, ObservationIssue> {
+    if stop.cancelled() {
+        return Err(ObservationIssue::ScopeRevoked);
+    }
+    let pid = owner(w);
+    if pid == 0 {
+        return Err(ObservationIssue::TargetChanged);
+    }
+    let rect = bounds(w).map_err(|_| ObservationIssue::TargetChanged)?;
+    focus_issue(w)?;
+    let (width, height) = (rect.width, rect.height);
+    if width == 0
+        || height == 0
+        || width > 8192
+        || height > 8192
+        || width.saturating_mul(height) > 20_000_000
+    {
+        return Err(ObservationIssue::Unsupported);
+    }
+    if stop.cancelled() {
+        return Err(ObservationIssue::ScopeRevoked);
+    }
+    // Render only the requested HWND. Never fall back to desktop BitBlt.
+    let bytes = unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.0.is_null() {
+            return Err(ObservationIssue::Unknown);
+        }
+        let mut ptr = std::ptr::null_mut();
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as _,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut ptr, None, 0)
+        else {
+            let _ = DeleteDC(dc);
+            return Err(ObservationIssue::Unknown);
+        };
+        let old = SelectObject(dc, bitmap.into());
+        let mut result = Vec::new();
+        if !old.0.is_null()
+            && !ptr.is_null()
+            && owner(w) == pid
+            && foreground() == w
+            && !stop.cancelled()
+            && PrintWindow(handle(w), dc, PRINT_WINDOW_FLAGS(2)).as_bool()
+            && GdiFlush().as_bool()
+        {
+            result =
+                std::slice::from_raw_parts(ptr.cast::<u8>(), width as usize * height as usize * 4)
+                    .to_vec();
+        }
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        result
+    };
+    if stop.cancelled() {
+        return Err(ObservationIssue::ScopeRevoked);
+    }
+    focus_issue(w)?;
+    if owner(w) != pid || bounds(w).map_err(|_| ObservationIssue::TargetChanged)? != rect {
+        return Err(ObservationIssue::TargetChanged);
+    }
+    if bytes.is_empty()
+        || bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[..3] == bytes[..3])
+    {
+        return Err(ObservationIssue::BlankCapture);
+    }
+    Ok(ScreenFrame {
+        width,
+        height,
+        media_type: "image/bgra".into(),
+        bytes,
+    })
+}
+
 impl ScreenObserver for Capture {
     type Error = &'static str;
     fn observe(&mut self, target: &CaptureTarget) -> Fallible<ScreenObservation> {
         let CaptureTarget::Window(w) = *target else {
             return Err("Only window capture is supported");
         };
-        let pid = owner(w);
-        if pid == 0 {
-            return Err("Window closed");
+        match capture_window_frame(w, &self.0) {
+            Ok(frame) => Ok(ScreenObservation {
+                target: *target,
+                frame,
+            }),
+            Err(issue) => Err(issue_message(issue)),
         }
-        let rect = bounds(w)?;
-        focused(w)?;
-        let (width, height) = (rect.width, rect.height);
-        if width > 8192 || height > 8192 || width * height > 20_000_000 {
-            return Err("Window too large");
-        }
-        self.0.check()?;
-        // Render only the requested HWND. Never fall back to desktop BitBlt.
-        let bytes = unsafe {
-            let dc = CreateCompatibleDC(None);
-            if dc.0.is_null() {
-                return Err("Cannot create capture DC");
-            }
-            let mut ptr = std::ptr::null_mut();
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as _,
-                    biWidth: width as i32,
-                    biHeight: -(height as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut ptr, None, 0)
-            else {
-                let _ = DeleteDC(dc);
-                return Err("Cannot allocate capture bitmap");
-            };
-            let old = SelectObject(dc, bitmap.into());
-            let mut result = Vec::new();
-            if !old.0.is_null()
-                && !ptr.is_null()
-                && owner(w) == pid
-                && foreground() == w
-                && !self.0.cancelled()
-                && PrintWindow(handle(w), dc, PRINT_WINDOW_FLAGS(2)).as_bool()
-                && GdiFlush().as_bool()
-            {
-                result =
-                    std::slice::from_raw_parts(ptr.cast::<u8>(), (width * height * 4) as usize)
-                        .to_vec();
-            }
-            SelectObject(dc, old);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(dc);
-            result
-        };
-        self.0.check()?;
-        focused(w)?;
-        if owner(w) != pid
-            || bounds(w)? != rect
-            || bytes.is_empty()
-            || bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|p| p[..3] == bytes[..3])
-        {
-            return Err("Window changed or capture was blank");
-        }
-        Ok(ScreenObservation {
-            target: *target,
-            frame: ScreenFrame {
-                width,
-                height,
-                media_type: "image/bgra".into(),
-                bytes,
-            },
-        })
     }
 }
 

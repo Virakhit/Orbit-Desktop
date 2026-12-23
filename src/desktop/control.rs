@@ -6,6 +6,11 @@ use super::{
     settings::Automation,
     Fallible,
 };
+use orbit_desktop::input::{
+    validate_desktop_action, ActionScope, AttemptKey, ClickCount, DeliveryLedger, DeliveryStatus,
+    DesktopAction, DispatchBlock, DispatchReport, LedgerError, Modifier, MouseButton,
+    ScrollDirection,
+};
 use orbit_desktop::{runtime::StopToken, screen::*};
 use windows::{
     core::PWSTR,
@@ -213,6 +218,109 @@ impl Window {
             Ok(url)
         }
     }
+    /// Builds the platform-neutral action-scope binding for this verified
+    /// window. It is a comparison binding, not a permission grant.
+    #[allow(dead_code)]
+    pub fn scope(&self) -> ActionScope {
+        ActionScope {
+            window: self.root,
+            pid: self.pid,
+            created_at: self.born,
+            focus: self.edit,
+            monitor: self.monitor,
+            topology: self.layout.revision(),
+            bounds: self.rect,
+        }
+    }
+    /// Bounded full-window inventory of list items (for example the File
+    /// Explorer fixture). Unlike [`Window::items`], offscreen and virtualized
+    /// items are included. When `materialize` is true, items with an empty
+    /// name are brought into view with `ScrollItemPattern.ScrollIntoView`
+    /// and re-read, bounded by `max_items` (clamped to 4096).
+    ///
+    /// `complete` is true only when every enumerated item was read; callers
+    /// must not present a partial inventory as a total.
+    #[allow(dead_code)]
+    pub fn inventory(
+        &self,
+        stop: &StopToken,
+        materialize: bool,
+        max_items: usize,
+    ) -> Fallible<Inventory> {
+        if !self.path.ends_with("\\explorer.exe") {
+            return Err("Full inventory is limited to a File Explorer folder window.");
+        }
+        let limit = max_items.clamp(1, MAX_INVENTORY_ITEMS);
+        self.inspect(stop)?;
+        let api = Automation::new()?.0;
+        let mut items = Vec::new();
+        let mut truncated = false;
+        let mut incomplete = false;
+        let mut materialized = 0usize;
+        unsafe {
+            let root = api
+                .ElementFromHandle(handle(self.root))
+                .map_err(|_| CHANGED)?;
+            let cond = api
+                .CreatePropertyCondition(
+                    UIA_ControlTypePropertyId,
+                    &windows::Win32::System::Variant::VARIANT::from(UIA_ListItemControlTypeId.0),
+                )
+                .map_err(|_| CHANGED)?;
+            let list = root
+                .FindAll(TreeScope_Descendants, &cond)
+                .map_err(|_| CHANGED)?;
+            let total = list.Length().map_err(|_| CHANGED)?;
+            if total < 0 {
+                return Err(CHANGED);
+            }
+            if total as usize > limit {
+                truncated = true;
+            }
+            let count = (total as usize).min(limit);
+            for index in 0..count {
+                stop.check()?;
+                let item = list.GetElement(index as i32).map_err(|_| CHANGED)?;
+                if item.CurrentIsPassword().map_err(|_| PROTECTED)?.as_bool() {
+                    return Err(PROTECTED);
+                }
+                if item.CurrentProcessId().map_err(|_| CHANGED)? as u32 != self.pid {
+                    return Err(CHANGED);
+                }
+                let mut name = item.CurrentName().map_err(|_| CHANGED)?.to_string();
+                let mut offscreen = item.CurrentIsOffscreen().map_err(|_| CHANGED)?.as_bool();
+                if name.trim().is_empty() && materialize {
+                    if let Ok(pattern) = item.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(
+                        UIA_ScrollItemPatternId,
+                    ) {
+                        if pattern.ScrollIntoView().is_ok() {
+                            materialized += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(15));
+                            name = item.CurrentName().map_err(|_| CHANGED)?.to_string();
+                            offscreen = item.CurrentIsOffscreen().map_err(|_| CHANGED)?.as_bool();
+                        }
+                    }
+                }
+                if name.trim().is_empty() {
+                    incomplete = true;
+                    continue;
+                }
+                let bounds = pixels(item.CurrentBoundingRectangle().map_err(|_| CHANGED)?);
+                items.push(InventoryItem {
+                    name,
+                    bounds,
+                    offscreen,
+                });
+            }
+        }
+        self.current(stop)?;
+        Ok(Inventory {
+            items,
+            complete: !truncated && !incomplete,
+            materialized,
+        })
+    }
+
     pub fn items(
         &self,
         stop: &StopToken,
@@ -417,11 +525,65 @@ fn send(w: WindowId, msg: u32, key: usize, value: isize) -> Fallible<usize> {
     }
     Ok(result)
 }
+/// Hard bound on items returned by one File Explorer inventory.
+#[allow(dead_code)]
+pub const MAX_INVENTORY_ITEMS: usize = 4096;
+
+/// One item enumerated from a bounded window inventory.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryItem {
+    /// Visible item name as reported by UIA.
+    pub name: String,
+    /// Item bounding rectangle in virtual-screen physical pixels.
+    pub bounds: Rect,
+    /// Whether UIA currently flags the item as offscreen.
+    pub offscreen: bool,
+}
+
+/// Bounded list-item inventory of one verified window.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inventory {
+    /// Items that could be read, including offscreen ones.
+    pub items: Vec<InventoryItem>,
+    /// True only when every enumerated item was read within the bound.
+    pub complete: bool,
+    /// Number of items brought into view to read their names.
+    pub materialized: usize,
+}
+
+#[allow(dead_code)]
+impl Inventory {
+    /// Counts items with the exact extension when the inventory is complete.
+    ///
+    /// Returns `None` for an incomplete inventory, so a partial listing can
+    /// never be reported as a verified total.
+    pub fn count_extension(&self, extension: &str) -> Option<usize> {
+        if !self.complete {
+            return None;
+        }
+        let suffix = format!(".{}", extension.trim_start_matches('.'));
+        Some(
+            self.items
+                .iter()
+                .filter(|item| {
+                    item.name
+                        .to_ascii_lowercase()
+                        .ends_with(&suffix.to_ascii_lowercase())
+                })
+                .count(),
+        )
+    }
+}
+
 pub struct Driver<'a> {
     pub window: &'a Window,
     pub stop: &'a StopToken,
     intervention: u32,
     held: Vec<(u32, usize, isize)>,
+    #[allow(dead_code)]
+    ledger: DeliveryLedger,
 }
 impl<'a> Driver<'a> {
     pub fn new(window: &'a Window, stop: &'a StopToken) -> Self {
@@ -430,6 +592,7 @@ impl<'a> Driver<'a> {
             stop,
             intervention: 0,
             held: vec![],
+            ledger: DeliveryLedger::new(),
         }
     }
     fn dispatch(&self, msg: u32, key: usize, value: isize) -> Fallible<()> {
@@ -455,8 +618,11 @@ impl<'a> Driver<'a> {
         Ok(())
     }
     pub fn input(&mut self, p: &Step, goal: &str) -> Fallible<()> {
-        let w = self.window;
         self.intervention = interaction()?;
+        self.input_from_baseline(p, goal)
+    }
+    fn input_from_baseline(&mut self, p: &Step, goal: &str) -> Fallible<()> {
+        let w = self.window;
         w.inspect(self.stop)?;
         if p.operation == Op::Scroll && w.eligible().is_err() {
             return w.scroll(self.stop, p, self.intervention);
@@ -566,9 +732,501 @@ impl<'a> Driver<'a> {
         }
         self.stop.check()
     }
+
+    /// Structured dispatch for the widened [DesktopAction] vocabulary inside
+    /// the same verified blank multiline editor scope as [Driver::input].
+    ///
+    /// Bounded duplicate protection: each (observation revision, action) pair
+    /// is recorded in a bounded ledger. Only exact text read-back, verified
+    /// selection extension, and verified scroll line movement are reported
+    /// Confirmed; pointer/move/key deliveries without semantic read-back are
+    /// reported Dispatched. Uncertain deliveries stay in the ledger and are
+    /// never retried automatically. Right-click and middle-click, Enter/Tab
+    /// editing keys, and non-editor controls are refused as Unsupported here.
+    #[allow(dead_code)]
+    pub fn perform(
+        &mut self,
+        observation: ObservationRevision,
+        action: &DesktopAction,
+    ) -> DispatchReport {
+        if validate_desktop_action(action).is_err() {
+            return DispatchReport::blocked(observation, DispatchBlock::InvalidAction);
+        }
+        if self.stop.cancelled() {
+            return DispatchReport::blocked(observation, DispatchBlock::StopRequested);
+        }
+        let w = self.window;
+        let inside = |p: Point| w.rect.contains(p);
+        let in_scope = match action {
+            DesktopAction::MovePointer { at }
+            | DesktopAction::Click { at, .. }
+            | DesktopAction::Scroll { at, .. } => inside(*at),
+            DesktopAction::Drag { from, to, .. } => inside(*from) && inside(*to),
+            DesktopAction::PressKey { .. } | DesktopAction::TypeText { .. } => true,
+        };
+        if !in_scope {
+            return DispatchReport::blocked(observation, DispatchBlock::OutsideScope);
+        }
+        let key = AttemptKey {
+            observation,
+            action: action.fingerprint(),
+        };
+        if self.ledger.contains(key) {
+            return DispatchReport::blocked(observation, DispatchBlock::Duplicate);
+        }
+        let step = match translate(w, action) {
+            Ok(step) => step,
+            Err(block) => return DispatchReport::blocked(observation, block),
+        };
+        let Ok(before_tick) = interaction() else {
+            return DispatchReport::blocked(observation, DispatchBlock::Unknown);
+        };
+        self.intervention = before_tick;
+        let scroll_before = if matches!(action, DesktopAction::Scroll { .. }) {
+            send(w.edit, 0x00CE, 0, 0).ok()
+        } else {
+            None
+        };
+        let attempt = match self.ledger.begin(key) {
+            Ok(attempt) => attempt,
+            Err(LedgerError::Duplicate) => {
+                return DispatchReport::blocked(observation, DispatchBlock::Duplicate)
+            }
+            Err(_) => return DispatchReport::blocked(observation, DispatchBlock::LedgerFull),
+        };
+        let goal = match action {
+            DesktopAction::TypeText { text } => text.clone(),
+            _ => String::new(),
+        };
+        let result = self.input_from_baseline(&step, &goal);
+        match result {
+            Ok(()) => match action {
+                DesktopAction::TypeText { .. } => {
+                    let _ = self.ledger.settle(attempt, DeliveryStatus::Confirmed);
+                    DispatchReport::confirmed(observation)
+                }
+                DesktopAction::PressKey { key, modifiers }
+                    if modifiers.len() == 1
+                        && modifiers[0] == Modifier::Shift
+                        && matches!(key.0.as_str(), "Left" | "Right") =>
+                {
+                    let _ = self.ledger.settle(attempt, DeliveryStatus::Confirmed);
+                    DispatchReport::confirmed(observation)
+                }
+                DesktopAction::Scroll { direction, .. } => {
+                    let moved = match (scroll_before, send(w.edit, 0x00CE, 0, 0).ok()) {
+                        (Some(before), Some(after)) => match direction {
+                            ScrollDirection::Up => after < before,
+                            ScrollDirection::Down => after > before,
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if moved {
+                        let _ = self.ledger.settle(attempt, DeliveryStatus::Confirmed);
+                        DispatchReport::confirmed(observation)
+                    } else {
+                        let _ = self.ledger.settle(attempt, DeliveryStatus::Uncertain);
+                        DispatchReport::uncertain(observation, DispatchBlock::EffectNotObserved)
+                    }
+                }
+                _ => DispatchReport::delivered(observation),
+            },
+            Err(error) => {
+                let (status, block) = if self.stop.cancelled() {
+                    (DeliveryStatus::Uncertain, DispatchBlock::StopRequested)
+                } else if interaction().ok() != Some(before_tick) {
+                    (DeliveryStatus::Uncertain, DispatchBlock::UserActivity)
+                } else if w.current(self.stop).is_err() {
+                    (DeliveryStatus::Uncertain, DispatchBlock::FocusChanged)
+                } else if error == UNKNOWN
+                    || error.contains("Text changed while typing")
+                    || error.contains("Exact text mismatch")
+                {
+                    (DeliveryStatus::Uncertain, DispatchBlock::EffectNotObserved)
+                } else if error == LIMITED
+                    || error.contains("Only a focused")
+                    || error.contains("Only a verified")
+                    || error.contains("Existing document")
+                    || error.contains("Notepad needs")
+                    || error.contains("Point covered")
+                    || error.contains("Text must match")
+                {
+                    (DeliveryStatus::NotDispatched, DispatchBlock::Unsupported)
+                } else {
+                    (DeliveryStatus::Uncertain, DispatchBlock::Unknown)
+                };
+                let _ = self.ledger.settle(attempt, status);
+                if status == DeliveryStatus::Uncertain {
+                    DispatchReport::uncertain(observation, block)
+                } else {
+                    DispatchReport::blocked(observation, block)
+                }
+            }
+        }
+    }
 }
+
+#[allow(dead_code)]
+fn translate(w: &Window, action: &DesktopAction) -> Result<Step, DispatchBlock> {
+    let rel = |point: Point| -> Result<(i32, i32), DispatchBlock> {
+        Ok((
+            point
+                .x
+                .checked_sub(w.rect.x)
+                .ok_or(DispatchBlock::OutsideScope)?,
+            point
+                .y
+                .checked_sub(w.rect.y)
+                .ok_or(DispatchBlock::OutsideScope)?,
+        ))
+    };
+    let mut step = Step {
+        version: 1,
+        job: 0,
+        observation: 1,
+        target: String::new(),
+        operation: Op::Move,
+        x: 0,
+        y: 0,
+        end_x: 0,
+        end_y: 0,
+        text: String::new(),
+        precondition: "current".into(),
+        evidence: "changed".into(),
+    };
+    match action {
+        DesktopAction::MovePointer { at } => {
+            let (x, y) = rel(*at)?;
+            step.operation = Op::Move;
+            step.x = x;
+            step.y = y;
+        }
+        DesktopAction::Click {
+            at,
+            button: MouseButton::Left,
+            count,
+        } => {
+            let (x, y) = rel(*at)?;
+            step.operation = match count {
+                ClickCount::Single => Op::Click,
+                ClickCount::Double => Op::DoubleClick,
+            };
+            step.x = x;
+            step.y = y;
+        }
+        DesktopAction::Click { .. } => return Err(DispatchBlock::Unsupported),
+        DesktopAction::Scroll { at, direction } => {
+            let (x, y) = rel(*at)?;
+            step.operation = Op::Scroll;
+            step.x = x;
+            step.y = y;
+            step.text = match direction {
+                ScrollDirection::Up => "up",
+                ScrollDirection::Down => "down",
+                _ => return Err(DispatchBlock::Unsupported),
+            }
+            .into();
+        }
+        DesktopAction::Drag {
+            from,
+            to,
+            button: MouseButton::Left,
+        } => {
+            let (x, y) = rel(*from)?;
+            let (end_x, end_y) = rel(*to)?;
+            step.operation = Op::Drag;
+            step.x = x;
+            step.y = y;
+            step.end_x = end_x;
+            step.end_y = end_y;
+        }
+        DesktopAction::Drag { .. } => return Err(DispatchBlock::Unsupported),
+        DesktopAction::PressKey { key, modifiers } => {
+            if modifiers.is_empty()
+                && matches!(
+                    key.0.as_str(),
+                    "Left" | "Right" | "Up" | "Down" | "Home" | "End" | "PageUp" | "PageDown"
+                )
+            {
+                step.operation = Op::Key;
+                step.text = key.0.clone();
+            } else if modifiers.len() == 1
+                && modifiers[0] == Modifier::Shift
+                && matches!(key.0.as_str(), "Left" | "Right")
+            {
+                step.operation = Op::Key;
+                step.text = format!("Shift+{}", key.0);
+            } else {
+                return Err(DispatchBlock::Unsupported);
+            }
+        }
+        DesktopAction::TypeText { text } => {
+            step.operation = Op::Type;
+            step.text = text.clone();
+        }
+    }
+    Ok(step)
+}
+
 impl Drop for Driver<'_> {
     fn drop(&mut self) {
         let _ = self.release();
+    }
+}
+
+#[cfg(test)]
+mod v2_control_tests {
+    use super::*;
+    use orbit_desktop::input::KeyName;
+
+    fn synthetic_window(path: &str) -> Window {
+        let bounds = Rect::new(0, 0, 1920, 1080);
+        let display = DisplayInfo {
+            id: DisplayId(1),
+            bounds,
+            work_area: Rect::new(0, 0, 1920, 1040),
+            is_primary: true,
+            scale: DisplayScale::default(),
+        };
+        Window {
+            root: WindowId(0x200),
+            edit: WindowId(0x201),
+            rect: Rect::new(100, 100, 800, 600),
+            layout: DisplayTopology::new(vec![display]).unwrap(),
+            pid: 4242,
+            path: path.into(),
+            born: 999,
+            dpi: 96,
+            monitor: DisplayId(1),
+        }
+    }
+
+    fn revision(value: u64) -> ObservationRevision {
+        ObservationRevision(value)
+    }
+
+    #[test]
+    fn scope_binding_carries_identity_focus_geometry_and_topology_revision() {
+        let window = synthetic_window("C:\\Windows\\explorer.exe");
+        let scope = window.scope();
+        assert_eq!(scope.window, WindowId(0x200));
+        assert_eq!(scope.pid, 4242);
+        assert_eq!(scope.created_at, 999);
+        assert_eq!(scope.focus, WindowId(0x201));
+        assert_eq!(scope.monitor, DisplayId(1));
+        assert_eq!(scope.bounds, Rect::new(100, 100, 800, 600));
+        assert_eq!(scope.topology, window.layout.revision());
+        assert_eq!(
+            scope.identity(),
+            WindowIdentity::new(WindowId(0x200), 4242, 999)
+        );
+
+        let mut moved = synthetic_window("C:\\Windows\\explorer.exe");
+        moved.rect = Rect::new(101, 100, 800, 600);
+        assert_ne!(moved.scope().bounds, scope.bounds);
+        let mut reborn = synthetic_window("C:\\Windows\\explorer.exe");
+        reborn.born = 1000;
+        assert_ne!(reborn.scope().created_at, scope.created_at);
+    }
+
+    #[test]
+    fn inventory_counts_only_complete_lists_and_ignores_extension_case() {
+        let item = |name: &str, offscreen: bool| InventoryItem {
+            name: name.into(),
+            bounds: Rect::new(0, 0, 100, 20),
+            offscreen,
+        };
+        let complete = Inventory {
+            items: vec![
+                item("alpha.pdf", false),
+                item("BETA.PDF", true),
+                item("note.txt", false),
+                item("pdf", false),
+            ],
+            complete: true,
+            materialized: 1,
+        };
+        assert_eq!(complete.count_extension("pdf"), Some(2));
+        assert_eq!(complete.count_extension(".PDF"), Some(2));
+        assert_eq!(complete.count_extension("txt"), Some(1));
+        assert_eq!(complete.count_extension("png"), Some(0));
+
+        let partial = Inventory {
+            complete: false,
+            ..complete.clone()
+        };
+        assert_eq!(partial.count_extension("pdf"), None);
+        assert_eq!(MAX_INVENTORY_ITEMS, 4096);
+    }
+
+    #[test]
+    fn translate_maps_supported_editor_actions_relative_to_the_window() {
+        let window = synthetic_window("C:\\Windows\\System32\\notepad.exe");
+        let step = translate(
+            &window,
+            &DesktopAction::MovePointer {
+                at: Point::new(150, 180),
+            },
+        )
+        .unwrap();
+        assert_eq!(step.operation, Op::Move);
+        assert_eq!((step.x, step.y), (50, 80));
+
+        let step = translate(
+            &window,
+            &DesktopAction::Click {
+                at: Point::new(150, 180),
+                button: MouseButton::Left,
+                count: ClickCount::Double,
+            },
+        )
+        .unwrap();
+        assert_eq!(step.operation, Op::DoubleClick);
+        assert_eq!((step.x, step.y), (50, 80));
+
+        let step = translate(
+            &window,
+            &DesktopAction::Scroll {
+                at: Point::new(150, 180),
+                direction: ScrollDirection::Down,
+            },
+        )
+        .unwrap();
+        assert_eq!(step.operation, Op::Scroll);
+        assert_eq!(step.text, "down");
+
+        let step = translate(
+            &window,
+            &DesktopAction::Drag {
+                from: Point::new(150, 180),
+                to: Point::new(250, 280),
+                button: MouseButton::Left,
+            },
+        )
+        .unwrap();
+        assert_eq!(step.operation, Op::Drag);
+        assert_eq!((step.x, step.y, step.end_x, step.end_y), (50, 80, 150, 180));
+
+        let step = translate(
+            &window,
+            &DesktopAction::PressKey {
+                key: KeyName("Left".into()),
+                modifiers: vec![Modifier::Shift],
+            },
+        )
+        .unwrap();
+        assert_eq!(step.operation, Op::Key);
+        assert_eq!(step.text, "Shift+Left");
+
+        let step = translate(
+            &window,
+            &DesktopAction::TypeText {
+                text: "ทดสอบ Orbit ไทย 123\nOrbit line 2".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(step.operation, Op::Type);
+        assert_eq!(step.text, "ทดสอบ Orbit ไทย 123\nOrbit line 2");
+    }
+
+    #[test]
+    fn translate_refuses_right_click_editing_keys_and_unsupported_directions() {
+        let window = synthetic_window("C:\\Windows\\System32\\notepad.exe");
+        assert_eq!(
+            translate(
+                &window,
+                &DesktopAction::Click {
+                    at: Point::new(150, 180),
+                    button: MouseButton::Right,
+                    count: ClickCount::Single,
+                }
+            )
+            .unwrap_err(),
+            DispatchBlock::Unsupported
+        );
+        assert_eq!(
+            translate(
+                &window,
+                &DesktopAction::PressKey {
+                    key: KeyName("Enter".into()),
+                    modifiers: vec![],
+                }
+            )
+            .unwrap_err(),
+            DispatchBlock::Unsupported
+        );
+        assert_eq!(
+            translate(
+                &window,
+                &DesktopAction::PressKey {
+                    key: KeyName("PageDown".into()),
+                    modifiers: vec![Modifier::Shift],
+                }
+            )
+            .unwrap_err(),
+            DispatchBlock::Unsupported
+        );
+        assert_eq!(
+            translate(
+                &window,
+                &DesktopAction::Scroll {
+                    at: Point::new(150, 180),
+                    direction: ScrollDirection::Left,
+                }
+            )
+            .unwrap_err(),
+            DispatchBlock::Unsupported
+        );
+    }
+
+    #[test]
+    fn perform_refuses_before_os_dispatch_and_leaves_ledger_untouched() {
+        let window = synthetic_window("C:\\Windows\\System32\\notepad.exe");
+        let stop = StopToken::default();
+        let mut driver = Driver::new(&window, &stop);
+
+        let invalid = driver.perform(
+            revision(1),
+            &DesktopAction::PressKey {
+                key: KeyName("bad key".into()),
+                modifiers: vec![],
+            },
+        );
+        assert_eq!(invalid.status, DeliveryStatus::NotDispatched);
+        assert_eq!(invalid.block, Some(DispatchBlock::InvalidAction));
+        assert!(!invalid.dispatched);
+
+        let right = driver.perform(
+            revision(1),
+            &DesktopAction::Click {
+                at: Point::new(150, 180),
+                button: MouseButton::Right,
+                count: ClickCount::Single,
+            },
+        );
+        assert_eq!(right.status, DeliveryStatus::NotDispatched);
+        assert_eq!(right.block, Some(DispatchBlock::Unsupported));
+
+        let outside = driver.perform(
+            revision(1),
+            &DesktopAction::MovePointer {
+                at: Point::new(50, 50),
+            },
+        );
+        assert_eq!(outside.status, DeliveryStatus::NotDispatched);
+        assert_eq!(outside.block, Some(DispatchBlock::OutsideScope));
+
+        stop.request_stop();
+        let stopped = driver.perform(
+            revision(1),
+            &DesktopAction::MovePointer {
+                at: Point::new(150, 180),
+            },
+        );
+        assert_eq!(stopped.status, DeliveryStatus::NotDispatched);
+        assert_eq!(stopped.block, Some(DispatchBlock::StopRequested));
+        assert!(driver.ledger.is_empty());
+        assert!(driver.held.is_empty());
     }
 }
