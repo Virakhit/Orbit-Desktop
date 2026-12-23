@@ -220,7 +220,7 @@ fn resolution(text: &str) -> Option<(u32, u32)> {
     Some((number(a)?, number(b)?))
 }
 
-pub struct Automation(IUIAutomation);
+pub struct Automation(pub IUIAutomation);
 impl Automation {
     pub fn new() -> Fallible<Self> {
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }

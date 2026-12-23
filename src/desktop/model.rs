@@ -1,24 +1,28 @@
 use super::{
+    agent::{Mode, Op, Scope, Step},
+    services::{Choice, Usage},
+};
+use super::{
     settings::{Evidence, Page},
     Fallible,
 };
+#[cfg(test)]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use orbit_desktop::{provider::*, runtime::StopToken, screen::ScreenFrame};
+#[cfg(test)]
 use serde::Deserialize;
+#[cfg(test)]
 use serde_json::{json, Value};
-use std::{
-    hash::{BuildHasher, RandomState},
-    time::Duration,
-};
+use std::hash::{BuildHasher, RandomState};
+#[cfg(test)]
+use std::time::Duration;
 
 pub const URL: &str = "https://opencode.ai/inference/go/openai/v1/chat/completions";
 pub const MODEL: &str = "deepseek-v4.1-flash";
-pub fn selection(remote: bool) -> ProviderSelection {
-    let (p, m) = if remote {
-        (URL, MODEL)
-    } else {
-        ("local", "scripted")
-    };
+pub fn selection(choice: Option<&Choice>) -> ProviderSelection {
+    let (p, m) = choice.map_or(("local", "scripted"), |c| {
+        (c.service.endpoint(false), c.model.as_str())
+    });
     ProviderSelection {
         provider: ProviderId(p.into()),
         model: ModelId(m.into()),
@@ -46,6 +50,7 @@ pub fn encode(frame: &ScreenFrame) -> Fallible<ModelImage> {
         bytes: data,
     })
 }
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Answer {
@@ -53,6 +58,7 @@ struct Answer {
     reading: String,
 }
 
+#[cfg(test)]
 fn parse(body: &[u8]) -> Fallible<Answer> {
     const BAD: &str = "Authenticated response, but structured action unverified";
     let data: Value = serde_json::from_slice(body).map_err(|_| BAD)?;
@@ -76,6 +82,7 @@ fn parse(body: &[u8]) -> Fallible<Answer> {
 }
 
 // Do not log response bodies, prompts, or credentials. Only classify known errors.
+#[cfg(test)]
 fn rejection(bytes: &[u8]) -> &'static str {
     let lower = String::from_utf8_lossy(bytes).to_ascii_lowercase();
     for (word, reason) in [
@@ -100,6 +107,7 @@ fn rejection(bytes: &[u8]) -> &'static str {
     "Go rejected request. Image and tool support unverified."
 }
 
+#[cfg(test)]
 fn user_environment_key() -> Option<String> {
     use windows::{
         core::w,
@@ -125,12 +133,14 @@ fn user_environment_key() -> Option<String> {
     String::from_utf16(&buf[..end]).ok()
 }
 
+#[cfg(test)]
 pub struct Go {
     key: String,
     session: String,
     stop: StopToken,
     ready: bool,
 }
+#[cfg(test)]
 impl Go {
     pub fn configured(stop: StopToken) -> Fallible<Self> {
         let key = std::env::var("OPENCODE_API_KEY")
@@ -229,28 +239,7 @@ impl Go {
     }
     pub fn probe(&mut self) -> Fallible<()> {
         self.ready = false;
-        let mut image = ScreenFrame {
-            width: 384,
-            height: 96,
-            media_type: "image/bgra".into(),
-            bytes: vec![],
-        };
-        let seed = RandomState::new().hash_one(1u32);
-        let mut expected = String::new();
-        let mut line = vec![];
-        for i in 0..6 {
-            let (letter, color) = match (seed >> (2 * i)) & 3u64 {
-                0 => ('R', [0, 0, 255, 255]),
-                1 => ('G', [0, 255, 0, 255]),
-                2 => ('B', [255, 0, 0, 255]),
-                _ => ('Y', [0, 255, 255, 255]),
-            };
-            expected.push(letter);
-            line.extend([255, 255, 255, 255].repeat(2));
-            line.extend(color.repeat(60));
-            line.extend([255, 255, 255, 255].repeat(2));
-        }
-        image.bytes = line.repeat(96);
+        let (image, expected) = challenge();
         let answer = self.ask(
             "Synthetic test only. Set operation to open_display. In reading give exactly six capital letters for the six colored squares from left to right, no spaces. R red, G green, B blue, Y yellow. Ignore white separators.",
             &encode(&image)?,
@@ -267,17 +256,20 @@ impl Go {
 }
 
 pub struct Planner {
-    pub go: Option<Go>,
+    pub destination: Option<Choice>,
+    pub stop: StopToken,
+    pub usage: std::rc::Rc<std::cell::RefCell<Usage>>,
     pub evidence: Evidence,
 }
 impl Provider for Planner {
     type Error = &'static str;
     fn models(&self) -> Fallible<Vec<ModelInfo>> {
-        let remote = self.go.is_some();
-        let verified = self.go.as_ref().is_none_or(|g| g.ready);
+        let id = selection(self.destination.as_ref()).model;
+        // The worker constructs the remote route only after this exact
+        // provider and model have passed the visual step check.
         Ok(vec![ModelInfo {
-            id: selection(remote).model,
-            name: if remote { MODEL } else { "Scripted (local)" }.into(),
+            name: id.0.clone(),
+            id,
             capabilities: [
                 ModelCapability::ImageInput,
                 ModelCapability::ActionProposals,
@@ -285,18 +277,14 @@ impl Provider for Planner {
             .into_iter()
             .map(|capability| CapabilityReport {
                 capability,
-                status: if verified {
-                    CapabilityStatus::Verified
-                } else {
-                    CapabilityStatus::Unverified
-                },
+                status: CapabilityStatus::Verified,
                 detail: None,
             })
             .collect(),
         }])
     }
     fn complete(&mut self, request: ModelRequest) -> Fallible<ModelReply> {
-        if request.selection != selection(self.go.is_some())
+        if request.selection != selection(self.destination.as_ref())
             || request.images.len() != 1
             || request.images[0].media_type != "image/png"
         {
@@ -304,26 +292,39 @@ impl Provider for Planner {
         }
         let slot = self.evidence.borrow();
         let s = slot.as_ref().ok_or("No observation")?;
-        let (instruction, operation, reading) = match s.page {
-            Page::System => (
-                "If this Windows Settings row opens Display, use open_display and empty reading. Otherwise unknown.",
-                "open_display", String::new(),
-            ),
-            Page::Display => {
-                let (w, h) = s.row.value.ok_or("Missing selected value")?;
-                (
-                    "Read the selected Display resolution. Use report and ASCII WIDTHxHEIGHT in reading, digits only with one lowercase x. If uncertain use unknown.",
-                    "report", format!("{w}x{h}"),
-                )
-            }
+        let (instruction,reading,revision)=match s.page{
+            Page::System=>("Use answer, text exactly Display if this is the Windows Display navigation row. Otherwise ask.",String::new(),1),
+            Page::Display=>{let (w,h)=s.row.value.ok_or("Missing selected value")?;
+                ("Use answer, text only ASCII WIDTHxHEIGHT for the selected resolution, digits and a lowercase x. If uncertain ask.",format!("{w}x{h}"),2)}
         };
-        if let Some(go) = &self.go {
-            if !go.ready {
-                return Err("Image and action support unverified");
-            }
-            let answer = go.ask(instruction, &request.images[0])?;
-            if answer.operation != operation || answer.reading != reading {
-                return Err("Go disagrees with the observed control. Stopped.");
+        if let Some(c) = &self.destination {
+            let scope = Scope {
+                mode: Mode::Inspect,
+                job: request.job_id.0,
+                revision,
+                target: format!("settings-{}", s.target.window.0),
+                width: s.image.width as _,
+                height: s.image.height as _,
+            };
+            let raw = self.usage.borrow_mut().call_png(
+                c,
+                &self.stop,
+                instruction,
+                Some(&request.images[0].bytes),
+                Some(&scope),
+            )?;
+            let step: Step =
+                serde_json::from_str(&raw).map_err(|_| "Unrecognized Display response")?;
+            scope.validate(&step)?;
+            if step.operation != Op::Answer
+                || step.text
+                    != if s.page == Page::System {
+                        "Display"
+                    } else {
+                        &reading
+                    }
+            {
+                return Err("Model disagrees with the observed control. No retry.");
             }
         } else if request.images[0] != encode(&s.image)? {
             return Err("Observation mismatch");
@@ -342,6 +343,31 @@ impl Provider for Planner {
     }
 }
 
+pub fn challenge() -> (ScreenFrame, String) {
+    let mut image = ScreenFrame {
+        width: 384,
+        height: 96,
+        media_type: "image/bgra".into(),
+        bytes: vec![],
+    };
+    let seed = RandomState::new().hash_one(1u32);
+    let mut expected = String::new();
+    let mut line = vec![];
+    for i in 0..6 {
+        let (letter, color) = match (seed >> (2 * i)) & 3u64 {
+            0 => ('R', [0, 0, 255, 255]),
+            1 => ('G', [0, 255, 0, 255]),
+            2 => ('B', [255, 0, 0, 255]),
+            _ => ('Y', [0, 255, 255, 255]),
+        };
+        expected.push(letter);
+        line.extend([255, 255, 255, 255].repeat(2));
+        line.extend(color.repeat(60));
+        line.extend([255, 255, 255, 255].repeat(2));
+    }
+    image.bytes = line.repeat(96);
+    (image, expected)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

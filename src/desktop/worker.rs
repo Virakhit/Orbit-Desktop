@@ -1,3 +1,4 @@
+use super::{agent::*, session::Request};
 use super::{model::*, native::*, settings::*, Fallible};
 use orbit_desktop::{
     audio::*, authorization::*, job::*, overlay::OverlayState, provider::*, runtime::*, screen::*,
@@ -13,6 +14,7 @@ use windows::Win32::System::Com::*;
 pub const COMMAND: &str = "เปิด Windows Settings ไปที่ Display แล้วบอกความละเอียดหน้าจอปัจจุบัน";
 
 pub enum Message {
+    Verified(Mode),
     Status(String),
     Target(String),
     Ask {
@@ -30,17 +32,22 @@ pub struct JobUi {
     pub stop: StopToken,
     pub out: Sender<Message>,
     pub number: u64,
-    pub remote: bool,
+
+    pub request: Request,
 }
 impl JobUi {
-    fn tell(&self, msg: Message) -> Fallible<()> {
+    fn destination(&self) -> Option<&super::services::Choice> {
+        (self.request.mode == Mode::Navigate).then_some(&self.request.choice)
+    }
+
+    pub fn tell(&self, msg: Message) -> Fallible<()> {
         self.stop.check()?;
         self.out.send(msg).map_err(|_| "UI closed")
     }
-    fn status(&self, msg: &str) -> Fallible<()> {
+    pub fn status(&self, msg: &str) -> Fallible<()> {
         self.tell(Message::Status(msg.to_owned()))
     }
-    fn ask(
+    pub fn ask(
         &self,
         prompt: String,
         preview: Option<ScreenFrame>,
@@ -197,19 +204,23 @@ impl Flow<'_> {
             job_id: self.job,
             purpose: ScreenSharePurpose(purpose.into()),
             target: region,
-            destination: selection(self.ui.remote),
+            destination: selection(self.ui.destination()),
         };
-        if self.ui.remote {
+        if self.ui.destination().is_some() {
             let CaptureTarget::Region { bounds, .. } = region else {
                 return Err("Expected a control crop");
             };
             let prompt = format!(
                 "Job {} / {purpose} / send once\r\n\
                  Settings ({}, {}) / {} x {} px\r\n\
-                 Go / {MODEL} / charges may apply\r\n\
-                 {URL}\r\n\
+                 {} / charges may apply\r\n\
                  Check preview. No secret scan. Provider may retain.",
-                self.job.0, bounds.x, bounds.y, bounds.width, bounds.height
+                self.job.0,
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
+                self.ui.request.choice.destination()
             );
             let Decision::Allow(Some(preview)) = self.ui.ask(
                 prompt,
@@ -231,8 +242,8 @@ impl Flow<'_> {
             images: vec![encode(&image)?],
         };
         self.rt.consent(&scope, true)?;
-        self.ui.status(if self.ui.remote {
-            "Sending approved crop to OpenCode Go · DeepSeek Flash"
+        self.ui.status(if self.ui.destination().is_some() {
+            "Sending only the reviewed crop to the selected model"
         } else {
             "Local scripted provider · no network"
         })?;
@@ -259,7 +270,7 @@ impl Flow<'_> {
                 model: ModelId("capture".into()),
             },
         };
-        let network = if self.ui.remote {
+        let network = if self.ui.destination().is_some() {
             "Sharing requires separate approval."
         } else {
             "No network."
@@ -360,6 +371,9 @@ pub fn work(ui: JobUi, command: String) -> Outcome {
         };
     }
     let result = run(&ui, command);
+    if result.is_ok() && matches!(ui.request.mode, Mode::TextProbe | Mode::VisualProbe) {
+        let _ = ui.tell(Message::Verified(ui.request.mode));
+    }
     unsafe {
         CoUninitialize();
     }
@@ -372,30 +386,45 @@ pub fn work(ui: JobUi, command: String) -> Outcome {
     }
 }
 fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
+    let req = &ui.request;
     if !matches!(
-        command.trim(),
-        COMMAND | "Display resolution" | "Show display resolution"
-    ) {
-        return Err("Only the Display resolution command is supported. No work started.");
+        req.mode,
+        Mode::Connection | Mode::TextProbe | Mode::VisualProbe
+    ) && !safe_text(&command)
+    {
+        return Err("Enter a command of up to 4096 bytes.");
     }
+    let intent = command.split_once(':').map_or(command.as_str(), |x| x.0);
+    let head = intent.to_lowercase();
+    let follow =
+        head.contains("อีกจอ") || head.contains("other monitor") || head.contains("other screen");
+    if req.mode == Mode::Local
+        || (req.mode == Mode::Navigate
+            && (display_intent(intent) || follow || super::notepad::requested(&command)))
+    {
+        check_local_intent(&command)?;
+    }
+    if !matches!(req.mode, Mode::Local | Mode::Navigate) || !(display_intent(intent) || follow) {
+        return super::session::run(ui, &command, req);
+    }
+    let displays = layout()?;
+    let primary = displays
+        .displays()
+        .iter()
+        .position(|d| d.is_primary)
+        .ok_or("No primary monitor")?;
+    let selected = monitor_index(&command, primary, displays.displays().len(), req.previous)?;
+    if displays.displays().len() > 1 {
+        ui.tell(Message::Target(format!(
+            "Requested monitor {:X}",
+            displays.displays()[selected].id.0
+        )))?;
+        return Err("Monitor identified, but Settings selection cannot be matched safely. No resolution reported.");
+    }
+    req.check()?;
     standard_user()?;
     topology()?;
-    let go = if ui.remote {
-        let mut go = Go::configured(ui.stop.clone())?;
-        let prompt = format!(
-            "Test OpenCode Go / {MODEL}\r\n{URL}\r\n\
-             One potentially billable request with synthetic color squares only. No screen content."
-        );
-        if !matches!(ui.ask(prompt, None, None)?, Decision::Allow(None)) {
-            return Err("Probe declined. No network request.");
-        }
-        ui.status("Testing Go authentication, image reading and tool calls")?;
-        go.probe()?;
-        ui.status("Go authenticated · image and tool probe passed")?;
-        Some(go)
-    } else {
-        None
-    };
+    let usage = Rc::new(RefCell::new(super::services::Usage::default()));
     let api = Rc::new(Automation::new()?);
     let slot = Rc::new(RefCell::new(None));
     let windows = || Windows {
@@ -406,7 +435,9 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     };
     let ports = AssistantPorts {
         provider: Planner {
-            go,
+            destination: ui.destination().cloned(),
+            stop: ui.stop.clone(),
+            usage: usage.clone(),
             evidence: slot.clone(),
         },
         screen: Capture(ui.stop.clone()),
@@ -433,7 +464,13 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
         api,
         slot,
     };
-    let result = flow.display();
+    let result = flow.display().map(|mut text| {
+        let u = usage.borrow();
+        if u.calls > 0 {
+            text.push_str(&format!("\r\n{} model requests · cost unknown", u.calls))
+        }
+        text
+    });
     flow.slot.borrow_mut().take();
     if let Ok(ref text) = result {
         if !ui.stop.cancelled() && flow.rt.complete_job(job).is_ok() {
@@ -519,7 +556,13 @@ mod tests {
             let ui = JobUi {
                 orbit: id(launcher),
                 out,
-                remote: false,
+
+                request: Request {
+                    mode: Mode::Local,
+                    choice: Default::default(),
+                    ready: Default::default(),
+                    previous: None,
+                },
                 number: 1,
                 stop: StopToken::default(),
             };
@@ -547,6 +590,7 @@ mod tests {
                             reply.send(Decision::Allow(None)).unwrap();
                             approvals += 1;
                         }
+                        Message::Verified(_) => panic!(),
                         Message::Status(msg) | Message::Target(msg) => eprintln!("{msg}"),
                     }
                 }

@@ -19,14 +19,14 @@ use windows::{
 /// Low-integrity output directories can produce a process that cannot
 /// communicate with Settings. Reject that environment and elevation alike.
 pub fn standard_user() -> Fallible<()> {
-    use windows::Win32::{
-        Security::*,
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
-    };
+    process_integrity(unsafe { windows::Win32::System::Threading::GetCurrentProcess() })
+}
+pub fn process_integrity(process: HANDLE) -> Fallible<()> {
+    use windows::Win32::{Security::*, System::Threading::OpenProcessToken};
     const ERR: &str = "Cannot verify Windows process integrity";
     unsafe {
         let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(|_| ERR)?;
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).map_err(|_| ERR)?;
         let mut buffer = [0usize; 64];
         let mut required = 0;
         let read = GetTokenInformation(
@@ -137,6 +137,11 @@ pub fn single(count: usize, paths: u32) -> Fallible<()> {
     Ok(())
 }
 pub fn topology() -> Fallible<DisplayTopology> {
+    let t = layout()?;
+    single(t.displays().len(), t.displays().len() as u32)?;
+    Ok(t)
+}
+pub fn layout() -> Fallible<DisplayTopology> {
     let t = Monitors.display_topology()?;
     let (mut n, mut m) = (0, 0);
     unsafe {
@@ -160,7 +165,9 @@ pub fn topology() -> Fallible<DisplayTopology> {
             return Err("Monitor configuration changed");
         }
     }
-    single(t.displays().len(), n)?;
+    if n as usize != t.displays().len() {
+        return Err("Mirrored or unknown display mapping");
+    }
     Ok(t)
 }
 

@@ -1,12 +1,6 @@
 # แผนทดสอบ Orbit Desktop
 
-> **อัปเดต 23 ธันวาคม 2026** ข้อมูล scaffold ด้านล่างเป็นข้อมูลเดิมก่อนเพิ่มแอป Windows ดู [ผลทดสอบรุ่นแรกและวิธีรันซ้ำ](ACCEPTANCE.md) สำหรับผลบน Windows จริง ขอบเขตการทดสอบ OpenCode Go และกรณีที่ยังไม่ได้ยืนยัน
-
-> **สถานะเอกสาร:** แผนและข้อเสนอเพื่อการทดสอบ ยังไม่ใช่รายงานรับรองผลการทดสอบ  
->
-> **สถานะ acceptance:** กรณี U/I/W/E ในแผนยังเป็น `ยังไม่ทดสอบ` ตามนิยามข้อ 3.2 ผล Rust suite ระดับ scaffold อยู่ในข้อ 2.1
->
-> **ขอบเขตหลักฐาน:** inventory อิง working tree ที่อ่าน ผล `cargo test --all-targets --offline` ผูกกับ working-tree snapshot ที่รันและครอบคลุมชุด Rust ปัจจุบัน
+> Current inventory and evidence by scope are in [REQUIREMENT_STATUS](REQUIREMENT_STATUS.md) and [ACCEPTANCE](ACCEPTANCE.md). A partial exercise does not pass an entire ID.
 
 ## 1. วัตถุประสงค์และสถานะของเกณฑ์
 
@@ -33,35 +27,13 @@
 - ผูกผล build/check/test กับ snapshot ที่รันและแยกจากสถานะ U/I/W/E ตามเกณฑ์ของแผน การใช้ผลเพื่อรับรองกรณีในแผนต้องมีหลักฐานครบสำหรับกรณีนั้น
 - เมื่อข้อกำหนดยังเป็นข้อเสนอ ให้รายงานเป็น «ผลตามเกณฑ์ข้อเสนอ» และระบุว่ายังรอการยืนยัน ห้ามเรียกว่ารับรองผลิตภัณฑ์แล้ว
 
-## 2. ข้อเท็จจริงจากโค้ดปัจจุบัน
+## 2. Current implementation
 
-Inventory นี้อิง working tree ที่มีการแก้ target-bound authorization โดยเปรียบเทียบกับ HEAD และ Git index ผลสำหรับ snapshot ที่รันระบุในข้อ 2.1
+The Windows x64 binary runs the native message loop in src/desktop/ui.rs. The Display route uses Win32, UI Automation, window capture, the Rust runtime and per-step consent. Cargo.toml and Cargo.lock include Windows bindings, PNG, serde, Tokio and reqwest. See the matrix for the status of other routes and their limitations.
 
-| ส่วน | สิ่งที่มีในโค้ดที่อ่าน | สิ่งที่ยังไม่มีหรือพิสูจน์ไม่ได้จากโค้ด |
-| --- | --- | --- |
-| แพ็กเกจและ lockfile | `orbit-desktop` 0.1.0, Rust edition 2021, MIT ไม่มี dependency ภายนอกและไม่ระบุ `rust-version` Git ติดตาม `Cargo.lock` รูปแบบ 4 ซึ่งมีเฉพาะแพ็กเกจนี้ และ ignore `target/` | ขอบเขต Windows ที่รองรับต้องอาศัย dependency/backend จริงและหลักฐานระดับ W |
-| ทางเข้าโปรแกรม | `src/main.rs` พิมพ์ `Orbit Desktop` เท่านั้น | ไม่มีหน้าต่างหลัก แผงลอย ถาดระบบ คีย์ลัด หน้าจอตั้งค่า หรือ UI ใช้งานจริง |
-| งาน | `src/job.rs` มีชนิดงานและตรวจเส้นทางการเปลี่ยนสถานะ รวมถึงเงื่อนไข cleanup acknowledgement เช่น `Stopped` ต้องมาจาก `Stopping`, สถานะสิ้นสุดเปลี่ยนต่อไม่ได้ และระดับ `Job` รองรับ `resume` จาก `Stopped`; `Runtime` เป็นผู้ถือคิวและประสานงานในหน่วยความจำ | `Job` เองไม่มีตัวจัดคิว ตัวบันทึกผล หรือการปล่อยอินพุต/คืนทรัพยากรจริง; ไม่มีการเก็บคิวถาวร การกู้คืนหลังปิด หรือแจ้งเตือนคิวก่อนปิด |
-| สิทธิ์ | `PermissionLedger` บันทึก grant/deny/revoke ตาม job, proposal และ `ActionTargetScope` ที่ตรงกัน `None` ได้ `Deny` custom `PermissionPolicy` ต้องตรวจเงื่อนไขนี้เอง การอนุญาตแชร์ภาพมี API ที่ผูกกับงาน วัตถุประสงค์ พื้นที่และ provider/model | ยังไม่มี consent UI, preview/redaction หรือจุดบังคับ consent ในวงจร capture/send จริง |
-| อินพุต | `src/input.rs` ตรวจรูปคำสั่งและมี `InputCoordinator` ครอบ `InputController` เพื่อหยุด/ยกเลิก/ทิ้งเมื่อโฟกัสหลุดหรือคอนโทรลเลอร์ล้มเหลวแล้วเรียก `release_all`; ถูกใช้โดย `Runtime` และมีทั้ง unit tests และ integration tests ที่ใช้ controller จำลองในหน่วยความจำ | ไม่มีคอนโทรลเลอร์ Windows จริงหรือ implementation ของ `InputController` ที่ฉีดอินพุตจริงใน repo tests ทั้งหมดใช้ mock/recording backend `execute` เป็นแบบ synchronous จึงขัดจังหวะการกระทำที่กำลังทำอยู่ไม่ได้ และสถานะอินพุตที่อาจค้างเป็นเพียงบันทึกเชิงป้องกัน ไม่ใช่การสังเกตปุ่ม/คีย์จริง |
-| หน้าจอ | `src/screen.rs` มีชนิดเป้าหมาย พิกัดครึ่งเปิด เรขาคณิต topology/DPI และ `MockDisplayProvider`/`MockScreenObserver` คืนเฟรม metadata ว่าง | ไม่เรียก Windows API ไม่ enum จอจริง ไม่ query DPI จริง ไม่จับภาพหรือเข้ารหัสภาพจริง |
-| ผู้ให้บริการ | `ProviderChoices` เก็บการเลือกและ capability reports `MockProvider` คืนคำตอบตั้งต้น ส่วน `CheckedMockProvider` ตรวจ selection/capability/reply และฉีด fault ได้ | ผล capability เป็นข้อมูล fixture ส่วนตัวเชื่อมจริง endpoint, auth, ที่เก็บความลับและ readiness ยังไม่มี |
-| เสียง | `src/audio.rs` มีการตรวจคลิป PCM, `SpeechController` สถานะ `Idle`/`Listening`/`Transcribing` และ mock ไมค์/ตัวถอดเสียง ไม่บันทึกเสียงลงดิสก์ | ไม่มี implementation ของไมค์ Windows หรือระบบถอดเสียงจริง ไม่มีการตรวจว่ามีระบบ/ภาษาบนเครื่องหรือไม่ `stop_listening` เป็น synchronous และขัดจังหวะการถอดเสียงที่กำลังทำอยู่ไม่ได้ `Runtime` ไม่ส่งข้อความถอดเสียงเข้าคิวอัตโนมัติ |
-| overlay | `src/overlay.rs` มีชนิดเครื่องหมาย การตรวจเรขาคณิต `OverlayState` และ `MockOverlay` แบบแสดงผลเท่านั้น | ไม่มีหน้าต่าง overlay จริง ไม่มีการวาด/วางตำแหน่งข้ามจอ/DPI/คลิกทะลุ/การเข้าถึง/คีย์ลัด/แผงลอย |
-| runtime | `Runtime` คุมคิว FIFO และตรวจ `ActionGuard` ก่อน review และก่อน execute ใช้ ticket ครั้งเดียว แล้วตรวจ policy ซ้ำกับ `ActionTargetScope` จาก guard `stop`/`shutdown` ตรวจ cleanup และปิดสิทธิ์ผ่านพอร์ต | guard ได้หลักฐานจาก adapter จำลอง ส่วน screen/provider ports ยังไม่ได้เชื่อมกับวงจรงาน `NeedsConfirmation` ไม่ส่ง scope สำหรับ UI การต่อ UI ต้องผูก approval กับ job, proposal และ scope ที่ review ไว้ และขอใหม่หาก scope เปลี่ยนหรือจับคู่ไม่ได้ การหยุดยังเป็น cooperative |
-| unit tests | มี `#[cfg(test)]` ใน `audio`, `authorization`, `input`, `job`, `overlay`, `provider`, `runtime` และ `screen` | ตรวจตรรกะกับ mock และข้อมูลสังเคราะห์ ผลรันอยู่ในข้อ 2.1 |
-| integration tests | มีเก้า targets ได้แก่ `audio_contract`, `authorization_policy`, `input_contract`, `input_safety`, `overlay_contract`, `provider_contract`, `queue_contract`, `quiescence_model_contract` และ `runtime_contract` | ใช้ in-process mocks หรือแบบจำลองแยกจาก runtime ผล suite ครอบคลุม assertion ที่เขียนไว้ ส่วน coverage ตาม U/I/W/E ใช้ทะเบียนในข้อ 5 |
+### 2.1 Baseline
 
-### 2.1 รายงาน build/test ล่าสุดและการตีความ
-
-การตรวจอิสระแบบ offline รันบน working tree ที่มี target-bound authorization เทียบฐาน HEAD `897fc95856f8cdc934cfa1d36b76e6ea564837d2` โดยตรวจ Git index และ fingerprint ของไฟล์ก่อนและหลังรัน ผลต่อไปนี้อ้างถึง working tree ที่รัน
-
-| คำสั่ง | ผล | ขอบเขตหลักฐาน |
-| --- | --- | --- |
-| `cargo test --all-targets --offline` | Exit 0, 282 ผ่าน (162 unit และ 120 integration), 0 ล้มเหลว, 0 ignored | Rust scaffold และ contract tests กับ mock รวมกรณี grant A ใช้กับ B ไม่ได้ |
-
-การให้สถานะ acceptance ต้องผูกหลักฐานกับ U/I/W/E ตามข้อ 5 รวมถึงเกณฑ์และสภาพแวดล้อมของกรณีนั้น
-
+Clean 680df5b on Windows, Rust 1.100.1. cargo fmt --all -- --check, cargo clippy --locked --all-targets -- -D warnings, cargo test --locked and cargo build --locked returned zero. 167 library, 6 binary, 120 integration, 1 doctest passed and 3 ignored. See ACCEPTANCE for the separate integrated snapshot.
 
 ## 3. ระดับการทดสอบ นิยามผล และการนับรอบ
 
@@ -113,7 +85,7 @@ Inventory นี้อิง working tree ที่มีการแก้ targ
 
 ฟิกซ์เจอร์ทั้งหมดใช้ข้อมูลสังเคราะห์/ข้อมูลตัวอย่างที่ไม่มีข้อมูลส่วนตัวหรือความลับจริง ต้องสร้างใหม่จาก manifest และตรวจ hash ก่อนทุกชุด
 
-ณ snapshot นี้มี [fixtures/](../fixtures/) เป็นหน้า HTML/CSS และ [fixtures/README.md](../fixtures/README.md) สำหรับเป้าหมาย UI พื้นฐาน 5 ทักษะ (click, typing, select, scroll และ drag) เอกสารกำกับระบุว่าเป็นข้อมูลสมมติและยังไม่มีการทดสอบกับ Orbit Desktop ไฟล์เหล่านี้เป็นเพียง fixture เป้าหมาย ไม่ใช่ adapter/backend ของ Orbit ไม่ใช่ผลพิสูจน์ว่า Orbit มองเห็นหรือควบคุมหน้าได้ และไม่ใช่ผลทดสอบผ่านของ W/E; รายการ `F-*` ในตารางด้านล่างเป็นข้อกำหนดของแผนที่ยังต้องจัดหา/ตรวจสอบ แม้มีไฟล์ใน `fixtures/` แล้วก็ไม่หมายความว่าฟิกซ์เจอร์ทุกตัวที่แผนกำหนดครบหรือผ่าน
+The native synthetic windows and editor harness live in src/desktop/native.rs and interactive.rs. fixtures/windows-lab.mjs creates disposable Explorer data and a separate loopback browser fixture. The existing static HTML/CSS exercises remain independent targets. See ACCEPTANCE for exploratory observations and remaining limitations.
 
 | รหัส | เนื้อหาและข้อกำหนด |
 | --- | --- |
@@ -191,7 +163,7 @@ Inventory นี้อิง working tree ที่มีการแก้ targ
 
 ### 5.3 Windows backend และวงจรบน Windows จริง (W)
 
-ทุกกรณี W ต้องใช้ Windows 11 x64 จริงกับ adapter/UI จริงบนเครื่องทดสอบที่รีเซ็ตแล้ว ณ snapshot นี้มี `Runtime` control-plane ในหน่วยความจำแล้ว แต่ยังไม่มี Windows adapter/UI หรือ implementation จริงของการจับภาพ ส่งอินพุต ไมค์/การถอดเสียง overlay หรือผู้ให้บริการใน repo จึงยังไม่มีหลักฐาน W-ID ใดและไม่สามารถถือว่ากรณี W ใดผ่านได้ การมี provider จำลองในกลุ่มนี้ทำให้ผลเป็นเพียง «Windows backend + วงจรควบคุม» ไม่ใช่ผล provider จริง
+ทุกกรณี W ต้องใช้ Windows 11 x64 จริงกับ adapter/UI จริงบนเครื่องทดสอบที่รีเซ็ตแล้ว
 
 #### 5.3.1 พื้นฐานแพลตฟอร์ม การสังเกต และการควบคุม
 
@@ -238,7 +210,6 @@ Inventory นี้อิง working tree ที่มีการแก้ targ
 
 ประตู E ต้องผ่าน E-GATE-01 และกรณี W พื้นฐานที่เกี่ยวข้องก่อน ต้องมีผู้ใช้เลือก provider/model, ตั้งค่าเอง/อนุญาตใช้ข้อมูลรับรองทดสอบ, อนุญาต network/ค่าใช้จ่าย และอนุญาตขอบเขตภาพ/เสียงเป็นรายครั้ง ห้ามส่งภาพหน้าจอจริงหรือข้อมูลส่วนตัวในหลักฐาน และห้ามใช้ผล E ไปครอบคลุมคู่/รุ่นอื่น
 
-ณ snapshot นี้ยังไม่มี provider adapter จริง การเก็บข้อมูลรับรอง หรือ UI สำหรับเลือก/ให้ความยินยอมใน repo จึงยังไม่มีหลักฐาน E-ID ใดและต้องไม่ถือว่า `ผ่าน` จาก mock หรือ fixture
 
 | ID | ขั้นตอน ฟิกซ์เจอร์ และประตู | ผ่านเมื่อ | หลักฐาน |
 | --- | --- | --- | --- |
@@ -332,8 +303,6 @@ evidence_refs: <ไฟล์/บรรทัด/บันทึกที่ล�
 
 ### 8.2 สถานะปัจจุบันตามเอกสารนี้
 
-- **สถานะ acceptance ปัจจุบัน: ทุกกรณี U/I/W/E ยังเป็น `ยังไม่ทดสอบ`** เพราะยังไม่มีหลักฐานผลรันที่ครบเกณฑ์และผูกกับ snapshot แช่แข็งของกรณีใดในเอกสารนี้; การไม่มีผลผ่านไม่ได้แปลว่าทุก test ล้มเหลว และการมี test/ผล check บางส่วนก็ไม่ได้แปลว่า `ผ่าน`
 - **ผล Rust offline:** ดูคำสั่งและผลของ working-tree snapshot ในข้อ 2.1
-- **สถานะ implementation:** ดู inventory ในข้อ 2 การตรวจ scope/cleanup อยู่ใน control-plane กับ mock ส่วน Windows adapter, UI, การจับภาพ/ส่งอินพุตจริง, ASR, overlay และ provider จริงยังไม่มี
-- ไม่มีคู่ provider/model ใดได้รับการยืนยันความสามารถจากงานนี้ และไม่มีเกณฑ์ใดในหัวข้อ P/T กลายเป็นข้อยุติของผู้ใช้จากการจัดทำแผน
 - การจะเริ่มทดสอบจริงต้องได้รับการอนุมัติและจัดสรรสภาพแวดล้อม/ข้อมูลรับรอง/ผู้ใช้อนุมัติตามหัวข้อ 4 และ 5.4 ก่อน; ห้ามรันบนเดสก์ท็อปหรือข้อมูลจริงระหว่างที่ยังไม่มีประตูเหล่านี้
+- ดูสถานะรายกรณีใน REQUIREMENT_STATUS.md และหลักฐานเฉพาะรอบใน ACCEPTANCE.md
