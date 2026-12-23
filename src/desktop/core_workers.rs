@@ -105,8 +105,12 @@ impl SessionCoordinator {
         lane: Lane,
         destination: &str,
     ) -> Fallible<()> {
-        let i = self.lock();
-        Self::validate(i.check(g.stamp)?, &g, lane, destination)
+        let mut i = self.lock();
+        Self::validate(i.check(g.stamp)?, &g, lane, destination)?;
+        if matches!(lane, Lane::Provider | Lane::Asr) {
+            i.active.as_mut().unwrap().sent = true;
+        }
+        Ok(())
     }
     /// No unbounded submissions. A lane remains occupied until its worker
     /// returns. Scoped joins prevent a stalled operation outliving its owner.
@@ -126,9 +130,16 @@ impl SessionCoordinator {
             if a.workers[lane as usize].is_some() {
                 return Err("Lane busy. Backpressure.");
             }
+            if matches!(lane, Lane::Mic | Lane::Asr) && a.uncertain {
+                i.cancel(State::UserTakeover);
+                return Err("Interrupted during dispatch. Check partial work first.");
+            }
             let token = a.token.child();
             let a = i.active.as_mut().unwrap();
             a.workers[lane as usize] = Some(token.clone());
+            if matches!(lane, Lane::Provider | Lane::Asr) {
+                a.sent = true;
+            }
             if matches!(lane, Lane::Mic | Lane::Asr) {
                 a.speech = true;
                 a.pending = None;
@@ -153,6 +164,11 @@ impl SessionCoordinator {
                 i.cancel(State::Stopping);
                 return Err("Worker failed. Cleanup unconfirmed.");
             };
+            if lane == Lane::Mic && result.is_err() {
+                a.cleanup_failed = true;
+                i.cancel(State::Stopping);
+                return Err("Mic release unconfirmed. New work disabled.");
+            }
             token.check()?;
             i.check(s)?;
             result
@@ -165,6 +181,11 @@ impl SessionCoordinator {
             (Event::PartialTranscript(t) | Event::FinalTranscript(t), Lane::Asr)
                 if !a.muted && safe_text(t) =>
             {
+                if a.uncertain {
+                    i.cancel(State::UserTakeover);
+                    i.emit(event);
+                    return Ok(());
+                }
                 let a = i.active.as_mut().unwrap();
                 a.speech = true;
                 a.pending = None;
@@ -192,6 +213,15 @@ impl SessionCoordinator {
             return Err("Continuous sharing is off.");
         }
         validate_preview(source, preview)?;
+        {
+            let i = self.lock();
+            let bounds = i.check(s)?.target.as_ref().ok_or(STALE)?.rect;
+            if (source.width, source.height) != (bounds.width, bounds.height)
+                || source.media_type != "image/bgra"
+            {
+                return Err(STALE);
+            }
+        }
         let mask: Vec<_> = preview
             .bytes
             .as_chunks::<4>()
@@ -221,12 +251,16 @@ impl SessionCoordinator {
         g: &Sharing,
         s: Stamp,
         destination: &str,
+        current: &TargetIdentity,
         frame: &ScreenFrame,
     ) -> Fallible<ScreenFrame> {
         let token = {
             let i = self.lock();
             let a = i.check(s)?;
             Self::validate(a, &g.permit, Lane::Provider, destination)?;
+            if a.target.as_ref() != Some(current) {
+                return Err(STALE);
+            }
             a.token.clone()
         };
         if frame.width != g.width
@@ -243,6 +277,7 @@ impl SessionCoordinator {
             }
         }
         token.check()?;
+        self.capture(s, current)?;
         Ok(masked)
     }
 }

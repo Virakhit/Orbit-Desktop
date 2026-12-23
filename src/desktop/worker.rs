@@ -57,6 +57,7 @@ impl JobUi {
         preview: Option<ScreenFrame>,
         target: Option<&Target>,
     ) -> Fallible<Decision> {
+        let started = Instant::now();
         let (reply, rx) = channel();
         self.tell(Message::Ask {
             prompt,
@@ -65,6 +66,9 @@ impl JobUi {
         })?;
         loop {
             self.stop.check()?;
+            if started.elapsed() >= Duration::from_secs(180) {
+                return Err("Approval expired. Review the current target again.");
+            }
             if target.is_some_and(|t| ![t.window, self.orbit].contains(&foreground())) {
                 return Err("Focus changed while awaiting consent. Run again.");
             }
@@ -232,11 +236,15 @@ impl Flow<'_> {
                 bounds.height,
                 self.ui.request.choice.destination()
             );
-            let Decision::Allow(Some(preview)) = self.ui.ask(
-                prompt,
-                Some(image.clone()),
-                self.slot.borrow().as_ref().map(|s| &s.target),
-            )?
+            let core = coordinator();
+            let Decision::Allow(Some(preview)) =
+                core.request(core.current()?, Capability::RemoteImage, || {
+                    self.ui.ask(
+                        prompt,
+                        Some(image.clone()),
+                        self.slot.borrow().as_ref().map(|s| &s.target),
+                    )
+                })?
             else {
                 return Err("Sharing denied. Use Scripted for local processing.");
             };
@@ -307,13 +315,24 @@ impl Flow<'_> {
              during the job, including rechecks. No files. {network}",
             self.job.0, local.purpose.0
         );
-        if !matches!(self.ui.ask(prompt, None, Some(&t))?, Decision::Allow(None)) {
+        if !matches!(
+            core.request(core.current()?, Capability::LocalCapture, || self.ui.ask(
+                prompt,
+                None,
+                Some(&t)
+            ))?,
+            Decision::Allow(None)
+        ) {
             return Err("Local observation denied. No screenshot taken.");
         }
         if identity != core_native::display(&t, &self.ui.stop)? {
             return Err("Settings changed during approval.");
         }
-        core.bind(core.current()?, identity.clone())?;
+        core.bind(
+            core.current()?,
+            identity.clone(),
+            super::core_live::Route::Display,
+        )?;
         self.rt.consent(&local, true)?;
         for page in [Page::System, Page::Display] {
             let snapshot = self.observe(&t, &local, page)?;
@@ -451,8 +470,11 @@ pub fn work(mut ui: JobUi, mut command: String) -> Outcome {
                 };
                 command = goal;
                 ui.request.previous = None;
-                if !matches!(ui.ask(format!("Review corrected intent. Recheck prior effects before continuing. New permissions required.\r\n{command}"),None,None),Ok(Decision::Allow(None))){
-                    break Err("Correction paused. Review the new command and any partial effects.")
+                let prompt=format!("Review corrected intent. {}Recheck prior effects before continuing. New permissions required.\r\n{command}",core.prior_effects());
+                if !matches!(ui.ask(prompt, None, None), Ok(Decision::Allow(None))) {
+                    break Err(
+                        "Correction paused. Review the new command and any partial effects.",
+                    );
                 }
             }
             Ok(None) => break result,
@@ -473,6 +495,13 @@ pub fn work(mut ui: JobUi, mut command: String) -> Outcome {
             safe: true,
         },
     };
+    if !success {
+        let prior = core.prior_effects();
+        if !prior.is_empty() {
+            outcome.text.push_str("\r\n");
+            outcome.text.push_str(&prior);
+        }
+    }
     if core.uncertain() {
         outcome
             .text

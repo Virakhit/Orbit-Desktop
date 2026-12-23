@@ -55,6 +55,10 @@ fn allowed(ui: &JobUi, s: String) -> Fallible<()> {
         Err("Declined. No further work. Try Local or text only.")
     }
 }
+fn consent(ui: &JobUi, cap: Capability, s: String) -> Fallible<()> {
+    let core = coordinator();
+    core.request(core.current()?, cap, || allowed(ui, s))
+}
 pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
     let core = coordinator();
     let stamp = core.current()?;
@@ -68,8 +72,9 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
     let mut usage = Usage::default();
     let result = match r.mode {
         Mode::Connection => {
-            allowed(
+            consent(
                 ui,
+                Capability::Text,
                 format!(
                     "Check metadata only for {}. No inference.\r\n{}",
                     c.model,
@@ -86,8 +91,9 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
         }
         Mode::TextProbe | Mode::VisualProbe => {
             let vision = r.mode == Mode::VisualProbe;
-            allowed(
+            consent(
                 ui,
+                Capability::Text,
                 format!(
                     "One synthetic {} test. May cost money. No screen or command sent.\r\n{}",
                     if vision { "PNG + action" } else { "text" },
@@ -115,7 +121,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             .into()
         }
         Mode::Answer => {
-            allowed(ui,format!("Answer from composer text only. Send once, may cost money. Provider may retain.\r\n{}",c.destination()))?;
+            consent(ui,Capability::Text,format!("Answer from composer text only. Send once, may cost money. Provider may retain.\r\n{}",c.destination()))?;
             ui.status("Sending text · one request")?;
             core.phase(stamp, State::Planning)?;
             let dest = c.destination();
@@ -155,11 +161,11 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             };
             ui.tell(Message::Target(w.name()))?;
             let identity = core_native::desktop(&w, &ui.stop)?;
-            allowed(ui,format!("Job {} · {:?} · local observation only\r\n{}\r\nRead UI controls and capture this window in RAM with rechecks for the command above? Do not approve private or security prompts.",ui.number,r.mode,w.name()))?;
+            consent(ui,Capability::LocalCapture,format!("Job {} · {:?} · local observation only\r\n{}\r\nRead UI controls and capture this window in RAM with rechecks for the command above? Do not approve private or security prompts.",ui.number,r.mode,w.name()))?;
             if core_native::desktop(&w, &ui.stop)? != identity {
                 return Err("Target changed during approval.");
             }
-            core.bind(stamp, identity)?;
+            core.bind(stamp, identity, super::core_live::Route::Desktop(r.mode))?;
             w.inspect(&ui.stop)?;
             if fresh {
                 w.blank(&ui.stop)?;
@@ -290,7 +296,11 @@ pub(super) fn visual(
             mode: r.mode,
         };
         let prompt=format!("{:?} · job {} · send command and this {}×{} PNG once ({rev}/6). May cost money. No secret scan. Review or mask first. Provider may retain.\r\n{}\r\n{}",r.mode,ui.number,frame.width,frame.height,w.name(),r.choice.destination());
-        let Decision::Allow(Some(preview)) = ui.ask(prompt, Some(frame.clone()), None)? else {
+        let Decision::Allow(Some(preview)) =
+            core.request(stamp, Capability::RemoteImage, || {
+                ui.ask(prompt, Some(frame.clone()), None)
+            })?
+        else {
             return Err("Image denied. Choose text only or Local.");
         };
         validate_preview(&frame, &preview)?;
@@ -615,7 +625,7 @@ impl FixtureSession {
         let t = core_native::desktop(w, &ui.stop)?;
         let stamp = core.begin(orbit_desktop::job::JobId(ui.number), ui.stop.clone())?;
         let guard = Self(true);
-        core.bind(stamp, t)?;
+        core.bind(stamp, t, super::core_live::Route::Desktop(ui.request.mode))?;
         Ok(guard)
     }
 }

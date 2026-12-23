@@ -136,7 +136,16 @@ pub(super) struct Grant {
     issued: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route {
+    Observe,
+    Display,
+    Desktop(Mode),
+}
 struct Active {
+    route: Route,
+    verified_steps: u32,
+    sent: bool,
     stamp: Stamp,
     root: StopToken,
     token: StopToken,
@@ -263,6 +272,9 @@ impl SessionCoordinator {
         };
         i.events.clear();
         i.active = Some(Active {
+            route: Route::Observe,
+            verified_steps: 0,
+            sent: false,
             stamp,
             token: root.child(),
             root,
@@ -295,6 +307,38 @@ impl SessionCoordinator {
         i.check(s)?;
         i.transition(state);
         Ok(())
+    }
+    // UI owns the modal wait. Do not hold the policy lock while the user
+    // reviews a preview. A late reply cannot authorize a replacement scope.
+    pub(super) fn request<T>(
+        &self,
+        s: Stamp,
+        cap: Capability,
+        prompt: impl FnOnce() -> Fallible<T>,
+    ) -> Fallible<T> {
+        let previous = {
+            let mut i = self.lock();
+            let a = i.check(s)?;
+            if cap == Capability::Consequential
+                || a.uncertain
+                || a.pending.is_some()
+                || i.state == State::Approval
+            {
+                return Err(STALE);
+            }
+            let previous = i.state;
+            i.emit(Event::ApprovalNeeded(cap));
+            i.transition(State::Approval);
+            previous
+        };
+        let answer = prompt();
+        let mut i = self.lock();
+        i.check(s)?;
+        if i.state != State::Approval {
+            return Err(STALE);
+        }
+        i.transition(previous);
+        answer
     }
     pub fn correct(&self, stamp: Stamp, text: String) -> Fallible<()> {
         if !safe_text(&text) {
@@ -329,6 +373,7 @@ impl SessionCoordinator {
         a.root.check()?;
         a.token = a.root.child();
         a.speech = false;
+        a.route = Route::Observe;
         a.target = None;
         a.observation = None;
         a.approved = false;
@@ -336,7 +381,7 @@ impl SessionCoordinator {
         i.transition(State::Understanding);
         Ok(Some((s, text)))
     }
-    pub(super) fn bind(&self, s: Stamp, t: TargetIdentity) -> Fallible<()> {
+    pub(super) fn bind(&self, s: Stamp, t: TargetIdentity, route: Route) -> Fallible<()> {
         let mut i = self.lock();
         if i.check(s)?.target.is_some()
             || t.born == 0
@@ -347,7 +392,9 @@ impl SessionCoordinator {
         {
             return Err(STALE);
         }
-        i.active.as_mut().unwrap().target = Some(t);
+        let a = i.active.as_mut().unwrap();
+        a.route = route;
+        a.target = Some(t);
         i.transition(State::Observing);
         Ok(())
     }
@@ -363,6 +410,13 @@ impl SessionCoordinator {
         let a = i.check(s)?;
         if a.target.as_ref() != Some(t) || a.uncertain {
             return Err(STALE);
+        }
+        // Superseded transports must stop even when their result would
+        // already be discarded by the stamped receive check.
+        for lane in [Lane::Observation, Lane::Provider] {
+            if let Some(token) = &a.workers[lane as usize] {
+                token.request_stop();
+            }
         }
         let a = i.active.as_mut().unwrap();
         a.pending = None;
@@ -387,8 +441,12 @@ impl SessionCoordinator {
             Action::Display(InputAction::Click {
                 button: MouseButton::Left,
                 at,
-            }) if p.target.rect.contains(*at) => Ok(()),
-            Action::Desktop(step) => {
+            }) if a.route == Route::Display && p.target.rect.contains(*at) => Ok(()),
+            Action::Desktop(step)
+                if a.route == Route::Desktop(Mode::Navigate)
+                    || (a.route == Route::Desktop(Mode::Local)
+                        && step.operation == super::agent::Op::Type) =>
+            {
                 let scope = Scope {
                     job: p.stamp.job.0,
                     revision: p.stamp.observation.try_into().map_err(|_| STALE)?,
@@ -468,12 +526,31 @@ impl SessionCoordinator {
         if !i.check(s)?.uncertain || i.state != State::Verifying {
             return Err(STALE);
         }
-        i.active.as_mut().unwrap().uncertain = false;
+        let a = i.active.as_mut().unwrap();
+        a.uncertain = false;
+        a.verified_steps += 1;
         i.transition(State::Observing);
         Ok(())
     }
     pub(super) fn uncertain(&self) -> bool {
         self.lock().active.as_ref().is_some_and(|a| a.uncertain)
+    }
+    pub(super) fn prior_effects(&self) -> String {
+        let i = self.lock();
+        let Some(a) = i.active.as_ref() else {
+            return String::new();
+        };
+        let mut report = String::new();
+        if a.verified_steps > 0 {
+            report.push_str(&format!(
+                "Previously verified UI steps: {}. Check current state. ",
+                a.verified_steps
+            ));
+        }
+        if a.sent {
+            report.push_str("A request may have reached the selected destination. Check usage before retrying. ");
+        }
+        report
     }
     pub(super) fn finish(&self, released: bool, success: bool) -> bool {
         let mut i = self.lock();

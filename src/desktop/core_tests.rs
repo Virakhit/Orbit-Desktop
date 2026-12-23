@@ -28,7 +28,7 @@ fn target() -> TargetIdentity {
 fn setup() -> (SessionCoordinator, Stamp) {
     let c = SessionCoordinator::new();
     let s = c.begin(JobId(1), StopToken::default()).unwrap();
-    c.bind(s, target()).unwrap();
+    c.bind(s, target(), Route::Display).unwrap();
     let s = c.observed(s, &target()).unwrap();
     (c, s)
 }
@@ -217,10 +217,10 @@ fn mismatched_destination_revoke_and_consequential_refused() {
 fn masked_preview_only_and_explicit_continuous_scope() {
     let (c, s) = setup();
     let frame = ScreenFrame {
-        width: 2,
-        height: 1,
-        media_type: "raw".into(),
-        bytes: vec![1; 8],
+        width: 640,
+        height: 480,
+        media_type: "image/bgra".into(),
+        bytes: vec![1; 640 * 480 * 4],
     };
     let mut masked = frame.clone();
     masked.bytes[..4].fill(0);
@@ -229,12 +229,18 @@ fn masked_preview_only_and_explicit_continuous_scope() {
     assert!(validate_preview(&frame, &bad).is_err());
     assert!(c.continuous(s, "model", &frame, &masked, false).is_err());
     let grant = c.continuous(s, "model", &frame, &masked, true).unwrap();
-    assert!(c.sample(&grant, s, "model", &frame).unwrap().bytes[..4]
+    assert!(c
+        .sample(&grant, s, "model", &target(), &frame)
+        .unwrap()
+        .bytes[..4]
         .iter()
         .all(|b| *b == 0));
-    assert!(c.sample(&grant, s, "another", &frame).is_err());
+    assert!(c.sample(&grant, s, "another", &target(), &frame).is_err());
+    let mut reused = target();
+    reused.born += 1;
+    assert!(c.sample(&grant, s, "model", &reused, &frame).is_err());
     c.revoke();
-    assert!(c.sample(&grant, s, "model", &frame).is_err());
+    assert!(c.sample(&grant, s, "model", &target(), &frame).is_err());
 }
 
 #[test]
@@ -291,4 +297,232 @@ fn failed_worker_cleanup_cannot_be_relabelled_as_success() {
     });
     assert!(!c.finish(true, true));
     assert_eq!(c.snapshot().1, State::Stopping);
+}
+
+#[test]
+fn new_observation_cancels_old_pending_transport_and_rejects_late_data() {
+    let (c, s) = setup();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (release, wait) = std::sync::mpsc::sync_channel(1);
+    std::thread::scope(|scope| {
+        let g = c
+            .permit(s, Capability::RemoteImage, "reviewed image", "model")
+            .unwrap();
+        let h = c
+            .spawn(scope, Lane::Provider, g, "model", move |token| {
+                tx.send(token.clone()).unwrap();
+                wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok("late proposal")
+            })
+            .unwrap();
+        let token = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        c.observed(s, &target()).unwrap();
+        release.send(()).unwrap();
+        assert!(token.cancelled());
+        assert!(h.join().unwrap().is_err());
+    });
+}
+#[test]
+fn stale_stop_does_not_open_another_dispatch_after_inflight_speech() {
+    let (c, s) = setup();
+    let token = c.token(s).unwrap();
+    let result = c.dispatch(approve(&c, s), &proposal(s), &target(), || {
+        c.publish(s, Lane::Asr, Event::PartialTranscript("stop".into()))?;
+        assert!(token.cancelled());
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(c.uncertain());
+}
+#[test]
+fn stop_wins_over_correction_and_pending_approval() {
+    let (c, s) = setup();
+    let grant = approve(&c, s);
+    c.correct(s, "inspect".into()).unwrap();
+    c.stop();
+    assert!(c.replan().unwrap().is_none());
+    assert!(c
+        .dispatch(grant, &proposal(s), &target(), || panic!())
+        .is_err());
+    assert!(c.finish(true, false));
+    let t = c.begin(JobId(2), StopToken::default()).unwrap();
+    assert_eq!(t.intent, 1);
+    assert!(c.capture(t, &target()).is_err());
+}
+#[test]
+fn stale_continuous_grant_cannot_mask_an_unrelated_source() {
+    let (c, s) = setup();
+    let frame = ScreenFrame {
+        width: 2,
+        height: 1,
+        media_type: "raw".into(),
+        bytes: vec![1; 8],
+    };
+    let mut mask = frame.clone();
+    mask.bytes[..4].fill(0);
+    assert!(c.continuous(s, "model", &frame, &mask, true).is_err());
+}
+
+#[test]
+fn read_only_scope_cannot_be_promoted_by_a_valid_proposal() {
+    let c = SessionCoordinator::new();
+    let s = c.begin(JobId(3), StopToken::default()).unwrap();
+    c.bind(s, target(), Route::Observe).unwrap();
+    let s = c.observed(s, &target()).unwrap();
+    assert!(c.review(&proposal(s)).is_err());
+    let p = StepProposal {
+        stamp: s,
+        target: target(),
+        action: Action::Desktop(Step {
+            version: 1,
+            job: 3,
+            observation: 1,
+            target: "window-3-1".into(),
+            operation: crate::desktop::agent::Op::Type,
+            x: 0,
+            y: 0,
+            end_x: 0,
+            end_y: 0,
+            text: "test".into(),
+            precondition: "current".into(),
+            evidence: "exact_text".into(),
+        }),
+    };
+    assert!(c.review(&p).is_err());
+}
+#[test]
+fn unsolicited_publication_cannot_clear_grants_or_forge_a_proposal() {
+    let (c, s) = setup();
+    let g = approve(&c, s);
+    assert!(c
+        .publish(s, Lane::Provider, Event::ProposalReady(proposal(s)))
+        .is_err());
+    assert!(c
+        .publish(s, Lane::Provider, Event::CleanupResult(true))
+        .is_err());
+    c.dispatch(g, &proposal(s), &target(), || Ok(())).unwrap();
+    c.verified(s).unwrap();
+    assert!(c.finish(true, true));
+}
+#[test]
+fn worker_errors_do_not_confirm_microphone_release() {
+    let (c, s) = setup();
+    std::thread::scope(|scope| {
+        let g = c
+            .permit(s, Capability::Microphone, "listen", "mic")
+            .unwrap();
+        let h = c
+            .spawn(scope, Lane::Mic, g, "mic", |_| -> Fallible<()> {
+                Err("release unconfirmed")
+            })
+            .unwrap();
+        assert!(h.join().unwrap().is_err());
+    });
+    assert!(!c.finish(true, false));
+    assert_eq!(c.snapshot().1, State::Stopping);
+}
+
+#[test]
+fn desktop_edit_is_one_shot_and_correction_keeps_verified_history() {
+    let c = SessionCoordinator::new();
+    let s = c.begin(JobId(7), StopToken::default()).unwrap();
+    c.bind(s, target(), Route::Desktop(Mode::Navigate)).unwrap();
+    let s = c.observed(s, &target()).unwrap();
+    assert!(c.review(&proposal(s)).is_err());
+    let step = Step {
+        version: 1,
+        job: 7,
+        observation: 1,
+        target: "window-7-1".into(),
+        operation: crate::desktop::agent::Op::Type,
+        x: 0,
+        y: 0,
+        end_x: 0,
+        end_y: 0,
+        text: "ทดสอบ".into(),
+        precondition: "current".into(),
+        evidence: "exact_text".into(),
+    };
+    let mut p = StepProposal {
+        stamp: s,
+        target: target(),
+        action: Action::Desktop(step.clone()),
+    };
+    if let Action::Desktop(wrong) = &mut p.action {
+        wrong.target = "window-7-2".into();
+    }
+    assert!(c.review(&p).is_err());
+    p.action = Action::Desktop(step);
+    c.review(&p).unwrap();
+    let g = c.approve(&p).unwrap();
+    assert!(c.approve(&p).is_err());
+    let mut editor = String::new();
+    c.dispatch(g, &p, &target(), || {
+        editor.push_str("ทดสอบ");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(editor, "ทดสอบ");
+    c.verified(s).unwrap();
+    assert!(c.review(&p).is_err());
+    c.correct(s, "inspect now".into()).unwrap();
+    let (next, _) = c.replan().unwrap().unwrap();
+    assert!(c.prior_effects().contains("verified UI steps: 1"));
+    assert!(c.capture(next, &target()).is_err());
+    assert!(c.review(&p).is_err());
+}
+#[test]
+fn expiry_and_timeout_cannot_replay_a_one_shot_grant() {
+    let (c, s) = setup();
+    let mut g = approve(&c, s);
+    g.issued -= Duration::from_secs(31);
+    assert!(c.dispatch(g, &proposal(s), &target(), || panic!()).is_err());
+    c.lock().active.as_mut().unwrap().started -= TIMEOUT;
+    assert!(c.capture(s, &target()).is_err());
+    assert!(c
+        .permit(s, Capability::Microphone, "test", "local")
+        .is_err());
+}
+#[test]
+fn stalled_worker_locks_switch_until_owner_confirms_join_and_cleanup() {
+    let (c, s) = setup();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (release, wait) = std::sync::mpsc::sync_channel(1);
+    std::thread::scope(|scope| {
+        let g = c.permit(s, Capability::Text, "ask", "provider").unwrap();
+        let h = c
+            .spawn(scope, Lane::Provider, g, "provider", move |_| {
+                tx.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok("cancelled response")
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        c.stop();
+        assert_eq!(c.snapshot().1, State::Stopping);
+        assert!(c.begin(JobId(2), StopToken::default()).is_err());
+        assert!(c.prior_effects().contains("may have reached"));
+        release.send(()).unwrap();
+        assert!(h.join().unwrap().is_err());
+    });
+    assert!(c.finish(true, false));
+    let next = c.begin(JobId(2), StopToken::default()).unwrap();
+    assert_ne!(s.epoch, next.epoch);
+    assert!(c.prior_effects().is_empty());
+    assert!(c.review(&proposal(s)).is_err());
+}
+
+#[test]
+fn stop_during_prompt_discards_late_approval_and_wipes_pending_events() {
+    let (c, s) = setup();
+    let result = c.request(s, Capability::RemoteImage, || {
+        assert_eq!(c.snapshot().1, State::Approval);
+        assert!(std::iter::from_fn(|| c.poll())
+            .any(|e| matches!(e.event, Event::ApprovalNeeded(Capability::RemoteImage))));
+        c.stop();
+        Ok(true)
+    });
+    assert!(result.is_err());
+    assert!(c.finish(true, false));
+    assert!(std::iter::from_fn(|| c.poll()).all(|e| !matches!(e.event, Event::ApprovalNeeded(_))));
 }
