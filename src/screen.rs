@@ -805,6 +805,1300 @@ impl ScreenObserver for MockScreenObserver {
     }
 }
 
+// ---------------------------------------------------------------------------
+// v2 additive observation primitives.
+//
+// Everything below is platform-neutral validation and bookkeeping. Nothing in
+// this section calls Windows, captures pixels, or grants permission. Native
+// adapters fill these records from verified OS observations; the core owns
+// consent, destination binding, and transmission.
+// ---------------------------------------------------------------------------
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::time::Instant;
+
+/// Monotonic timestamp in milliseconds from an adapter-chosen origin.
+///
+/// Adapters using [`ObservationClock`] compare timestamps from one process.
+/// Synthetic fixtures may supply any monotonically non-decreasing values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct ObservationTime(pub u64);
+
+/// Revision issued by an observer session for each accepted observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct ObservationRevision(pub u64);
+
+/// Fingerprint of a validated display topology snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TopologyRevision(pub u64);
+
+/// Stable identity of an observed top-level window.
+///
+/// A window handle alone is never an identity: Windows can reuse an HWND and
+/// a PID. `created_at` is the process creation time in 100 ns FILETIME ticks,
+/// as returned by `GetProcessTimes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowIdentity {
+    /// Top-level window handle value.
+    pub window: WindowId,
+    /// Owning process identifier.
+    pub pid: u32,
+    /// Owning process creation time.
+    pub created_at: u64,
+}
+
+impl WindowIdentity {
+    /// Creates a window identity from already queried OS facts.
+    pub const fn new(window: WindowId, pid: u32, created_at: u64) -> Self {
+        Self {
+            window,
+            pid,
+            created_at,
+        }
+    }
+
+    /// Returns `true` only when every identity component matches.
+    pub const fn matches(&self, window: WindowId, pid: u32, created_at: u64) -> bool {
+        self.window.0 == window.0 && self.pid == pid && self.created_at == created_at
+    }
+}
+
+/// Process-local monotonic clock for adapter timestamps.
+#[derive(Debug, Clone)]
+pub struct ObservationClock {
+    origin: Instant,
+}
+
+impl ObservationClock {
+    /// Starts a clock whose zero is now.
+    pub fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+        }
+    }
+
+    /// Returns elapsed milliseconds since this clock started.
+    pub fn now(&self) -> ObservationTime {
+        let millis = self.origin.elapsed().as_millis();
+        ObservationTime(u64::try_from(millis).unwrap_or(u64::MAX))
+    }
+}
+
+impl Default for ObservationClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn fnv_bytes(mut state: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        state ^= u64::from(byte);
+        state = state.wrapping_mul(FNV_PRIME);
+    }
+    state
+}
+
+fn fnv_u64(state: u64, value: u64) -> u64 {
+    fnv_bytes(state, &value.to_le_bytes())
+}
+
+fn fnv_rect(state: u64, rect: Rect) -> u64 {
+    let state = fnv_u64(state, u64::from(rect.x as u32));
+    let state = fnv_u64(state, u64::from(rect.y as u32));
+    let state = fnv_u64(state, u64::from(rect.width));
+    fnv_u64(state, u64::from(rect.height))
+}
+
+/// Whether a display is the primary display or a secondary one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DisplayRole {
+    /// The single primary display.
+    Primary,
+    /// Any other display.
+    Secondary,
+}
+
+/// What changed between two validated topology snapshots.
+///
+/// Any non-empty difference invalidates observations, mappings, and pending
+/// actions bound to the older topology revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopologyDiff {
+    /// Displays present only in the newer topology.
+    pub added: Vec<DisplayId>,
+    /// Displays present only in the older topology.
+    pub removed: Vec<DisplayId>,
+    /// Displays present in both with changed bounds, work area, scale, or role.
+    pub changed: Vec<DisplayId>,
+    /// True when the primary display identifier changed.
+    pub primary_changed: bool,
+}
+
+impl TopologyDiff {
+    /// Returns `true` when the two snapshots are equivalent.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty()
+            && self.removed.is_empty()
+            && self.changed.is_empty()
+            && !self.primary_changed
+    }
+
+    /// Returns `true` when observations bound to the older topology are stale.
+    pub fn invalidates_observations(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+impl DisplayTopology {
+    /// Returns the primary or secondary role of a known display.
+    pub fn role(&self, id: DisplayId) -> Option<DisplayRole> {
+        self.display(id).map(|display| {
+            if display.is_primary {
+                DisplayRole::Primary
+            } else {
+                DisplayRole::Secondary
+            }
+        })
+    }
+
+    /// Computes a deterministic fingerprint of the complete geometry, scaling,
+    /// identifiers, and primary designation of this topology.
+    pub fn revision(&self) -> TopologyRevision {
+        let mut state = fnv_bytes(FNV_OFFSET, b"orbit-topology-v1");
+        state = fnv_u64(state, self.displays.len() as u64);
+        for display in &self.displays {
+            state = fnv_u64(state, display.id.0);
+            state = fnv_rect(state, display.bounds);
+            state = fnv_rect(state, display.work_area);
+            state = fnv_u64(state, u64::from(display.scale.dpi()));
+            state = fnv_u64(state, u64::from(display.is_primary));
+        }
+        TopologyRevision(state)
+    }
+
+    /// Describes how `newer` differs from `self`.
+    pub fn diff(&self, newer: &DisplayTopology) -> TopologyDiff {
+        let mut diff = TopologyDiff {
+            added: Vec::new(),
+            removed: Vec::new(),
+            changed: Vec::new(),
+            primary_changed: self.primary().id != newer.primary().id,
+        };
+        for display in &self.displays {
+            match newer.display(display.id) {
+                Some(next) if next == display => {}
+                Some(_) => diff.changed.push(display.id),
+                None => diff.removed.push(display.id),
+            }
+        }
+        for display in &newer.displays {
+            if self.display(display.id).is_none() {
+                diff.added.push(display.id);
+            }
+        }
+        diff
+    }
+}
+
+/// A validated topology paired with its revision and sampling time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopologySnapshot {
+    /// Validated display snapshot.
+    pub topology: DisplayTopology,
+    /// Fingerprint of `topology`.
+    pub revision: TopologyRevision,
+    /// Time the operating system was sampled.
+    pub observed_at: ObservationTime,
+}
+
+impl TopologySnapshot {
+    /// Stamps a validated topology with its revision.
+    pub fn new(topology: DisplayTopology, observed_at: ObservationTime) -> Self {
+        let revision = topology.revision();
+        Self {
+            topology,
+            revision,
+            observed_at,
+        }
+    }
+}
+
+/// Result of feeding a newer topology into [`TopologyTracker`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TopologyUpdate {
+    /// First snapshot recorded by the tracker.
+    Initial(TopologyRevision),
+    /// Topology identical to the previous snapshot.
+    Unchanged(TopologyRevision),
+    /// Layout, scaling, display membership, or primary changed.
+    Changed {
+        /// Revision previously recorded.
+        previous: TopologyRevision,
+        /// Revision of the new snapshot.
+        current: TopologyRevision,
+        /// Detailed differences that invalidate old mappings.
+        diff: TopologyDiff,
+    },
+}
+
+/// Tracks topology revisions so hot-plug, layout, or DPI changes are visible.
+#[derive(Debug, Clone, Default)]
+pub struct TopologyTracker {
+    current: Option<TopologySnapshot>,
+}
+
+impl TopologyTracker {
+    /// Creates an empty tracker.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the most recent snapshot, if any.
+    pub fn current(&self) -> Option<&TopologySnapshot> {
+        self.current.as_ref()
+    }
+
+    /// Records a new topology observation and reports whether it changed.
+    pub fn update(
+        &mut self,
+        topology: DisplayTopology,
+        observed_at: ObservationTime,
+    ) -> TopologyUpdate {
+        let next = TopologySnapshot::new(topology, observed_at);
+        match &self.current {
+            None => {
+                let revision = next.revision;
+                self.current = Some(next);
+                TopologyUpdate::Initial(revision)
+            }
+            Some(previous) if previous.topology == next.topology => {
+                let revision = previous.revision;
+                self.current = Some(TopologySnapshot {
+                    observed_at,
+                    ..next
+                });
+                TopologyUpdate::Unchanged(revision)
+            }
+            Some(previous) => {
+                let previous_revision = previous.revision;
+                let diff = previous.topology.diff(&next.topology);
+                let current = next.revision;
+                self.current = Some(next);
+                TopologyUpdate::Changed {
+                    previous: previous_revision,
+                    current,
+                    diff,
+                }
+            }
+        }
+    }
+}
+
+/// Why an observation or capture could not be trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObservationIssue {
+    /// UAC, secure desktop, elevated process, password field, or blocked app.
+    ProtectedSurface,
+    /// Capture was empty, failed, or a single uniform color.
+    BlankCapture,
+    /// The point or region is covered by another window.
+    Occluded,
+    /// Foreground, active, or focused window is not the approved target.
+    FocusLost,
+    /// Window geometry changed and old pixel mappings are stale.
+    TargetChanged,
+    /// HWND/PID were reused by a different process creation.
+    IdentityReused,
+    /// Display layout or scaling changed.
+    TopologyChanged,
+    /// Monitor-to-window association is ambiguous.
+    AmbiguousTopology,
+    /// Requested area lies outside the approved target or scope.
+    OutsideApprovedScope,
+    /// Stop, revoke, or cancellation closed admission.
+    ScopeRevoked,
+    /// Access was denied by policy or the operating system.
+    Denied,
+    /// The requested observation kind is not supported for this target.
+    Unsupported,
+    /// No trustworthy answer is available.
+    Unknown,
+    /// Frame dimensions or byte length do not match the requested bounds.
+    GeometryMismatch,
+}
+
+impl fmt::Display for ObservationIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ProtectedSurface => "protected, elevated, or secure surface",
+            Self::BlankCapture => "blank or empty capture",
+            Self::Occluded => "target is covered by another window",
+            Self::FocusLost => "foreground or focus is not the target",
+            Self::TargetChanged => "target geometry changed",
+            Self::IdentityReused => "window identity changed or was reused",
+            Self::TopologyChanged => "display topology or scaling changed",
+            Self::AmbiguousTopology => "monitor association is ambiguous",
+            Self::OutsideApprovedScope => "observation is outside the approved scope",
+            Self::ScopeRevoked => "observation permission was revoked or cancelled",
+            Self::Denied => "observation was denied",
+            Self::Unsupported => "observation kind is unsupported for this target",
+            Self::Unknown => "observation result is unknown",
+            Self::GeometryMismatch => "frame geometry does not match its declared bounds",
+        })
+    }
+}
+
+/// Metadata that accompanies every accepted observation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservationMeta {
+    /// Observer-issued revision for this record.
+    pub revision: ObservationRevision,
+    /// What was observed.
+    pub target: CaptureTarget,
+    /// Topology revision against which coordinates were resolved.
+    pub topology_revision: TopologyRevision,
+    /// Root window identity (HWND, PID, creation time) when the target is a window.
+    pub window: Option<WindowIdentity>,
+    /// Display containing the target, when it could be resolved unambiguously.
+    pub monitor: Option<DisplayId>,
+    /// Full target bounds in virtual-screen physical pixels.
+    pub bounds: Rect,
+    /// Effective scale of the owning display, when known.
+    pub scale: Option<DisplayScale>,
+    /// Monotonic sampling time in milliseconds.
+    pub captured_at: ObservationTime,
+}
+
+/// Validated pixel buffer scoped to a rectangle of the virtual screen.
+///
+/// No `Debug` implementation prints pixel bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScopedPixels {
+    /// Captured image. For `image/bgra`, dimensions equal `bounds` and bytes
+    /// are top-down 32-bit BGRA.
+    pub frame: ScreenFrame,
+    /// Rectangle of the capture in virtual-screen physical pixels.
+    pub bounds: Rect,
+}
+
+impl ScopedPixels {
+    /// Validates the frame geometry and rejects uniform blank captures.
+    ///
+    /// Returns the frame signature when valid. The caller remains responsible
+    /// for checking that `bounds` lies within the approved scope.
+    pub fn validate(&self) -> Result<FrameSignature, ObservationIssue> {
+        validate_frame(&self.frame, self.bounds)
+    }
+}
+
+impl fmt::Debug for ScopedPixels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScopedPixels")
+            .field("bounds", &self.bounds)
+            .field("width", &self.frame.width)
+            .field("height", &self.frame.height)
+            .field("media_type", &self.frame.media_type)
+            .field("bytes", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Coarse UIA control role used for typed observations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UiRole {
+    /// Button control.
+    Button,
+    /// Check box.
+    CheckBox,
+    /// Radio button.
+    RadioButton,
+    /// Tab item.
+    TabItem,
+    /// List item.
+    ListItem,
+    /// Menu item.
+    MenuItem,
+    /// Hyperlink.
+    Hyperlink,
+    /// Edit control.
+    Edit,
+    /// Document.
+    Document,
+    /// Static text.
+    Text,
+    /// Combo box.
+    ComboBox,
+    /// Tree item.
+    TreeItem,
+    /// Slider.
+    Slider,
+    /// Spinner.
+    Spinner,
+    /// Window.
+    Window,
+    /// Pane or grouping.
+    Pane,
+    /// Any control type not mapped above, carrying the raw UIA control type id.
+    Other(u32),
+}
+
+/// Bit set naming UIA patterns present on an observed element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct UiPatternSet(u32);
+
+impl UiPatternSet {
+    /// `InvokePattern`.
+    pub const INVOKE: Self = Self(1 << 0);
+    /// `SelectionItemPattern`.
+    pub const SELECTION_ITEM: Self = Self(1 << 1);
+    /// `SelectionPattern`.
+    pub const SELECTION: Self = Self(1 << 2);
+    /// `TogglePattern`.
+    pub const TOGGLE: Self = Self(1 << 3);
+    /// `ExpandCollapsePattern`.
+    pub const EXPAND_COLLAPSE: Self = Self(1 << 4);
+    /// `ValuePattern`.
+    pub const VALUE: Self = Self(1 << 5);
+    /// `ScrollPattern`.
+    pub const SCROLL: Self = Self(1 << 6);
+    /// `ScrollItemPattern`.
+    pub const SCROLL_ITEM: Self = Self(1 << 7);
+    /// `TextPattern`.
+    pub const TEXT: Self = Self(1 << 8);
+    /// `WindowPattern`.
+    pub const WINDOW: Self = Self(1 << 9);
+
+    /// Empty pattern set.
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    /// Union of two pattern sets.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Returns `true` when every pattern in `other` is present in `self`.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Returns `true` when no pattern is present.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Raw bits, for diagnostics and round-tripping.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Builds a set from raw bits.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+}
+
+impl std::ops::BitOr for UiPatternSet {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        self.union(rhs)
+    }
+}
+
+/// One bounded UIA element observation.
+///
+/// `Debug` deliberately omits the element name because visible UI text can be
+/// sensitive. Names are kept only in memory for the core's authorized use.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UiElement {
+    /// Coarse role.
+    pub role: UiRole,
+    /// Accessible name read from UIA.
+    pub name: String,
+    /// Bounding rectangle in virtual-screen physical pixels.
+    pub bounds: Rect,
+    /// Whether the element reports itself enabled.
+    pub enabled: bool,
+    /// Whether UIA flags the element as offscreen.
+    pub offscreen: bool,
+    /// Whether the element currently has keyboard focus.
+    pub focused: bool,
+    /// Whether UIA flags the element as a password control.
+    pub password: bool,
+    /// Selection item state when readable.
+    pub selected: Option<bool>,
+    /// Toggle state when readable (`Some(true)` = On, `Some(false)` = Off).
+    pub toggled: Option<bool>,
+    /// Expand/collapse state when readable (`Some(true)` = Expanded,
+    /// `Some(false)` = Collapsed or PartiallyExpanded, `None` = leaf/unknown).
+    pub expanded: Option<bool>,
+    /// Patterns reported by `GetCurrentPatternAs`.
+    pub patterns: UiPatternSet,
+}
+
+impl fmt::Debug for UiElement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UiElement")
+            .field("role", &self.role)
+            .field("name", &"<redacted>")
+            .field("bounds", &self.bounds)
+            .field("enabled", &self.enabled)
+            .field("offscreen", &self.offscreen)
+            .field("focused", &self.focused)
+            .field("password", &self.password)
+            .field("selected", &self.selected)
+            .field("toggled", &self.toggled)
+            .field("expanded", &self.expanded)
+            .field("patterns", &self.patterns)
+            .finish()
+    }
+}
+
+/// Bounded UIA observation of one authorized window.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UiObservation {
+    /// Elements in tree order, capped by the adapter.
+    pub elements: Vec<UiElement>,
+    /// True when the adapter stopped before enumerating the entire tree.
+    pub truncated: bool,
+}
+
+impl fmt::Debug for UiObservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UiObservation")
+            .field("elements", &"<redacted>")
+            .field("count", &self.elements.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// Status of one observation channel inside a record.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ChannelState<T> {
+    /// Channel was not requested for this observation.
+    NotRequested,
+    /// Channel produced an observation.
+    Observed(T),
+    /// Channel cannot observe this target kind.
+    Unsupported(ObservationIssue),
+    /// Channel failed or cannot be trusted; carries the reason code.
+    Unavailable(ObservationIssue),
+}
+
+impl<T> ChannelState<T> {
+    /// Returns the observed value, if any.
+    pub fn observed(&self) -> Option<&T> {
+        match self {
+            Self::Observed(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` for [`ChannelState::Observed`].
+    pub fn is_observed(&self) -> bool {
+        matches!(self, Self::Observed(_))
+    }
+
+    /// Returns the issue code for unavailable or unsupported channels.
+    pub fn issue(&self) -> Option<ObservationIssue> {
+        match self {
+            Self::Unsupported(issue) | Self::Unavailable(issue) => Some(*issue),
+            _ => None,
+        }
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for ChannelState<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRequested => f.write_str("NotRequested"),
+            Self::Observed(value) => f.debug_tuple("Observed").field(value).finish(),
+            Self::Unsupported(issue) => f.debug_tuple("Unsupported").field(issue).finish(),
+            Self::Unavailable(issue) => f.debug_tuple("Unavailable").field(issue).finish(),
+        }
+    }
+}
+
+/// One observation record: provenance metadata plus labeled UIA and/or pixel data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservationRecord {
+    /// Provenance, identity, geometry, and timestamps.
+    pub meta: ObservationMeta,
+    /// Scoped pixels when requested and available.
+    pub pixels: ChannelState<ScopedPixels>,
+    /// UIA elements when requested and available.
+    pub ui: ChannelState<UiObservation>,
+}
+
+/// Result of asking a desktop adapter to observe a target.
+///
+/// `Unsupported` and `Unknown` are distinct from each other and from a
+/// successful record. `Denied` covers protected surfaces, lost focus, revoked
+/// scope, and policy refusals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObservationOutcome {
+    /// At least one channel was observed and passed validation.
+    Observed(Box<ObservationRecord>),
+    /// The adapter does not support this target or channel combination.
+    Unsupported(ObservationIssue),
+    /// The adapter could not determine a trustworthy observation.
+    Unknown(ObservationIssue),
+    /// Access was refused; carries the specific reason code.
+    Denied(ObservationIssue),
+}
+
+impl ObservationOutcome {
+    /// Returns the trust-preserving record only for [`ObservationOutcome::Observed`].
+    pub fn record(&self) -> Option<&ObservationRecord> {
+        match self {
+            Self::Observed(record) => Some(record.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Returns the reason code for non-observed outcomes.
+    pub fn issue(&self) -> Option<ObservationIssue> {
+        match self {
+            Self::Observed(_) => None,
+            Self::Unsupported(issue) | Self::Unknown(issue) | Self::Denied(issue) => Some(*issue),
+        }
+    }
+
+    /// Returns `true` only for an observed record with at least one channel.
+    pub fn is_observed(&self) -> bool {
+        self.record()
+            .is_some_and(|record| record.pixels.is_observed() || record.ui.is_observed())
+    }
+}
+
+/// Compact content fingerprint used for change detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameSignature {
+    /// Frame width.
+    pub width: u32,
+    /// Frame height.
+    pub height: u32,
+    /// FNV-1a 64-bit digest over media type, dimensions, and bytes.
+    pub hash: u64,
+}
+
+impl ScreenFrame {
+    /// Computes the content fingerprint used for change detection.
+    pub fn signature(&self) -> FrameSignature {
+        let mut state = fnv_bytes(FNV_OFFSET, b"orbit-frame-v1");
+        state = fnv_bytes(state, self.media_type.as_bytes());
+        state = fnv_u64(state, u64::from(self.width));
+        state = fnv_u64(state, u64::from(self.height));
+        state = fnv_bytes(state, &self.bytes);
+        FrameSignature {
+            width: self.width,
+            height: self.height,
+            hash: state,
+        }
+    }
+}
+
+/// Validates frame geometry and rejects blank captures without reading them
+/// as trustworthy content.
+///
+/// For `image/bgra` frames the byte length must equal `width * height * 4`, and
+/// a frame whose first three channels are identical in every pixel is treated
+/// as blank. Other media types require non-empty bytes and matching
+/// dimensions.
+pub fn validate_frame(
+    frame: &ScreenFrame,
+    bounds: Rect,
+) -> Result<FrameSignature, ObservationIssue> {
+    if bounds.is_empty() || frame.width != bounds.width || frame.height != bounds.height {
+        return Err(ObservationIssue::GeometryMismatch);
+    }
+    let pixels = usize::try_from(bounds.width)
+        .ok()
+        .and_then(|w| {
+            usize::try_from(bounds.height)
+                .ok()
+                .and_then(|h| w.checked_mul(h))
+        })
+        .ok_or(ObservationIssue::GeometryMismatch)?;
+    if frame.media_type == "image/bgra" {
+        let expected = pixels
+            .checked_mul(4)
+            .ok_or(ObservationIssue::GeometryMismatch)?;
+        if frame.bytes.len() != expected {
+            return Err(ObservationIssue::GeometryMismatch);
+        }
+        let chunks = frame.bytes.as_chunks::<4>().0;
+        if chunks.iter().all(|pixel| pixel[..3] == chunks[0][..3]) {
+            return Err(ObservationIssue::BlankCapture);
+        }
+    } else if frame.bytes.is_empty() {
+        return Err(ObservationIssue::BlankCapture);
+    }
+    Ok(frame.signature())
+}
+
+/// Sampling schedule bounds for adaptive local observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CadencePolicy {
+    /// Fast interval used immediately after an observed change.
+    pub active_ms: u32,
+    /// Idle interval reached after the first stable sample.
+    pub idle_ms: u32,
+    /// Upper bound after repeated stable samples.
+    pub max_ms: u32,
+    /// Amount added per stable sample once idle has been reached.
+    pub backoff_step_ms: u32,
+}
+
+impl CadencePolicy {
+    /// Recommended local policy: 250 ms after change, 1 s when stable,
+    /// backing off by 500 ms to a 4 s ceiling.
+    pub const DEFAULT: Self = Self {
+        active_ms: 250,
+        idle_ms: 1_000,
+        max_ms: 4_000,
+        backoff_step_ms: 500,
+    };
+
+    /// Returns `true` when the intervals are ordered, non-zero, and bounded.
+    pub const fn is_valid(&self) -> bool {
+        self.active_ms >= 1
+            && self.active_ms <= self.idle_ms
+            && self.idle_ms <= self.max_ms
+            && self.max_ms <= 60_000
+            && self.backoff_step_ms >= 1
+    }
+}
+
+impl Default for CadencePolicy {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Adaptive sampling clock for a local observation loop.
+///
+/// The loop calls [`AdaptiveCadence::record`] with the result of each sample
+/// and only samples when [`AdaptiveCadence::is_due`] is true. It never sleeps,
+/// spawns, or queues frames itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdaptiveCadence {
+    policy: CadencePolicy,
+    interval_ms: u32,
+    next_due_ms: Option<u64>,
+}
+
+impl AdaptiveCadence {
+    /// Creates a cadence for a valid policy, or `None` for an invalid policy.
+    pub fn new(policy: CadencePolicy) -> Option<Self> {
+        policy.is_valid().then_some(Self {
+            policy,
+            interval_ms: policy.active_ms,
+            next_due_ms: None,
+        })
+    }
+
+    /// Returns the configured policy.
+    pub fn policy(&self) -> CadencePolicy {
+        self.policy
+    }
+
+    /// Returns the interval that will follow the most recent sample.
+    pub fn interval_ms(&self) -> u32 {
+        self.interval_ms
+    }
+
+    /// Returns when the next sample becomes due.
+    pub fn next_due_ms(&self) -> Option<u64> {
+        self.next_due_ms
+    }
+
+    /// Returns `true` when the loop may sample at `now_ms`.
+    pub fn is_due(&self, now_ms: u64) -> bool {
+        self.next_due_ms.is_none_or(|due| now_ms >= due)
+    }
+
+    /// Records one completed sample and schedules the next due time.
+    ///
+    /// A change returns to `active_ms`; consecutive unchanged samples move to
+    /// `idle_ms` and then add `backoff_step_ms` until `max_ms`.
+    pub fn record(&mut self, now_ms: u64, changed: bool) -> u64 {
+        self.interval_ms = if changed {
+            self.policy.active_ms
+        } else if self.interval_ms < self.policy.idle_ms {
+            self.policy.idle_ms
+        } else {
+            self.interval_ms
+                .saturating_add(self.policy.backoff_step_ms)
+                .min(self.policy.max_ms)
+        };
+        let due = now_ms.saturating_add(u64::from(self.interval_ms));
+        self.next_due_ms = Some(due);
+        due
+    }
+
+    /// Clears the scheduled time so the next [`AdaptiveCadence::is_due`] is true.
+    pub fn reset(&mut self) {
+        self.interval_ms = self.policy.active_ms;
+        self.next_due_ms = None;
+    }
+}
+
+/// Maximum number of observation records retained per live session.
+pub const MAX_OBSERVATION_RECORDS: usize = 8;
+
+/// State of one local live-observation session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LiveObservationState {
+    /// Sampling and accepting new observations.
+    Active,
+    /// Temporarily not accepting observations; buffered records are kept.
+    Paused,
+    /// Target geometry, monitor, identity, or topology changed; old mapping
+    /// is discarded and a fresh authorized observation is required.
+    Invalidated,
+    /// Permission was withdrawn or Stop requested; terminal for this session.
+    Revoked,
+    /// The session was cancelled; terminal for this session.
+    Cancelled,
+}
+
+impl LiveObservationState {
+    /// Returns `true` only for [`LiveObservationState::Active`].
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+/// Why a live-observation session refused a sample or lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObservationReject {
+    /// Session state does not accept this operation.
+    NotActive(LiveObservationState),
+    /// Sample names a different target than the session scope.
+    TargetMismatch,
+    /// Sample bounds lie outside the approved region.
+    OutsideApprovedScope,
+    /// Geometry differs from the bound mapping; session is now invalidated.
+    GeometryMismatch,
+    /// Frame was empty or uniform.
+    BlankCapture,
+    /// Sample timestamp is older than the latest accepted sample.
+    StaleTimestamp,
+    /// Window identity (HWND/PID/creation time) differs; invalidated.
+    IdentityChanged,
+    /// Monitor association differs; invalidated.
+    MonitorChanged,
+    /// Display topology revision differs; invalidated.
+    TopologyChanged,
+    /// Neither pixel nor UI data was supplied.
+    EmptyObservation,
+    /// Lookup revision is not in the bounded buffer.
+    UnknownRevision,
+    /// Lookup record is older than the allowed age.
+    Expired,
+}
+
+impl fmt::Display for ObservationReject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotActive(state) => write!(f, "observation session is {:?}", state),
+            Self::TargetMismatch => f.write_str("observation target does not match session scope"),
+            Self::OutsideApprovedScope => {
+                f.write_str("observation bounds are outside approved scope")
+            }
+            Self::GeometryMismatch => f.write_str("target geometry changed"),
+            Self::BlankCapture => f.write_str("blank or empty capture"),
+            Self::StaleTimestamp => {
+                f.write_str("sample timestamp is older than the latest observation")
+            }
+            Self::IdentityChanged => f.write_str("window identity changed"),
+            Self::MonitorChanged => f.write_str("target monitor changed"),
+            Self::TopologyChanged => f.write_str("display topology changed"),
+            Self::EmptyObservation => f.write_str("no observation data supplied"),
+            Self::UnknownRevision => f.write_str("observation revision is not retained"),
+            Self::Expired => f.write_str("observation is older than the allowed age"),
+        }
+    }
+}
+
+/// Caller-supplied facts for one candidate sample.
+///
+/// Supplying these values is not authorization; the core must already have
+/// consent for the target, and the adapter must have observed the facts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewObservation {
+    /// Observed target.
+    pub target: CaptureTarget,
+    /// Topology revision the adapter resolved against.
+    pub topology_revision: TopologyRevision,
+    /// Window identity for window targets.
+    pub window: Option<WindowIdentity>,
+    /// Monitor containing the target, when known.
+    pub monitor: Option<DisplayId>,
+    /// Target bounds in virtual-screen physical pixels.
+    pub bounds: Rect,
+    /// Effective scale of the owning monitor.
+    pub scale: Option<DisplayScale>,
+    /// Monotonic sampling time from the same clock as the cadence.
+    pub captured_at: ObservationTime,
+    /// Scoped pixels, when captured.
+    pub pixels: Option<ScopedPixels>,
+    /// UIA observation, when captured.
+    pub ui: Option<UiObservation>,
+}
+
+/// Result of accepting a sample into a live-observation session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObservationAdvance {
+    /// Revision assigned to the accepted record.
+    pub revision: ObservationRevision,
+    /// Monotonic revision of the geometry/topology binding.
+    pub epoch: u64,
+    /// `true` when the pixels differ from the previously accepted sample (or
+    /// this is the first sample).
+    pub changed: bool,
+    /// `true` for the first accepted sample.
+    pub first: bool,
+    /// Interval selected for the next sample.
+    pub interval_ms: u32,
+    /// Time at which the next sample becomes due.
+    pub next_due_ms: u64,
+}
+
+/// Bounded, change-detecting local observation session.
+///
+/// This type owns no capture, no network, and no permission state. The core
+/// asks its native adapter for a sample, passes the observed facts here, and
+/// sends nothing anywhere unless its own consent and destination binding
+/// allow it. Frames are kept only in this bounded in-memory ring.
+#[derive(Debug)]
+pub struct LiveObservation {
+    target: CaptureTarget,
+    identity: Option<WindowIdentity>,
+    topology_revision: TopologyRevision,
+    monitor: Option<DisplayId>,
+    bounds: Rect,
+    allowed: Option<Rect>,
+    state: LiveObservationState,
+    cadence: AdaptiveCadence,
+    records: VecDeque<ObservationRecord>,
+    capacity: usize,
+    next_revision: u64,
+    epoch: u64,
+    last_signature: Option<FrameSignature>,
+    last_captured_at: Option<ObservationTime>,
+}
+
+impl LiveObservation {
+    /// Creates an active session bound to a target, topology revision, and
+    /// observed bounds. Returns `None` for an invalid cadence policy or when
+    /// `allowed` does not fully contain `bounds`.
+    ///
+    /// Window targets require a [`WindowIdentity`]; its identity is compared on
+    /// every sample. `capacity` is clamped to `1..=MAX_OBSERVATION_RECORDS`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        target: CaptureTarget,
+        identity: Option<WindowIdentity>,
+        topology_revision: TopologyRevision,
+        monitor: Option<DisplayId>,
+        bounds: Rect,
+        allowed: Option<Rect>,
+        policy: CadencePolicy,
+        capacity: usize,
+    ) -> Option<Self> {
+        if bounds.is_empty() {
+            return None;
+        }
+        if matches!(target, CaptureTarget::Window(_)) && identity.is_none() {
+            return None;
+        }
+        if identity.is_some() && !matches!(target, CaptureTarget::Window(_)) {
+            return None;
+        }
+        if allowed.is_some_and(|allowed| !allowed.contains_rect(bounds)) {
+            return None;
+        }
+        let cadence = AdaptiveCadence::new(policy)?;
+        Some(Self {
+            target,
+            identity,
+            topology_revision,
+            monitor,
+            bounds,
+            allowed,
+            state: LiveObservationState::Active,
+            cadence,
+            records: VecDeque::with_capacity(capacity.clamp(1, MAX_OBSERVATION_RECORDS)),
+            capacity: capacity.clamp(1, MAX_OBSERVATION_RECORDS),
+            next_revision: 0,
+            epoch: 1,
+            last_signature: None,
+            last_captured_at: None,
+        })
+    }
+
+    /// Target this session is bound to.
+    pub fn target(&self) -> CaptureTarget {
+        self.target
+    }
+
+    /// Bound geometry in virtual-screen physical pixels.
+    pub fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    /// Topology revision bound at creation.
+    pub fn topology_revision(&self) -> TopologyRevision {
+        self.topology_revision
+    }
+
+    /// Current lifecycle state.
+    pub fn state(&self) -> LiveObservationState {
+        self.state
+    }
+
+    /// Returns `true` while samples are accepted.
+    pub fn is_active(&self) -> bool {
+        self.state.is_active()
+    }
+
+    /// Current geometry/topology epoch; increments on each recorded mapping change.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Configured buffer capacity.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Number of retained records.
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Returns `true` when no records are retained.
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    /// Borrows the adaptive cadence.
+    pub fn cadence(&self) -> &AdaptiveCadence {
+        &self.cadence
+    }
+
+    /// Returns `true` when the cadence allows the next sample at `now_ms`.
+    pub fn is_due(&self, now_ms: u64) -> bool {
+        self.is_active() && self.cadence.is_due(now_ms)
+    }
+
+    /// Returns the most recently accepted record.
+    pub fn latest(&self) -> Option<&ObservationRecord> {
+        self.records.back()
+    }
+
+    /// Returns retained records from oldest to newest.
+    pub fn records(&self) -> impl Iterator<Item = &ObservationRecord> {
+        self.records.iter()
+    }
+
+    fn discard(&mut self) {
+        self.records.clear();
+        self.last_signature = None;
+        self.last_captured_at = None;
+    }
+
+    fn invalidate(
+        &mut self,
+        reject: ObservationReject,
+    ) -> Result<ObservationAdvance, ObservationReject> {
+        self.state = LiveObservationState::Invalidated;
+        self.discard();
+        self.epoch = self.epoch.saturating_add(1);
+        Err(reject)
+    }
+
+    /// Validates and accepts one sample, assigning a monotonic revision.
+    ///
+    /// Identity, topology, monitor, or geometry changes invalidate the session
+    /// and discard every buffered frame so an old coordinate mapping cannot be
+    /// reused. Non-active sessions reject samples. On success the oldest
+    /// record is evicted when the ring is full, the cadence records whether
+    /// pixels changed, and the next due time is returned.
+    pub fn accept(
+        &mut self,
+        sample: NewObservation,
+    ) -> Result<ObservationAdvance, ObservationReject> {
+        if !self.state.is_active() {
+            return Err(ObservationReject::NotActive(self.state));
+        }
+        if sample.target != self.target {
+            return Err(ObservationReject::TargetMismatch);
+        }
+        if sample.topology_revision != self.topology_revision {
+            return self.invalidate(ObservationReject::TopologyChanged);
+        }
+        if sample.window != self.identity {
+            return self.invalidate(ObservationReject::IdentityChanged);
+        }
+        if sample.monitor != self.monitor {
+            return self.invalidate(ObservationReject::MonitorChanged);
+        }
+        if sample.bounds != self.bounds {
+            return self.invalidate(ObservationReject::GeometryMismatch);
+        }
+        if self
+            .allowed
+            .is_some_and(|allowed| !allowed.contains_rect(sample.bounds))
+        {
+            return Err(ObservationReject::OutsideApprovedScope);
+        }
+        if self
+            .last_captured_at
+            .is_some_and(|last| sample.captured_at < last)
+        {
+            return Err(ObservationReject::StaleTimestamp);
+        }
+        if sample.pixels.is_none() && sample.ui.is_none() {
+            return Err(ObservationReject::EmptyObservation);
+        }
+        let signature = match &sample.pixels {
+            Some(pixels) => match pixels.validate() {
+                Ok(signature) => Some(signature),
+                Err(ObservationIssue::BlankCapture) => return Err(ObservationReject::BlankCapture),
+                Err(_) => return Err(ObservationReject::GeometryMismatch),
+            },
+            None => None,
+        };
+        let first = self.records.is_empty();
+        let changed = match signature {
+            Some(signature) => self.last_signature != Some(signature),
+            None => true,
+        };
+        self.next_revision = self.next_revision.saturating_add(1);
+        let revision = ObservationRevision(self.next_revision);
+        let record = ObservationRecord {
+            meta: ObservationMeta {
+                revision,
+                target: sample.target,
+                topology_revision: sample.topology_revision,
+                window: sample.window,
+                monitor: sample.monitor,
+                bounds: sample.bounds,
+                scale: sample.scale,
+                captured_at: sample.captured_at,
+            },
+            pixels: match sample.pixels {
+                Some(pixels) => ChannelState::Observed(pixels),
+                None => ChannelState::NotRequested,
+            },
+            ui: match sample.ui {
+                Some(ui) => ChannelState::Observed(ui),
+                None => ChannelState::NotRequested,
+            },
+        };
+        if self.records.len() >= self.capacity {
+            self.records.pop_front();
+        }
+        self.records.push_back(record);
+        if let Some(signature) = signature {
+            self.last_signature = Some(signature);
+        }
+        self.last_captured_at = Some(sample.captured_at);
+        let next_due_ms = self.cadence.record(sample.captured_at.0, changed);
+        Ok(ObservationAdvance {
+            revision,
+            epoch: self.epoch,
+            changed,
+            first,
+            interval_ms: self.cadence.interval_ms(),
+            next_due_ms,
+        })
+    }
+
+    /// Pauses acceptance, keeping buffered records available for inspection.
+    ///
+    /// Pausing an already paused session is harmless. Terminal or invalidated
+    /// sessions cannot be paused.
+    pub fn pause(&mut self) -> Result<(), ObservationReject> {
+        match self.state {
+            LiveObservationState::Active => {
+                self.state = LiveObservationState::Paused;
+                Ok(())
+            }
+            LiveObservationState::Paused => Ok(()),
+            other => Err(ObservationReject::NotActive(other)),
+        }
+    }
+
+    /// Resumes a paused session. Revoked, cancelled, and invalidated sessions
+    /// cannot be resumed in place.
+    pub fn resume(&mut self) -> Result<(), ObservationReject> {
+        match self.state {
+            LiveObservationState::Paused => {
+                self.state = LiveObservationState::Active;
+                self.cadence.reset();
+                Ok(())
+            }
+            LiveObservationState::Active => Ok(()),
+            other => Err(ObservationReject::NotActive(other)),
+        }
+    }
+
+    /// Revokes permission: terminal, clears all buffered frames immediately.
+    pub fn revoke(&mut self) {
+        self.state = LiveObservationState::Revoked;
+        self.discard();
+        self.epoch = self.epoch.saturating_add(1);
+    }
+
+    /// Cancels the session: terminal, clears all buffered frames immediately.
+    pub fn cancel(&mut self) {
+        self.state = LiveObservationState::Cancelled;
+        self.discard();
+        self.epoch = self.epoch.saturating_add(1);
+    }
+
+    /// Returns a retained record only when it is still fresh and the session
+    /// has not been revoked or cancelled.
+    ///
+    /// `max_age_ms` is an inclusive upper bound measured from the record's
+    /// sampling timestamp to `now_ms` on the same clock.
+    pub fn fresh(
+        &self,
+        revision: ObservationRevision,
+        now_ms: u64,
+        max_age_ms: u64,
+    ) -> Result<&ObservationRecord, ObservationReject> {
+        if matches!(
+            self.state,
+            LiveObservationState::Revoked
+                | LiveObservationState::Cancelled
+                | LiveObservationState::Invalidated
+        ) {
+            return Err(ObservationReject::NotActive(self.state));
+        }
+        let record = self
+            .records
+            .iter()
+            .find(|record| record.meta.revision == revision)
+            .ok_or(ObservationReject::UnknownRevision)?;
+        if now_ms.saturating_sub(record.meta.captured_at.0) > max_age_ms {
+            return Err(ObservationReject::Expired);
+        }
+        Ok(record)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1630,5 +2924,835 @@ mod tests {
             MockScreenObserver::from_displays(vec![display(1, 0, 0, 100, 100, 96, false)]),
             Err(TopologyError::MissingPrimary)
         );
+    }
+}
+
+#[cfg(test)]
+mod observation_v2_tests {
+    use super::*;
+
+    fn display(
+        id: u64,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        is_primary: bool,
+    ) -> DisplayInfo {
+        let bounds = Rect::new(x, y, width, height);
+        DisplayInfo {
+            id: DisplayId(id),
+            bounds,
+            work_area: bounds,
+            scale: DisplayScale::from_dpi(dpi).unwrap(),
+            is_primary,
+        }
+    }
+
+    fn single_topology() -> DisplayTopology {
+        DisplayTopology::new(vec![display(1, 0, 0, 1920, 1080, 96, true)]).unwrap()
+    }
+
+    fn mixed_topology() -> DisplayTopology {
+        DisplayTopology::new(vec![
+            display(1, 0, 0, 1920, 1080, 96, true),
+            display(2, -2560, -360, 2560, 1440, 144, false),
+        ])
+        .unwrap()
+    }
+
+    fn frame_with(seed: u8) -> ScreenFrame {
+        ScreenFrame {
+            width: 2,
+            height: 2,
+            media_type: "image/bgra".into(),
+            bytes: vec![seed, 1, 2, 255, 3, 4, 5, 255, 6, 7, 8, 255, 9, 0, 11, 255],
+        }
+    }
+
+    fn pixels_at(rect: Rect, seed: u8) -> ScopedPixels {
+        ScopedPixels {
+            frame: frame_with(seed),
+            bounds: rect,
+        }
+    }
+
+    fn window_sample(
+        topology_revision: TopologyRevision,
+        identity: WindowIdentity,
+        bounds: Rect,
+        at: u64,
+        seed: u8,
+    ) -> NewObservation {
+        NewObservation {
+            target: CaptureTarget::Window(identity.window),
+            topology_revision,
+            window: Some(identity),
+            monitor: Some(DisplayId(1)),
+            bounds,
+            scale: Some(DisplayScale::default()),
+            captured_at: ObservationTime(at),
+            pixels: Some(pixels_at(bounds, seed)),
+            ui: None,
+        }
+    }
+
+    fn identity() -> WindowIdentity {
+        WindowIdentity::new(WindowId(0x100), 4242, 987_654_321)
+    }
+
+    fn session() -> LiveObservation {
+        let bounds = Rect::new(100, 100, 2, 2);
+        LiveObservation::new(
+            CaptureTarget::Window(WindowId(0x100)),
+            Some(identity()),
+            TopologyRevision(7),
+            Some(DisplayId(1)),
+            bounds,
+            Some(Rect::new(0, 0, 1920, 1080)),
+            CadencePolicy::DEFAULT,
+            2,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn identity_requires_every_component() {
+        let id = identity();
+        assert!(id.matches(WindowId(0x100), 4242, 987_654_321));
+        assert!(!id.matches(WindowId(0x101), 4242, 987_654_321));
+        assert!(!id.matches(WindowId(0x100), 4243, 987_654_321));
+        assert!(!id.matches(WindowId(0x100), 4242, 987_654_322));
+        assert!(!id.matches(WindowId(0x100), 4242, 0));
+    }
+
+    #[test]
+    fn topology_revision_is_stable_and_sensitive_to_layout_and_scale() {
+        let base = single_topology();
+        let again = single_topology();
+        assert_eq!(base.revision(), again.revision());
+
+        let moved = DisplayTopology::new(vec![display(1, 1, 0, 1920, 1080, 96, true)]).unwrap();
+        assert_ne!(base.revision(), moved.revision());
+
+        let scaled = DisplayTopology::new(vec![display(1, 0, 0, 1920, 1080, 120, true)]).unwrap();
+        assert_ne!(base.revision(), scaled.revision());
+
+        let wider = DisplayTopology::new(vec![display(1, 0, 0, 1921, 1080, 96, true)]).unwrap();
+        assert_ne!(base.revision(), wider.revision());
+
+        let mixed = mixed_topology();
+        assert_ne!(base.revision(), mixed.revision());
+        assert_eq!(mixed.revision(), mixed_topology().revision());
+    }
+
+    #[test]
+    fn topology_role_and_diff_report_membership_geometry_and_primary() {
+        let base = mixed_topology();
+        assert_eq!(base.role(DisplayId(1)), Some(DisplayRole::Primary));
+        assert_eq!(base.role(DisplayId(2)), Some(DisplayRole::Secondary));
+        assert_eq!(base.role(DisplayId(9)), None);
+        assert!(base.diff(&mixed_topology()).is_empty());
+        assert!(!base.diff(&mixed_topology()).invalidates_observations());
+
+        // Secondary monitor moved and re-scaled.
+        let moved = DisplayTopology::new(vec![
+            display(1, 0, 0, 1920, 1080, 96, true),
+            display(2, -2560, 0, 2560, 1440, 120, false),
+        ])
+        .unwrap();
+        let diff = base.diff(&moved);
+        assert_eq!(diff.changed, vec![DisplayId(2)]);
+        assert!(diff.added.is_empty() && diff.removed.is_empty());
+        assert!(!diff.primary_changed);
+        assert!(diff.invalidates_observations());
+
+        // Hot unplug of the secondary monitor.
+        let unplugged = single_topology();
+        let diff = base.diff(&unplugged);
+        assert_eq!(diff.removed, vec![DisplayId(2)]);
+        assert!(diff.changed.is_empty() && diff.added.is_empty());
+        assert!(!diff.primary_changed);
+
+        // Hot plug of a third display.
+        let mut three = mixed_topology();
+        let mut displays = three.displays().to_vec();
+        displays.push(display(3, 1920, 0, 1280, 1024, 96, false));
+        three = DisplayTopology::new(displays).unwrap();
+        let diff = base.diff(&three);
+        assert_eq!(diff.added, vec![DisplayId(3)]);
+
+        // Primary changed to the other display.
+        let new_primary = DisplayTopology::new(vec![
+            display(1, 0, 0, 1920, 1080, 96, false),
+            display(2, -2560, -360, 2560, 1440, 144, true),
+        ])
+        .unwrap();
+        let diff = base.diff(&new_primary);
+        assert!(diff.primary_changed);
+        assert_eq!(diff.changed, vec![DisplayId(1), DisplayId(2)]);
+        assert!(diff.invalidates_observations());
+    }
+
+    #[test]
+    fn topology_tracker_reports_initial_unchanged_changed_and_hotplug() {
+        let mut tracker = TopologyTracker::new();
+        assert!(tracker.current().is_none());
+        let base = mixed_topology();
+        let revision = base.revision();
+        assert_eq!(
+            tracker.update(base.clone(), ObservationTime(10)),
+            TopologyUpdate::Initial(revision)
+        );
+        assert_eq!(tracker.current().unwrap().observed_at, ObservationTime(10));
+        assert_eq!(
+            tracker.update(base.clone(), ObservationTime(20)),
+            TopologyUpdate::Unchanged(revision)
+        );
+        assert_eq!(tracker.current().unwrap().observed_at, ObservationTime(20));
+
+        let changed = DisplayTopology::new(vec![
+            display(1, 0, 0, 1920, 1080, 120, true),
+            display(2, -2560, -360, 2560, 1440, 144, false),
+        ])
+        .unwrap();
+        match tracker.update(changed.clone(), ObservationTime(30)) {
+            TopologyUpdate::Changed {
+                previous,
+                current,
+                diff,
+            } => {
+                assert_eq!(previous, revision);
+                assert_eq!(current, changed.revision());
+                assert_eq!(diff.changed, vec![DisplayId(1)]);
+                assert!(diff.invalidates_observations());
+            }
+            other => panic!("expected change, got {other:?}"),
+        }
+
+        let removed = single_topology();
+        match tracker.update(removed, ObservationTime(40)) {
+            TopologyUpdate::Changed { diff, .. } => {
+                assert_eq!(diff.removed, vec![DisplayId(2)])
+            }
+            other => panic!("expected hot-unplug change, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn frame_validation_rejects_geometry_mismatch_and_blank_captures() {
+        let bounds = Rect::new(10, 20, 2, 2);
+        let ok = frame_with(1);
+        let sig = validate_frame(&ok, bounds).unwrap();
+        assert_eq!(sig, ok.signature());
+        assert_ne!(sig, frame_with(2).signature());
+
+        let wrong_bounds = Rect::new(10, 20, 3, 2);
+        assert_eq!(
+            validate_frame(&ok, wrong_bounds),
+            Err(ObservationIssue::GeometryMismatch)
+        );
+        assert_eq!(
+            validate_frame(&ok, Rect::new(10, 20, 0, 0)),
+            Err(ObservationIssue::GeometryMismatch)
+        );
+
+        let mut short = ok.clone();
+        short.bytes.pop();
+        assert_eq!(
+            validate_frame(&short, bounds),
+            Err(ObservationIssue::GeometryMismatch)
+        );
+
+        let blank = ScreenFrame {
+            width: 2,
+            height: 2,
+            media_type: "image/bgra".into(),
+            bytes: vec![9; 16],
+        };
+        assert_eq!(
+            validate_frame(&blank, bounds),
+            Err(ObservationIssue::BlankCapture)
+        );
+
+        // Alpha-only differences are still blank: the hidden RGB content is uniform.
+        let mut alpha_only = ScreenFrame {
+            width: 2,
+            height: 2,
+            media_type: "image/bgra".into(),
+            bytes: vec![0; 16],
+        };
+        alpha_only.bytes[3] = 255;
+        alpha_only.bytes[15] = 128;
+        assert_eq!(
+            validate_frame(&alpha_only, bounds),
+            Err(ObservationIssue::BlankCapture)
+        );
+
+        let empty = ScreenFrame {
+            width: 2,
+            height: 2,
+            media_type: "image/png".into(),
+            bytes: Vec::new(),
+        };
+        assert_eq!(
+            validate_frame(&empty, bounds),
+            Err(ObservationIssue::BlankCapture)
+        );
+    }
+
+    #[test]
+    fn debug_output_never_contains_pixels_or_ui_text() {
+        let pixels = pixels_at(Rect::new(0, 0, 2, 2), 77);
+        let debug = format!("{pixels:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("77"));
+
+        let element = UiElement {
+            role: UiRole::Button,
+            name: "secret-canary-123".into(),
+            bounds: Rect::new(1, 2, 30, 40),
+            enabled: true,
+            offscreen: false,
+            focused: false,
+            password: false,
+            selected: None,
+            toggled: None,
+            expanded: None,
+            patterns: UiPatternSet::INVOKE,
+        };
+        let debug = format!("{element:?}");
+        assert!(debug.contains("Button"));
+        assert!(!debug.contains("secret-canary-123"));
+        assert!(UiPatternSet::INVOKE
+            .union(UiPatternSet::TOGGLE)
+            .contains(UiPatternSet::TOGGLE));
+        assert!(!UiPatternSet::INVOKE.contains(UiPatternSet::TOGGLE));
+        assert!(UiPatternSet::empty().is_empty());
+        assert_eq!(UiPatternSet::from_bits(5).bits(), 5);
+        assert_eq!(
+            UiPatternSet::INVOKE | UiPatternSet::SCROLL,
+            UiPatternSet::from_bits(1 | 64)
+        );
+        let op = ObservationOutcome::Unknown(ObservationIssue::BlankCapture);
+        assert!(op.record().is_none());
+        assert_eq!(op.issue(), Some(ObservationIssue::BlankCapture));
+        assert!(!op.is_observed());
+        assert!(ObservationIssue::ProtectedSurface
+            .to_string()
+            .contains("protected"));
+    }
+
+    #[test]
+    fn cadence_validates_bounds_and_backs_off_to_maximum() {
+        assert!(CadencePolicy::DEFAULT.is_valid());
+        assert!(AdaptiveCadence::new(CadencePolicy {
+            active_ms: 0,
+            ..CadencePolicy::DEFAULT
+        })
+        .is_none());
+        assert!(AdaptiveCadence::new(CadencePolicy {
+            active_ms: 2000,
+            idle_ms: 1000,
+            ..CadencePolicy::DEFAULT
+        })
+        .is_none());
+        assert!(AdaptiveCadence::new(CadencePolicy {
+            max_ms: 60_001,
+            ..CadencePolicy::DEFAULT
+        })
+        .is_none());
+        assert!(AdaptiveCadence::new(CadencePolicy {
+            backoff_step_ms: 0,
+            ..CadencePolicy::DEFAULT
+        })
+        .is_none());
+
+        let mut cadence = AdaptiveCadence::new(CadencePolicy::DEFAULT).unwrap();
+        assert!(cadence.is_due(0));
+        assert_eq!(cadence.record(100, true), 350);
+        assert_eq!(cadence.interval_ms(), 250);
+        assert!(!cadence.is_due(349));
+        assert!(cadence.is_due(350));
+        assert_eq!(cadence.record(350, false), 1350);
+        assert_eq!(cadence.interval_ms(), 1000);
+        assert_eq!(cadence.record(1350, false), 2850);
+        assert_eq!(cadence.interval_ms(), 1500);
+        assert_eq!(cadence.record(2850, false), 4850);
+        assert_eq!(cadence.interval_ms(), 2000);
+        assert_eq!(cadence.record(4850, false), 7350);
+        assert_eq!(cadence.interval_ms(), 2500);
+        assert_eq!(cadence.record(7350, false), 10350);
+        assert_eq!(cadence.interval_ms(), 3000);
+        assert_eq!(cadence.record(10350, false), 13850);
+        assert_eq!(cadence.interval_ms(), 3500);
+        assert_eq!(cadence.record(13850, false), 17850);
+        assert_eq!(cadence.interval_ms(), 4000);
+        assert_eq!(cadence.record(17850, false), 21850);
+        assert_eq!(cadence.record(21850, false), 25850);
+        // A change returns to the active interval immediately.
+        assert_eq!(cadence.record(25850, true), 26100);
+        assert_eq!(cadence.interval_ms(), 250);
+        cadence.reset();
+        assert!(cadence.is_due(0));
+        assert_eq!(cadence.next_due_ms(), None);
+    }
+
+    #[test]
+    fn live_session_assigns_revisions_detects_changes_and_bounds_buffer() {
+        let mut live = session();
+        assert_eq!(live.capacity(), 2);
+        assert!(live.is_active());
+        assert!(live.is_empty());
+        assert!(live.is_due(0));
+        let bounds = live.bounds();
+        let id = identity();
+
+        let first = live
+            .accept(window_sample(TopologyRevision(7), id, bounds, 100, 1))
+            .unwrap();
+        assert_eq!(first.revision, ObservationRevision(1));
+        assert!(first.first && first.changed);
+        assert_eq!(first.interval_ms, 250);
+        assert_eq!(first.next_due_ms, 350);
+        let latest = live.latest().unwrap();
+        assert_eq!(latest.meta.revision, ObservationRevision(1));
+        assert_eq!(latest.meta.window, Some(id));
+        assert_eq!(latest.meta.monitor, Some(DisplayId(1)));
+        assert_eq!(latest.meta.topology_revision, TopologyRevision(7));
+        assert_eq!(latest.meta.bounds, bounds);
+        assert_eq!(latest.meta.captured_at, ObservationTime(100));
+        assert!(latest.pixels.is_observed() && latest.ui.issue().is_none());
+        assert!(matches!(latest.ui, ChannelState::NotRequested));
+        assert!(!live.is_due(349));
+        assert!(live.is_due(350));
+
+        // Identical pixels: not a change, cadence goes idle.
+        let same = live
+            .accept(window_sample(TopologyRevision(7), id, bounds, 350, 1))
+            .unwrap();
+        assert_eq!(same.revision, ObservationRevision(2));
+        assert!(!same.changed && !same.first);
+        assert_eq!(same.interval_ms, 1000);
+        assert_eq!(same.next_due_ms, 1350);
+
+        // Changed pixels and bounded ring: oldest record is evicted.
+        let changed = live
+            .accept(window_sample(TopologyRevision(7), id, bounds, 1400, 2))
+            .unwrap();
+        assert_eq!(changed.revision, ObservationRevision(3));
+        assert!(changed.changed);
+        assert_eq!(changed.interval_ms, 250);
+        assert_eq!(live.len(), 2);
+        assert_eq!(live.latest().unwrap().meta.revision, ObservationRevision(3));
+        let revisions: Vec<u64> = live.records().map(|r| r.meta.revision.0).collect();
+        assert_eq!(revisions, vec![2, 3]);
+        assert_eq!(
+            live.fresh(ObservationRevision(1), 1500, 5000).unwrap_err(),
+            ObservationReject::UnknownRevision
+        );
+        assert!(live.fresh(ObservationRevision(3), 1500, 100).is_ok());
+        assert_eq!(
+            live.fresh(ObservationRevision(3), 1600, 100).unwrap_err(),
+            ObservationReject::Expired
+        );
+    }
+
+    #[test]
+    fn live_session_rejects_stale_blank_scope_and_target_mismatches() {
+        let mut live = session();
+        let bounds = live.bounds();
+        let id = identity();
+        live.accept(window_sample(TopologyRevision(7), id, bounds, 500, 1))
+            .unwrap();
+
+        // Older timestamp than the last accepted sample is stale.
+        assert_eq!(
+            live.accept(window_sample(TopologyRevision(7), id, bounds, 499, 2))
+                .unwrap_err(),
+            ObservationReject::StaleTimestamp
+        );
+        assert!(live.is_active());
+        assert_eq!(live.len(), 1);
+
+        // Uniform blank frame is rejected without changing the session.
+        let mut sample = window_sample(TopologyRevision(7), id, bounds, 600, 1);
+        sample.pixels = Some(ScopedPixels {
+            frame: ScreenFrame {
+                width: 2,
+                height: 2,
+                media_type: "image/bgra".into(),
+                bytes: vec![1; 16],
+            },
+            bounds,
+        });
+        assert_eq!(
+            live.accept(sample).unwrap_err(),
+            ObservationReject::BlankCapture
+        );
+        assert!(live.is_active());
+
+        // Frame geometry must match declared bounds.
+        let mut sample = window_sample(TopologyRevision(7), id, bounds, 600, 1);
+        sample.pixels = Some(ScopedPixels {
+            frame: frame_with(1),
+            bounds: Rect::new(100, 100, 3, 2),
+        });
+        assert_eq!(
+            live.accept(sample).unwrap_err(),
+            ObservationReject::GeometryMismatch
+        );
+        assert!(live.is_active());
+
+        // No channels at all.
+        let mut sample = window_sample(TopologyRevision(7), id, bounds, 600, 1);
+        sample.pixels = None;
+        assert_eq!(
+            live.accept(sample).unwrap_err(),
+            ObservationReject::EmptyObservation
+        );
+
+        // Different target.
+        let mut sample = window_sample(TopologyRevision(7), id, bounds, 600, 2);
+        sample.target = CaptureTarget::Window(WindowId(0x999));
+        assert_eq!(
+            live.accept(sample).unwrap_err(),
+            ObservationReject::TargetMismatch
+        );
+        assert!(live.is_active());
+
+        // UI-only observation is accepted and counts as changed.
+        let mut sample = window_sample(TopologyRevision(7), id, bounds, 700, 1);
+        sample.pixels = None;
+        sample.ui = Some(UiObservation {
+            elements: vec![UiElement {
+                role: UiRole::Text,
+                name: "sample".into(),
+                bounds,
+                enabled: true,
+                offscreen: false,
+                focused: false,
+                password: false,
+                selected: None,
+                toggled: None,
+                expanded: None,
+                patterns: UiPatternSet::TEXT,
+            }],
+            truncated: false,
+        });
+        let advance = live.accept(sample).unwrap();
+        assert!(advance.changed);
+        let latest = live.latest().unwrap();
+        assert!(latest.ui.is_observed());
+        assert!(matches!(latest.pixels, ChannelState::NotRequested));
+    }
+
+    #[test]
+    fn live_session_rejects_outside_scope_without_invalidating() {
+        let mut live = session();
+        let id = identity();
+        // Allowed region does not contain the bound sample bounds.
+        let live_ok = session();
+        assert!(live_ok.is_active());
+        // Craft a session whose allowed region is narrower than the bound area.
+        let narrow = LiveObservation::new(
+            CaptureTarget::Window(WindowId(0x100)),
+            Some(id),
+            TopologyRevision(7),
+            Some(DisplayId(1)),
+            Rect::new(100, 100, 2, 2),
+            None,
+            CadencePolicy::DEFAULT,
+            2,
+        )
+        .unwrap();
+        assert!(narrow.is_active());
+        let outside = window_sample(TopologyRevision(7), id, Rect::new(100, 100, 2, 2), 10, 1);
+        // Changing allowed bounds after creation is impossible; creation itself
+        // rejects an allowed rectangle that does not contain the bound area.
+        assert!(LiveObservation::new(
+            CaptureTarget::Window(WindowId(0x100)),
+            Some(id),
+            TopologyRevision(7),
+            Some(DisplayId(1)),
+            Rect::new(100, 100, 2, 2),
+            Some(Rect::new(0, 0, 50, 50)),
+            CadencePolicy::DEFAULT,
+            2,
+        )
+        .is_none());
+        // A sample with target outside scope is rejected by target mismatch.
+        let mut sample = outside.clone();
+        sample.target = CaptureTarget::Window(WindowId(0x101));
+        assert_eq!(
+            live.accept(sample).unwrap_err(),
+            ObservationReject::TargetMismatch
+        );
+        assert!(live.is_active());
+
+        // Window targets require an identity; non-window targets reject one.
+        assert!(LiveObservation::new(
+            CaptureTarget::Window(WindowId(1)),
+            None,
+            TopologyRevision(7),
+            None,
+            Rect::new(0, 0, 2, 2),
+            None,
+            CadencePolicy::DEFAULT,
+            1,
+        )
+        .is_none());
+        assert!(LiveObservation::new(
+            CaptureTarget::Region {
+                display: DisplayId(1),
+                bounds: Rect::new(0, 0, 2, 2),
+            },
+            Some(identity()),
+            TopologyRevision(7),
+            Some(DisplayId(1)),
+            Rect::new(0, 0, 2, 2),
+            None,
+            CadencePolicy::DEFAULT,
+            1,
+        )
+        .is_none());
+        // Capacity is clamped to the hard bound and zero is never stored.
+        let region = CaptureTarget::Region {
+            display: DisplayId(1),
+            bounds: Rect::new(0, 0, 2, 2),
+        };
+        let capped = LiveObservation::new(
+            region,
+            None,
+            TopologyRevision(7),
+            Some(DisplayId(1)),
+            Rect::new(0, 0, 2, 2),
+            None,
+            CadencePolicy::DEFAULT,
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(capped.capacity(), MAX_OBSERVATION_RECORDS);
+        let minimum = LiveObservation::new(
+            region,
+            None,
+            TopologyRevision(7),
+            Some(DisplayId(1)),
+            Rect::new(0, 0, 2, 2),
+            None,
+            CadencePolicy::DEFAULT,
+            0,
+        )
+        .unwrap();
+        assert_eq!(minimum.capacity(), 1);
+    }
+
+    #[test]
+    fn identity_reuse_geometry_topology_and_monitor_changes_invalidate_mapping() {
+        let bounds = Rect::new(100, 100, 2, 2);
+
+        // Reused HWND/PID with a different creation time invalidates and clears.
+        let mut live = session();
+        live.accept(window_sample(
+            TopologyRevision(7),
+            identity(),
+            bounds,
+            100,
+            1,
+        ))
+        .unwrap();
+        let reused = WindowIdentity::new(WindowId(0x100), 4242, 111);
+        assert_eq!(
+            live.accept(window_sample(TopologyRevision(7), reused, bounds, 200, 2))
+                .unwrap_err(),
+            ObservationReject::IdentityChanged
+        );
+        assert_eq!(live.state(), LiveObservationState::Invalidated);
+        assert!(live.is_empty());
+        assert_eq!(live.epoch(), 2);
+        assert_eq!(
+            live.fresh(ObservationRevision(1), 200, 1000).unwrap_err(),
+            ObservationReject::NotActive(LiveObservationState::Invalidated)
+        );
+        // Invalidated sessions need a new authorized observation.
+        assert_eq!(
+            live.accept(window_sample(TopologyRevision(7), reused, bounds, 200, 2))
+                .unwrap_err(),
+            ObservationReject::NotActive(LiveObservationState::Invalidated)
+        );
+        assert!(live.resume().is_err());
+
+        // Geometry change: old mapping is dropped and cannot be reused.
+        let mut live = session();
+        live.accept(window_sample(
+            TopologyRevision(7),
+            identity(),
+            bounds,
+            100,
+            1,
+        ))
+        .unwrap();
+        let moved = Rect::new(300, 300, 2, 2);
+        let mut sample = window_sample(TopologyRevision(7), identity(), moved, 200, 2);
+        sample.target = CaptureTarget::Window(WindowId(0x100));
+        assert_eq!(
+            live.accept(sample).unwrap_err(),
+            ObservationReject::GeometryMismatch
+        );
+        assert_eq!(live.state(), LiveObservationState::Invalidated);
+        assert!(live.is_empty());
+        assert!(live.latest().is_none());
+
+        // Topology revision change invalidates.
+        let mut live = session();
+        live.accept(window_sample(
+            TopologyRevision(7),
+            identity(),
+            bounds,
+            100,
+            1,
+        ))
+        .unwrap();
+        assert_eq!(
+            live.accept(window_sample(
+                TopologyRevision(8),
+                identity(),
+                bounds,
+                200,
+                2
+            ))
+            .unwrap_err(),
+            ObservationReject::TopologyChanged
+        );
+        assert_eq!(live.state(), LiveObservationState::Invalidated);
+        assert!(live.is_empty());
+
+        // Monitor reassociation invalidates.
+        let mut live = session();
+        live.accept(window_sample(
+            TopologyRevision(7),
+            identity(),
+            bounds,
+            100,
+            1,
+        ))
+        .unwrap();
+        let mut sample = window_sample(TopologyRevision(7), identity(), bounds, 200, 2);
+        sample.monitor = Some(DisplayId(2));
+        assert_eq!(
+            live.accept(sample).unwrap_err(),
+            ObservationReject::MonitorChanged
+        );
+        assert_eq!(live.state(), LiveObservationState::Invalidated);
+        assert!(live.is_empty());
+    }
+
+    #[test]
+    fn pause_resume_revoke_cancel_close_admission_and_clear_frames() {
+        let bounds = Rect::new(100, 100, 2, 2);
+        let mut live = session();
+        live.accept(window_sample(
+            TopologyRevision(7),
+            identity(),
+            bounds,
+            100,
+            1,
+        ))
+        .unwrap();
+
+        live.pause().unwrap();
+        assert_eq!(live.state(), LiveObservationState::Paused);
+        assert_eq!(live.len(), 1, "pause keeps buffered frames for inspection");
+        assert!(!live.is_due(1000));
+        assert_eq!(
+            live.accept(window_sample(
+                TopologyRevision(7),
+                identity(),
+                bounds,
+                200,
+                2
+            ))
+            .unwrap_err(),
+            ObservationReject::NotActive(LiveObservationState::Paused)
+        );
+        // A paused session's fresh record remains inspectable.
+        assert!(live.fresh(ObservationRevision(1), 200, 1000).is_ok());
+        live.pause().unwrap();
+        live.resume().unwrap();
+        assert!(live.is_active());
+        assert!(
+            live.is_due(0),
+            "resume resets cadence so sampling can restart"
+        );
+        assert_eq!(
+            live.accept(window_sample(
+                TopologyRevision(7),
+                identity(),
+                bounds,
+                200,
+                2
+            ))
+            .unwrap()
+            .revision,
+            ObservationRevision(2)
+        );
+
+        live.revoke();
+        assert_eq!(live.state(), LiveObservationState::Revoked);
+        assert!(live.is_empty());
+        assert_eq!(
+            live.accept(window_sample(
+                TopologyRevision(7),
+                identity(),
+                bounds,
+                300,
+                1
+            ))
+            .unwrap_err(),
+            ObservationReject::NotActive(LiveObservationState::Revoked)
+        );
+        assert!(live.resume().is_err());
+        live.revoke();
+        live.cancel();
+        assert_eq!(live.state(), LiveObservationState::Cancelled);
+
+        let mut live = session();
+        live.accept(window_sample(
+            TopologyRevision(7),
+            identity(),
+            bounds,
+            100,
+            1,
+        ))
+        .unwrap();
+        live.cancel();
+        assert_eq!(live.state(), LiveObservationState::Cancelled);
+        assert!(live.is_empty());
+        assert_eq!(
+            live.fresh(ObservationRevision(1), 100, 1000).unwrap_err(),
+            ObservationReject::NotActive(LiveObservationState::Cancelled)
+        );
+        assert_eq!(
+            live.accept(window_sample(
+                TopologyRevision(7),
+                identity(),
+                bounds,
+                200,
+                1
+            ))
+            .unwrap_err(),
+            ObservationReject::NotActive(LiveObservationState::Cancelled)
+        );
+        assert!(live.pause().is_err());
+    }
+
+    #[test]
+    fn clock_is_monotonic() {
+        let clock = ObservationClock::new();
+        let a = clock.now();
+        let b = clock.now();
+        assert!(b >= a);
+        assert!(ObservationTime(5) > ObservationTime(4));
     }
 }
