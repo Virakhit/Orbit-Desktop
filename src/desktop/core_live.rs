@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "core_provider.rs"]
+pub(super) mod provider;
 #[cfg(test)]
 #[path = "core_tests.rs"]
 mod tests;
@@ -162,6 +164,7 @@ struct Active {
     cleanup_failed: bool,
 }
 struct Inner {
+    registry: orbit_desktop::provider::CapabilityRegistry,
     session: SessionId,
     epoch: u64,
     state: State,
@@ -216,6 +219,7 @@ impl SessionCoordinator {
     fn new() -> Self {
         static IDS: AtomicU64 = AtomicU64::new(1);
         Self(Mutex::new(Inner {
+            registry: Default::default(),
             session: SessionId(IDS.fetch_add(1, Ordering::Relaxed)),
             epoch: 0,
             state: State::Idle,

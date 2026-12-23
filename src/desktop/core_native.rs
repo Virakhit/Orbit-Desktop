@@ -75,3 +75,90 @@ pub fn overlay_cleared() -> bool {
             && !present
     }
 }
+
+use super::{
+    agent::{Op, Step},
+    control::Driver,
+    core_live::{coordinator, Stamp},
+};
+use orbit_desktop::{
+    input::{DeliveryStatus, DesktopAction, DispatchBlock, DispatchReport},
+    screen::{ObservationRevision, ScreenFrame},
+};
+
+pub(super) fn confirmed(s: Stamp, r: DispatchReport) -> bool {
+    r.dispatched
+        && r.status == DeliveryStatus::Confirmed
+        && r.observation == ObservationRevision(s.observation)
+        && r.block.is_none()
+}
+
+pub(super) fn input(d: &mut Driver<'_>, s: Stamp, p: &Step, goal: &str) -> Fallible<()> {
+    // Keep the original goal check. Driver::perform knows the typed action,
+    // but has no access to the user's literal command.
+    if p.operation != Op::Type {
+        return d.input(p, goal);
+    }
+    if !goal.replace("\r\n", "\n").contains(&p.text) || p.text.contains('\r') {
+        return Err("Text must match your command verbatim.");
+    }
+    let report = d.perform(
+        ObservationRevision(s.observation),
+        &DesktopAction::TypeText {
+            text: p.text.clone(),
+        },
+    );
+    if matches!(
+        report.block,
+        Some(DispatchBlock::UserActivity | DispatchBlock::FocusChanged)
+    ) {
+        coordinator().takeover()
+    }
+    if !confirmed(s, report) {
+        return Err("Editor delivery unconfirmed. Check partial edits. No retry.");
+    }
+    Ok(())
+}
+
+pub(super) fn observe_window(w: &Window, stop: &StopToken) -> Fallible<ScreenFrame> {
+    use super::native::{
+        issue_message,
+        observe::{DesktopObserver, ObservationChannels},
+    };
+    use orbit_desktop::screen::{validate_frame, CaptureTarget, ChannelState, ObservationOutcome};
+    // Preserve the original UIA password and keyboard focus gate.
+    w.inspect(stop)?;
+    // The existing opt-in test owns its synthetic editor in this process.
+    // DesktopObserver rejects Orbit's own executable, including that fixture.
+    #[cfg(test)]
+    if w.pid == unsafe { GetCurrentProcessId() } {
+        return w.capture(stop);
+    }
+    let scope = w.scope();
+    let expected = CaptureTarget::Window(scope.window);
+    let mut observer = DesktopObserver::new(stop.clone());
+    let record = match observer.observe(&expected, ObservationChannels::PIXELS) {
+        ObservationOutcome::Observed(record) => record,
+        ObservationOutcome::Unknown(reason)
+        | ObservationOutcome::Denied(reason)
+        | ObservationOutcome::Unsupported(reason) => return Err(issue_message(reason)),
+    };
+    let m = record.meta;
+    let ChannelState::Observed(pixels) = record.pixels else {
+        return Err("Window pixels unavailable.");
+    };
+    if m.target != expected
+        || m.window != Some(scope.identity())
+        || m.monitor != Some(scope.monitor)
+        || m.bounds != scope.bounds
+        || pixels.bounds != scope.bounds
+        || m.topology_revision != scope.topology
+        || m.scale != w.layout.display(scope.monitor).map(|d| d.scale)
+        || pixels.frame.media_type != "image/bgra"
+    {
+        return Err("Observation identity or display geometry changed.");
+    }
+    validate_frame(&pixels.frame, scope.bounds).map_err(issue_message)?;
+    w.current(stop)?;
+    Ok(pixels.frame)
+}

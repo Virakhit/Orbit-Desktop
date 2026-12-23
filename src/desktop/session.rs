@@ -3,6 +3,7 @@
 use super::{
     agent::*,
     control::{Driver, Window},
+    core_live::provider as binding,
     core_live::{coordinator, validate_preview, Action, Capability, Lane, State, StepProposal},
     core_native, marks,
     native::*,
@@ -69,6 +70,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
     r.check()?;
     let now = Instant::now();
     let c = &r.choice;
+    let key = binding::key(c, stamp);
     let mut usage = Usage::default();
     let result = match r.mode {
         Mode::Connection => {
@@ -97,11 +99,11 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                 format!(
                     "One synthetic {} test. May cost money. No screen or command sent.\r\n{}",
                     if vision { "PNG + action" } else { "text" },
-                    c.destination()
+                    binding::destination(c)
                 ),
             )?;
             ui.status("Testing selected destination…")?;
-            let dest = c.destination();
+            let dest = binding::destination(c);
             let purpose = if vision {
                 "synthetic PNG challenge"
             } else {
@@ -113,6 +115,10 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                 &dest,
             )?;
             probe(c, &ui.stop, vision)?;
+            if binding::key(c, stamp) != key {
+                return Err("Provider changed during probe.");
+            }
+            core.record_probe(stamp, &key, r.mode)?;
             if vision {
                 "Synthetic PNG and single step verified. Desktop performance unverified."
             } else {
@@ -121,14 +127,33 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             .into()
         }
         Mode::Answer => {
-            consent(ui,Capability::Text,format!("Answer from composer text only. Send once, may cost money. Provider may retain.\r\n{}",c.destination()))?;
+            consent(ui,Capability::Text,format!("Answer from composer text only. Send once, may cost money. Provider may retain.\r\n{}",binding::destination(c)))?;
             ui.status("Sending text · one request")?;
             core.phase(stamp, State::Planning)?;
-            let dest = c.destination();
+            let dest = binding::destination(c);
+            let stream = core.gate(stamp, &binding::key(c, stamp), r.mode)?;
             let g = core.permit(stamp, Capability::Text, "answer", &dest)?;
             std::thread::scope(|scope| {
                 core.spawn(scope, Lane::Provider, g, &dest, |token| {
-                    usage.call(c, token, goal, None, None)
+                    let outcome = usage.call_stream_png(
+                        c,
+                        token,
+                        goal,
+                        None,
+                        None,
+                        stream,
+                        &mut |delta| {
+                            core.publish(
+                                stamp,
+                                Lane::Provider,
+                                super::core_live::Event::TextDelta(delta.into()),
+                            )
+                        },
+                    )?;
+                    if let Some(notice) = outcome.notice {
+                        ui.status(notice)?;
+                    }
+                    Ok(outcome.reply)
                 })?
                 .join()
                 .map_err(|_| "Provider worker failed")?
@@ -180,7 +205,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                     goal,
                     r,
                     |text, image, scope| {
-                        let dest = c.destination();
+                        let dest = binding::destination(c);
                         let g = core.permit(
                             core.current()?,
                             Capability::RemoteImage,
@@ -191,6 +216,8 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                             let activity = super::control::interaction()?;
                             let worker =
                                 core.spawn(threads, Lane::Provider, g, &dest, |token| {
+                                    let current = core.current()?;
+                                    core.gate(current, &binding::key(c, current), r.mode)?;
                                     usage.call(c, token, text, Some(image), Some(scope))
                                 })?;
                             // Remain responsive to focus loss and intervention during transport.
@@ -223,18 +250,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
         }
     };
     ui.stop.check()?;
-    let cost = if usage.calls > 0 {
-        format!(
-            " · {} requests · {} tokens · cost unknown",
-            usage.calls,
-            usage
-                .tokens
-                .map(|n| n.to_string())
-                .unwrap_or("unknown".into())
-        )
-    } else {
-        String::new()
-    };
+    let cost = binding::usage_text(&usage);
     Ok(Outcome {
         text: format!("{result}\r\n{:.1}s{cost}", now.elapsed().as_secs_f32()),
         safe: true,
@@ -252,7 +268,7 @@ fn capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen::ScreenFram
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
                 .ok()
                 .map_err(|_| "Capture COM unavailable")?;
-            let result = w.capture(token);
+            let result = core_native::observe_window(w, token);
             unsafe { CoUninitialize() };
             result
         })?
@@ -295,7 +311,7 @@ pub(super) fn visual(
             height: frame.height as _,
             mode: r.mode,
         };
-        let prompt=format!("{:?} · job {} · send command and this {}×{} PNG once ({rev}/6). May cost money. No secret scan. Review or mask first. Provider may retain.\r\n{}\r\n{}",r.mode,ui.number,frame.width,frame.height,w.name(),r.choice.destination());
+        let prompt=format!("{:?} · job {} · send command and this {}×{} PNG once ({rev}/6). May cost money. No secret scan. Review or mask first. Provider may retain.\r\n{}\r\n{}",r.mode,ui.number,frame.width,frame.height,w.name(),binding::destination(&r.choice));
         let Decision::Allow(Some(preview)) =
             core.request(stamp, Capability::RemoteImage, || {
                 ui.ask(prompt, Some(frame.clone()), None)
@@ -372,7 +388,9 @@ pub(super) fn visual(
                     core.takeover();
                     return Err("User activity. Action cancelled.");
                 }
-                core.dispatch(grant, &step, &current, || driver.input(&p, goal))?;
+                core.dispatch(grant, &step, &current, || {
+                    core_native::input(driver, stamp, &p, goal)
+                })?;
                 executed.push(signature);
                 ui.status("Dispatched once · rechecking result, no retry")?;
                 let mut changed = false;
@@ -547,7 +565,9 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         core.takeover();
         return Err("User activity. Action cancelled.");
     }
-    core.dispatch(grant, &step, &current, || d.input(&p, authority))?;
+    core.dispatch(grant, &step, &current, || {
+        core_native::input(d, stamp, &p, authority)
+    })?;
     w.current(stop)?;
     if w.read()? != p.text {
         return Err("Read-back mismatch. No retry.");

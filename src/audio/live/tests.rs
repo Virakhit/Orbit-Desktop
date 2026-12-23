@@ -2849,3 +2849,37 @@ fn silent_continuous_listening_pauses_on_idle_timeout() {
     assert_eq!(final_texts(&seen), vec![(s, 1, "after pause".to_owned())]);
     h.engine.shutdown().unwrap();
 }
+
+#[test]
+fn coordinator_stop_prevents_queued_capture_even_after_engine_consent() {
+    let capture = FakeCapture::new();
+    let token = StopToken::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let engine = VoiceEngine::spawn_bound(
+        capture.clone(),
+        FakeAsr::new(local_route(), AsrReadiness::Ready { streaming: false }),
+        FakeSpeaker::new(SpeakerBackend::LocalSapi),
+        compact_config(),
+        move |e| {
+            let _ = tx.send(e);
+        },
+        Arc::new(ManualClock::default()),
+        token.clone(),
+    )
+    .unwrap();
+    let s = stamp(53, 1, 1);
+    engine.open_session(s).unwrap();
+    engine.grant_mic(true).unwrap();
+    token.request_stop();
+    engine.start_listening(s, ListenMode::Toggle).unwrap();
+    engine.close_session(s).unwrap();
+    loop {
+        if let AudioEvent::CleanupResult { stamp, result } = rx.recv_timeout(WAIT).unwrap() {
+            assert_eq!(stamp, s);
+            assert!(result.confirmed);
+            break;
+        }
+    }
+    assert_eq!(capture.stats().1, 0);
+    engine.shutdown().unwrap();
+}

@@ -1,5 +1,6 @@
 use super::{agent::*, session::Request};
 use super::{
+    core_live::provider as binding,
     core_live::{coordinator, validate_preview, Action, Capability, Lane, StepProposal},
     core_native,
 };
@@ -234,7 +235,7 @@ impl Flow<'_> {
                 bounds.y,
                 bounds.width,
                 bounds.height,
-                self.ui.request.choice.destination()
+                binding::destination(&self.ui.request.choice)
             );
             let core = coordinator();
             let Decision::Allow(Some(preview)) =
@@ -270,7 +271,12 @@ impl Flow<'_> {
         let stamp = core.current()?;
         let activity = super::control::interaction()?;
         if let Some(destination) = self.ui.destination() {
-            let dest = destination.destination();
+            core.gate(
+                stamp,
+                &binding::key(destination, stamp),
+                self.ui.request.mode,
+            )?;
+            let dest = binding::destination(destination);
             let permission = core.permit(stamp, Capability::RemoteImage, purpose, &dest)?;
             core.admit(permission, Lane::Provider, &dest)?;
         }
@@ -517,6 +523,15 @@ pub fn work(mut ui: JobUi, mut command: String) -> Outcome {
 }
 fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     let req = &ui.request;
+    if matches!(
+        req.mode,
+        Mode::Answer | Mode::Inspect | Mode::Guide | Mode::Navigate
+    ) {
+        req.check()?;
+        let core = coordinator();
+        let s = core.current()?;
+        core.gate(s, &binding::key(&req.choice, s), req.mode)?;
+    }
     if !matches!(
         req.mode,
         Mode::Connection | Mode::TextProbe | Mode::VisualProbe
@@ -597,7 +612,7 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     let result = flow.display().map(|mut text| {
         let u = usage.borrow();
         if u.calls > 0 {
-            text.push_str(&format!("\r\n{} model requests · cost unknown", u.calls))
+            text.push_str(&binding::usage_text(&u))
         }
         text
     });

@@ -526,3 +526,56 @@ fn stop_during_prompt_discards_late_approval_and_wipes_pending_events() {
     assert!(c.finish(true, false));
     assert!(std::iter::from_fn(|| c.poll()).all(|e| !matches!(e.event, Event::ApprovalNeeded(_))));
 }
+
+#[test]
+fn probes_are_bound_to_credential_revision_mode_and_active_job() {
+    let (c, s) = setup();
+    let choice = crate::desktop::services::Choice::default();
+    let k = choice.readiness_key("fixture", s.session.0);
+    assert!(c.gate(s, &k, Mode::Answer).is_err());
+    c.record_probe(s, &k, Mode::TextProbe).unwrap();
+    assert_eq!(c.gate(s, &k, Mode::Answer), Ok(false));
+    assert!(c.gate(s, &k, Mode::Inspect).is_err());
+    c.record_probe(s, &k, Mode::VisualProbe).unwrap();
+    assert_eq!(c.gate(s, &k, Mode::Navigate), Ok(false));
+    let mut changed = k.clone();
+    changed.credential_revision += 1;
+    assert!(c.gate(s, &changed, Mode::Answer).is_err());
+    c.stop();
+    assert!(c.record_probe(s, &changed, Mode::TextProbe).is_err());
+    assert!(c.gate(s, &k, Mode::Answer).is_err());
+}
+#[test]
+fn native_evidence_and_audio_cleanup_are_not_interchangeable() {
+    use orbit_desktop::{
+        audio::live::{CleanupCause, CleanupResult},
+        input::DispatchReport,
+        screen::ObservationRevision,
+    };
+    let (_, s) = setup();
+    let rev = ObservationRevision(s.observation);
+    assert!(!crate::desktop::core_native::confirmed(
+        s,
+        DispatchReport::delivered(rev)
+    ));
+    assert!(!crate::desktop::core_native::confirmed(
+        s,
+        DispatchReport::confirmed(ObservationRevision(99))
+    ));
+    assert!(crate::desktop::core_native::confirmed(
+        s,
+        DispatchReport::confirmed(rev)
+    ));
+    let mut result = CleanupResult {
+        cause: CleanupCause::UtteranceEnd,
+        confirmed: true,
+        microphone: true,
+        playback: true,
+        transcription: true,
+    };
+    assert!(!crate::desktop::core_audio::released(&result));
+    result.cause = CleanupCause::SessionClosed;
+    assert!(crate::desktop::core_audio::released(&result));
+    result.transcription = false;
+    assert!(!crate::desktop::core_audio::released(&result));
+}

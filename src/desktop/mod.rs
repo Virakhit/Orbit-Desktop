@@ -15,5 +15,6 @@ mod voice;
 mod worker;
 type Fallible<T> = Result<T, &'static str>;
 pub use ui::run;
+mod core_audio;
 pub mod core_live;
 mod core_native;

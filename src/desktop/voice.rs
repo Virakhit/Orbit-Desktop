@@ -241,7 +241,7 @@ unsafe impl Send for CaptureResources {}
 static QUARANTINE: Mutex<Vec<CaptureResources>> = Mutex::new(Vec::new());
 
 impl CaptureResources {
-    fn release(self) -> Result<(), CaptureFailure> {
+    fn release(mut self) -> Result<(), CaptureFailure> {
         unsafe {
             let device = self.device;
             let mut healthy = waveInReset(device) == 0;
@@ -255,13 +255,13 @@ impl CaptureResources {
                 }
             }
             if healthy {
-                for (index, buffer) in self.buffers.iter().enumerate() {
+                for (index, buffer) in self.buffers.iter_mut().enumerate() {
                     if !self.prepared[index] {
                         continue;
                     }
                     let mut released = false;
                     for _ in 0..3 {
-                        let header_ptr = buffer.header.as_ref() as *const WAVEHDR as *mut WAVEHDR;
+                        let header_ptr = std::ptr::from_mut(buffer.header.as_mut());
                         let code =
                             waveInUnprepareHeader(device, header_ptr, size_of::<WAVEHDR>() as u32);
                         if code == 0 {
@@ -310,6 +310,7 @@ impl CaptureResources {
 /// Format is fixed at 16 kHz mono signed 16-bit PCM; a device that rejects it
 /// yields `UnsupportedFormat` rather than a silent resample or device change.
 pub struct NativeMicrophone {
+    parent: StopToken,
     resources: Option<CaptureResources>,
     pending: VecDeque<LiveClip>,
     cleanup_failed: bool,
@@ -319,6 +320,15 @@ impl NativeMicrophone {
     /// Creates an inactive capture adapter. Construction touches no device.
     pub fn new() -> Self {
         Self {
+            parent: StopToken::default(),
+            resources: None,
+            pending: VecDeque::new(),
+            cleanup_failed: false,
+        }
+    }
+    pub(super) fn bound(parent: StopToken) -> Self {
+        Self {
+            parent,
             resources: None,
             pending: VecDeque::new(),
             cleanup_failed: false,
@@ -349,6 +359,9 @@ fn map_wave_error(code: u32) -> MicUnavailableReason {
 
 impl LiveCapture for NativeMicrophone {
     fn start(&mut self) -> Result<(), CaptureFailure> {
+        if self.parent.cancelled() {
+            return Err(CaptureFailure::new(MicUnavailableReason::PermissionDenied));
+        }
         if self.cleanup_failed {
             return Err(CaptureFailure::new(
                 MicUnavailableReason::CleanupUnconfirmed,
@@ -393,16 +406,16 @@ impl LiveCapture for NativeMicrophone {
         let mut prepared: Vec<bool> = Vec::with_capacity(CAPTURE_BUFFERS);
         let mut setup_ok = true;
         for _ in 0..CAPTURE_BUFFERS {
-            let data = vec![0_i16; CAPTURE_FRAMES].into_boxed_slice();
+            let mut data = vec![0_i16; CAPTURE_FRAMES].into_boxed_slice();
             let header = Box::new(WAVEHDR {
-                lpData: PSTR(data.as_ptr() as *mut u8),
+                lpData: PSTR(data.as_mut_ptr().cast()),
                 dwBufferLength: (data.len() * 2) as u32,
                 ..Default::default()
             });
             buffers.push(PinnedBuffer { header, data });
             prepared.push(false);
             let index = buffers.len() - 1;
-            let header_ptr = buffers[index].header.as_ref() as *const WAVEHDR as *mut WAVEHDR;
+            let header_ptr = std::ptr::from_mut(buffers[index].header.as_mut());
             let size = size_of::<WAVEHDR>() as u32;
             if unsafe { waveInPrepareHeader(device, header_ptr, size) } != 0 {
                 setup_ok = false;
@@ -414,7 +427,7 @@ impl LiveCapture for NativeMicrophone {
                 break;
             }
         }
-        if setup_ok && unsafe { waveInStart(device) } != 0 {
+        if setup_ok && (self.parent.cancelled() || unsafe { waveInStart(device) } != 0) {
             setup_ok = false;
         }
         let resources = CaptureResources {
@@ -437,6 +450,9 @@ impl LiveCapture for NativeMicrophone {
     }
 
     fn poll_chunk(&mut self, wait: Duration) -> Result<Option<LiveClip>, CaptureFailure> {
+        if self.parent.cancelled() {
+            return Ok(None);
+        }
         if let Some(clip) = self.pending.pop_front() {
             return Ok(Some(clip));
         }
@@ -471,7 +487,7 @@ impl LiveCapture for NativeMicrophone {
         let size = size_of::<WAVEHDR>() as u32;
         for index in 0..resources.buffers.len() {
             let buffer = &mut resources.buffers[index];
-            let header = buffer.header.as_ref() as *const WAVEHDR as *mut WAVEHDR;
+            let header = std::ptr::from_mut(buffer.header.as_mut());
             let done = unsafe { (*header).dwFlags & WHDR_DONE != 0 };
             if !done {
                 continue;
@@ -509,6 +525,9 @@ impl LiveCapture for NativeMicrophone {
                 break;
             }
             resources.prepared[index] = true;
+            if self.parent.cancelled() {
+                return Ok(None);
+            }
             if unsafe { waveInAddBuffer(device, header, size) } != 0 {
                 failure = Some(MicUnavailableReason::Disconnected);
                 break;

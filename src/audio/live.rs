@@ -902,6 +902,34 @@ impl VoiceEngine {
         P: LiveSpeaker + 'static,
         E: FnMut(AudioEvent) + Send + 'static,
     {
+        Self::spawn_bound(
+            capture,
+            transcriber,
+            speaker,
+            config,
+            on_event,
+            clock,
+            StopToken::default(),
+        )
+    }
+
+    /// One coordinator intent. A cancelled parent cannot be rearmed by
+    /// queued commands. Close the session and await positive release as usual.
+    pub fn spawn_bound<C, A, P, E>(
+        capture: C,
+        transcriber: A,
+        speaker: P,
+        config: VoiceConfig,
+        on_event: E,
+        clock: Arc<dyn MonotonicClock>,
+        parent: StopToken,
+    ) -> Result<Self, ConfigError>
+    where
+        C: LiveCapture + 'static,
+        A: LiveTranscriber + 'static,
+        P: LiveSpeaker + 'static,
+        E: FnMut(AudioEvent) + Send + 'static,
+    {
         config.validate()?;
         let (tx, rx) = mpsc::sync_channel(64);
         let snapshot = Arc::new(Mutex::new(VoiceSnapshot {
@@ -929,6 +957,7 @@ impl VoiceEngine {
                     rx,
                     worker_snapshot,
                 );
+                worker.parent = parent;
                 worker.run();
             })
             .map_err(|_| ConfigError("voice worker thread could not start"))?;
@@ -1134,6 +1163,7 @@ struct QueuedSpeak {
 }
 
 struct Worker<C, A, P, E> {
+    parent: StopToken,
     capture: C,
     transcriber: Arc<Mutex<A>>,
     speaker: Arc<Mutex<P>>,
@@ -1201,6 +1231,7 @@ where
         let (done_tx, done_rx) = mpsc::channel();
         let (play_tx, play_rx) = mpsc::channel();
         let mut worker = Self {
+            parent: StopToken::default(),
             capture,
             transcriber: Arc::new(Mutex::new(transcriber)),
             speaker: Arc::new(Mutex::new(speaker)),
@@ -1275,6 +1306,11 @@ where
             }
             self.drain_async();
             self.settle_cleanup();
+            if self.parent.cancelled() && self.capture_active && !self.capture_needs_cleanup {
+                self.listen_mode = None;
+                self.clear_utterance();
+                self.begin_termination(CleanupCause::Stop, self.last_stamp, true, true);
+            }
             if self.capture_active && !self.capture_needs_cleanup {
                 let wait = Duration::from_millis(self.config.poll_interval_ms);
                 match self.capture.poll_chunk(wait) {
@@ -1642,6 +1678,9 @@ where
     }
 
     fn start_listening(&mut self, stamp: AudioStamp, mode: ListenMode) {
+        if self.parent.cancelled() {
+            return;
+        }
         if self.locks.any() || self.capture_needs_cleanup || self.pending_cleanup.is_some() {
             self.emit(AudioEvent::MicUnavailable {
                 stamp,
@@ -1728,6 +1767,9 @@ where
         if self.speaking.is_some() {
             let upcoming = self.utterance_counter.saturating_add(1);
             self.emit_barge_in_once(stamp, upcoming);
+        }
+        if self.parent.cancelled() {
+            return;
         }
         match self.capture.start() {
             Ok(()) => {
@@ -2652,7 +2694,7 @@ where
         }
         self.asr_job_seq = self.asr_job_seq.saturating_add(1);
         let job_id = self.asr_job_seq;
-        let cancel = StopToken::default();
+        let cancel = self.parent.child();
         let thread_cancel = cancel.clone();
         let transcriber = Arc::clone(&self.transcriber);
         let partial_tx = self.asr_partial_tx.clone();
@@ -2781,7 +2823,7 @@ where
             });
             return;
         }
-        let cancel = StopToken::default();
+        let cancel = self.parent.child();
         let thread_cancel = cancel.clone();
         let speaker = Arc::clone(&self.speaker);
         let done_tx = self.playback_done_tx.clone();
