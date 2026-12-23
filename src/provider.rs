@@ -981,10 +981,7 @@ mod tests {
         assert_eq!(
             check.findings,
             vec![
-                report(
-                    ModelCapability::ImageInput,
-                    CapabilityStatus::Unsupported
-                ),
+                report(ModelCapability::ImageInput, CapabilityStatus::Unsupported),
                 report(
                     ModelCapability::ActionProposals,
                     CapabilityStatus::Unverified
@@ -1052,17 +1049,16 @@ mod tests {
             "conflict-fixture",
             vec![
                 report(ModelCapability::ImageInput, CapabilityStatus::Verified),
-                report(
-                    ModelCapability::ImageInput,
-                    CapabilityStatus::Unsupported,
-                ),
+                report(ModelCapability::ImageInput, CapabilityStatus::Unsupported),
             ],
         );
         let resolved = conflicting.capability_report(ModelCapability::ImageInput);
         assert_eq!(resolved.status, CapabilityStatus::Unverified);
         assert!(resolved.detail.is_some());
         assert_eq!(
-            conflicting.check_requirements(screen_requirements()).outcome,
+            conflicting
+                .check_requirements(screen_requirements())
+                .outcome,
             CapabilityOutcome::Unverified
         );
     }
@@ -1079,10 +1075,7 @@ mod tests {
         choices
             .add_offering(ProviderOffering {
                 provider: provider_id("fixture-provider"),
-                models: vec![
-                    model("model-a", Vec::new()),
-                    model("model-b", Vec::new()),
-                ],
+                models: vec![model("model-a", Vec::new()), model("model-b", Vec::new())],
             })
             .unwrap();
 
@@ -1234,10 +1227,7 @@ mod tests {
         assert_eq!(
             mixed.findings,
             vec![
-                report(
-                    ModelCapability::ImageInput,
-                    CapabilityStatus::Unsupported
-                ),
+                report(ModelCapability::ImageInput, CapabilityStatus::Unsupported),
                 report(
                     ModelCapability::ActionProposals,
                     CapabilityStatus::Unverified

@@ -1,0 +1,20 @@
+name: Windows
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo build --locked --release
+      - run: cargo test --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbit-windows-x64
+          path: target/release/orbit-desktop.exe
+          if-no-files-found: error

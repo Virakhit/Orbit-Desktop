@@ -699,9 +699,7 @@ mod tests {
                             self.release(&main_key);
                             Err(MockError::ExecuteFailed)
                         }
-                        Some(_) => {
-                            Err(MockError::ExecuteFailed)
-                        }
+                        Some(_) => Err(MockError::ExecuteFailed),
                     }
                 }
             }
@@ -826,10 +824,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_modifiers() {
         assert_eq!(
-            validate_action(&press_key(
-                "A",
-                vec![Modifier::Control, Modifier::Control]
-            )),
+            validate_action(&press_key("A", vec![Modifier::Control, Modifier::Control])),
             Err(InputValidationError::DuplicateModifier(Modifier::Control))
         );
         assert_eq!(
@@ -1004,7 +999,7 @@ mod tests {
     #[test]
     fn malformed_action_is_rejected_before_controller_and_leaves_no_side_effects() {
         let mut coordinator = InputCoordinator::new(MockController::new());
-        let invalid_actions = vec![
+        let invalid_actions = [
             press_key("", vec![]),
             press_key("Ctrl+A", vec![]),
             press_key("A", vec![Modifier::Alt, Modifier::Alt]),
@@ -1091,7 +1086,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            coordinator.execute(&InputAction::MovePointer { to: Point { x: 0, y: 0 } }),
+            coordinator.execute(&InputAction::MovePointer {
+                to: Point { x: 0, y: 0 }
+            }),
             Err(InputError::Halted(InputHaltReason::ControllerFailed))
         );
         assert_eq!(coordinator.controller().events.len(), 2);
@@ -1202,7 +1199,9 @@ mod tests {
         let event_count = coordinator.controller().events.len();
 
         assert_eq!(
-            coordinator.execute(&InputAction::MovePointer { to: Point { x: 0, y: 0 } }),
+            coordinator.execute(&InputAction::MovePointer {
+                to: Point { x: 0, y: 0 }
+            }),
             Err(InputError::Halted(InputHaltReason::ControllerFailed))
         );
         assert_eq!(coordinator.controller().events.len(), event_count);
@@ -1230,7 +1229,9 @@ mod tests {
         assert!(coordinator.held_inputs().is_empty());
         assert!(coordinator.controller().held.is_empty());
 
-        let next = InputAction::MovePointer { to: Point { x: 3, y: 4 } };
+        let next = InputAction::MovePointer {
+            to: Point { x: 3, y: 4 },
+        };
         assert_eq!(coordinator.execute(&next), Ok(()));
         assert_eq!(
             coordinator.controller().events.last(),
@@ -1308,10 +1309,7 @@ mod tests {
         assert!(coordinator.held_inputs().is_empty());
 
         assert_eq!(halt(&mut coordinator), Ok(()));
-        assert_eq!(
-            coordinator.state(),
-            InputState::Halted(expected_reason)
-        );
+        assert_eq!(coordinator.state(), InputState::Halted(expected_reason));
         assert!(!coordinator.release_pending());
         assert!(coordinator.held_inputs().is_empty());
         assert!(coordinator.controller.held.is_empty());
@@ -1407,7 +1405,10 @@ mod tests {
                 release: MockError::ReleaseFailed,
             })
         );
-        assert_eq!(coordinator.held_inputs(), vec![held_button.clone()].as_slice());
+        assert_eq!(
+            coordinator.held_inputs(),
+            vec![held_button.clone()].as_slice()
+        );
         assert_eq!(coordinator.controller.held, vec![held_button.clone()]);
 
         assert_eq!(
@@ -1431,7 +1432,9 @@ mod tests {
         assert!(coordinator.held_inputs().is_empty());
         assert!(coordinator.controller.held.is_empty());
         assert_eq!(
-            coordinator.execute(&InputAction::MovePointer { to: Point { x: 0, y: 0 } }),
+            coordinator.execute(&InputAction::MovePointer {
+                to: Point { x: 0, y: 0 }
+            }),
             Err(InputError::Halted(InputHaltReason::StopRequested))
         );
         assert_eq!(coordinator.resume(), Ok(()));

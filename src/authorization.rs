@@ -155,10 +155,7 @@ pub trait PermissionPolicy {
     /// Custom policy adapters must enforce these checks themselves. The runtime
     /// supplies observed scope and rechecks policy before execution. It cannot
     /// validate how the adapter matches or stores its grants.
-    fn review_action(
-        &mut self,
-        review: &ActionReview,
-    ) -> Result<PolicyDecision, Self::Error>;
+    fn review_action(&mut self, review: &ActionReview) -> Result<PolicyDecision, Self::Error>;
 
     /// Reviews whether screen content may be captured and sent to a destination.
     fn review_screen_share(
@@ -742,10 +739,7 @@ impl PermissionLedger {
         PolicyDecision::NeedsConfirmation
     }
 
-    fn decide_screen_share_consent(
-        &self,
-        request: &ScreenShareConsentRequest,
-    ) -> PolicyDecision {
+    fn decide_screen_share_consent(&self, request: &ScreenShareConsentRequest) -> PolicyDecision {
         if ensure_screen_consent_complete(request).is_err() {
             return PolicyDecision::Deny;
         }
@@ -782,10 +776,7 @@ impl PermissionLedger {
 impl PermissionPolicy for PermissionLedger {
     type Error = Infallible;
 
-    fn review_action(
-        &mut self,
-        review: &ActionReview,
-    ) -> Result<PolicyDecision, Self::Error> {
+    fn review_action(&mut self, review: &ActionReview) -> Result<PolicyDecision, Self::Error> {
         Ok(self.decide_action(review))
     }
 
@@ -823,10 +814,7 @@ fn ensure_screen_scope_complete(
     }
 }
 
-fn screen_scope_is_complete(
-    target: &CaptureTarget,
-    destination: &ProviderSelection,
-) -> bool {
+fn screen_scope_is_complete(target: &CaptureTarget, destination: &ProviderSelection) -> bool {
     target_is_complete(target)
         && !destination.provider.0.trim().is_empty()
         && !destination.model.0.trim().is_empty()
@@ -880,8 +868,7 @@ fn target_covers(granted: &CaptureTarget, requested: &CaptureTarget) -> bool {
                 bounds: requested_bounds,
             },
         ) => {
-            granted_display == requested_display
-                && granted_bounds.contains_rect(*requested_bounds)
+            granted_display == requested_display && granted_bounds.contains_rect(*requested_bounds)
         }
         _ => false,
     }
@@ -918,9 +905,7 @@ fn targets_may_overlap(first: &CaptureTarget, second: &CaptureTarget) -> bool {
                 display: second_display,
                 bounds: second_bounds,
             },
-        ) => {
-            first_display == second_display && first_bounds.intersects(*second_bounds)
-        }
+        ) => first_display == second_display && first_bounds.intersects(*second_bounds),
         _ => true,
     }
 }
@@ -1233,10 +1218,7 @@ mod tests {
         let other_provider = destination("provider-b", "model-a");
         let other_model = destination("provider-a", "model-b");
         assert_eq!(
-            review_screen(
-                &mut ledger,
-                &share_request(1, display(1), other_provider)
-            ),
+            review_screen(&mut ledger, &share_request(1, display(1), other_provider)),
             PolicyDecision::NeedsConfirmation
         );
         assert_eq!(
@@ -1545,7 +1527,10 @@ mod tests {
             PolicyDecision::NeedsConfirmation
         );
         assert_eq!(
-            review_screen(&mut ledger, &share_request(2, region(1, 0, 0, 10, 10), dest)),
+            review_screen(
+                &mut ledger,
+                &share_request(2, region(1, 0, 0, 10, 10), dest)
+            ),
             PolicyDecision::NeedsConfirmation
         );
     }
@@ -1979,10 +1964,7 @@ mod tests {
         ];
 
         for request in &invalid {
-            assert_eq!(
-                review_screen(&mut ledger, request),
-                PolicyDecision::Deny
-            );
+            assert_eq!(review_screen(&mut ledger, request), PolicyDecision::Deny);
             assert_eq!(
                 ledger.grant_screen_share(
                     request.job_id,
@@ -2008,10 +1990,7 @@ mod tests {
                 Err(AuthorizationError::IncompleteScreenShareScope)
             );
             // Failed attempts to record a decision leave the review denied.
-            assert_eq!(
-                review_screen(&mut ledger, request),
-                PolicyDecision::Deny
-            );
+            assert_eq!(review_screen(&mut ledger, request), PolicyDecision::Deny);
         }
     }
 
@@ -2029,10 +2008,7 @@ mod tests {
         ledger
             .grant_screen_share(request.job_id, request.target, dest.clone())
             .unwrap();
-        assert_eq!(
-            review_screen(&mut ledger, &request),
-            PolicyDecision::Allow
-        );
+        assert_eq!(review_screen(&mut ledger, &request), PolicyDecision::Allow);
         assert_eq!(
             review_screen(
                 &mut ledger,

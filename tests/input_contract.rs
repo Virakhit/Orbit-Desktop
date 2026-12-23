@@ -319,7 +319,7 @@ fn failed_proposal_click_with_failed_release_is_not_resent_and_stop_retry_clears
     assert!(coordinator.release_pending());
     // A failed click is recorded as possibly holding its button even though
     // the coordinator cannot know how far the backend got.
-    assert_eq!(coordinator.held_inputs(), &[button.clone()]);
+    assert_eq!(coordinator.held_inputs(), std::slice::from_ref(&button));
     assert_eq!(coordinator.controller().held, vec![button.clone()]);
     assert_eq!(
         coordinator.controller().events,

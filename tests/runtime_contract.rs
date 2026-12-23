@@ -431,10 +431,7 @@ impl SharedLedgerPolicy {
 impl PermissionPolicy for SharedLedgerPolicy {
     type Error = Infallible;
 
-    fn review_action(
-        &mut self,
-        review: &ActionReview,
-    ) -> Result<PolicyDecision, Self::Error> {
+    fn review_action(&mut self, review: &ActionReview) -> Result<PolicyDecision, Self::Error> {
         let decision = {
             let mut ledger = self.ledger.borrow_mut();
             ledger
@@ -862,7 +859,10 @@ fn unapproved_action_requires_confirmation_and_never_executes() {
     let job = fixture.start("click Settings");
     let proposal = click();
 
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
     assert_eq!(fixture.runtime.active_job(), Some(job));
     assert!(fixture.runtime.input().is_active());
     assert_eq!(fixture.runtime.input().controller().held, backend_held);
@@ -951,7 +951,10 @@ fn explicit_denial_survives_resume_and_never_executes() {
     assert!(fixture.overlay.is_empty());
 
     assert_eq!(fixture.runtime.resume_job(job), Ok(()));
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
     assert_eq!(fixture.runtime.active_job(), Some(job));
     assert!(fixture.runtime.input().is_active());
     assert_eq!(
@@ -1004,7 +1007,10 @@ fn revocation_is_rechecked_before_every_action_and_regrant_is_required() {
         execute_call(&proposal),
     ];
     assert_eq!(fixture.calls(), expected);
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
     assert!(fixture.runtime.input().is_active());
     assert_eq!(
         fixture.runtime.input().controller().executed,
@@ -1038,7 +1044,10 @@ fn revocation_is_rechecked_before_every_action_and_regrant_is_required() {
     assert!(fixture.overlay.is_empty());
 
     assert_eq!(fixture.runtime.resume_job(job), Ok(()));
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
     assert_eq!(
         fixture.calls(),
         expected,
@@ -1080,7 +1089,10 @@ fn revocation_is_rechecked_before_every_action_and_regrant_is_required() {
         execute_call(&proposal),
     ]);
     assert_eq!(fixture.calls(), expected);
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
     assert_eq!(
         fixture.runtime.input().controller().executed,
         vec![proposal.0.clone(), proposal.0.clone()]
@@ -1091,9 +1103,8 @@ fn revocation_is_rechecked_before_every_action_and_regrant_is_required() {
 fn confirmation_cleanup_failure_keeps_stopping_instead_of_acknowledging_wait_or_resume() {
     let log: CallLog = Rc::new(RefCell::new(Vec::new()));
     let backend_held = leftover_holds();
-    let mut fixture = Fixture::new(
-        RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(1),
-    );
+    let mut fixture =
+        Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(1));
     fixture.overlay.seed(&cue());
     assert_eq!(fixture.runtime.start_listening(), Ok(()));
     let job = fixture.start("click Settings");
@@ -1118,7 +1129,10 @@ fn confirmation_cleanup_failure_keeps_stopping_instead_of_acknowledging_wait_or_
             Call::EndJob(job),
         ]
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopping);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopping
+    );
     assert_ne!(
         fixture.runtime.job(job).unwrap().status(),
         JobStatus::WaitingForUser
@@ -1179,7 +1193,10 @@ fn confirmation_cleanup_failure_keeps_stopping_instead_of_acknowledging_wait_or_
         ],
         "retry must release input and must not repeat confirmed microphone or overlay cleanup"
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopped
+    );
     assert_eq!(fixture.runtime.active_job(), None);
     assert_eq!(
         fixture.runtime.input().state(),
@@ -1202,9 +1219,8 @@ fn confirmation_cleanup_failure_keeps_stopping_instead_of_acknowledging_wait_or_
 fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start() {
     let log: CallLog = Rc::new(RefCell::new(Vec::new()));
     let backend_held = leftover_holds();
-    let mut fixture = Fixture::new(
-        RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(2),
-    );
+    let mut fixture =
+        Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(2));
     fixture.overlay.seed(&cue());
     assert_eq!(fixture.runtime.start_listening(), Ok(()));
     let job = fixture.start("click Settings");
@@ -1223,9 +1239,18 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
         fixture.runtime.perform_action(job, proposal.clone()),
         Ok(ActionOutcome::Executed)
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
-    assert_eq!(fixture.runtime.job(queued).unwrap().status(), JobStatus::Queued);
-    assert_eq!(fixture.runtime.job(next).unwrap().status(), JobStatus::Queued);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
+    assert_eq!(
+        fixture.runtime.job(queued).unwrap().status(),
+        JobStatus::Queued
+    );
+    assert_eq!(
+        fixture.runtime.job(next).unwrap().status(),
+        JobStatus::Queued
+    );
     assert_eq!(
         fixture.runtime.input().controller().executed,
         vec![proposal.0.clone()]
@@ -1264,10 +1289,19 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
         "permissions must be closed before the uncertain cleanup attempt"
     );
 
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopping);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopping
+    );
     assert_eq!(fixture.runtime.active_job(), Some(job));
-    assert_eq!(fixture.runtime.job(queued).unwrap().status(), JobStatus::Queued);
-    assert_eq!(fixture.runtime.job(next).unwrap().status(), JobStatus::Queued);
+    assert_eq!(
+        fixture.runtime.job(queued).unwrap().status(),
+        JobStatus::Queued
+    );
+    assert_eq!(
+        fixture.runtime.job(next).unwrap().status(),
+        JobStatus::Queued
+    );
     assert_eq!(
         fixture.runtime.input().state(),
         InputState::Halted(InputHaltReason::StopRequested)
@@ -1311,7 +1345,10 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
             status: JobStatus::Stopping,
         })
     );
-    assert_eq!(fixture.runtime.start_next(), Err(RuntimeError::ActiveJob(job)));
+    assert_eq!(
+        fixture.runtime.start_next(),
+        Err(RuntimeError::ActiveJob(job))
+    );
     assert_eq!(fixture.calls(), while_stopping);
     assert!(fixture.runtime.input().release_pending());
     assert_eq!(fixture.runtime.input().controller().held, backend_held);
@@ -1325,8 +1362,14 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
     assert_eq!(fixture.runtime.stop(queued), Ok(()));
     let after_queued_cancel = fixture.calls();
     assert_eq!(after_queued_cancel.last(), Some(&Call::EndJob(queued)));
-    assert_eq!(fixture.runtime.job(queued).unwrap().status(), JobStatus::Cancelled);
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopping);
+    assert_eq!(
+        fixture.runtime.job(queued).unwrap().status(),
+        JobStatus::Cancelled
+    );
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopping
+    );
     assert_eq!(fixture.runtime.active_job(), Some(job));
     assert_eq!(fixture.effects(), first_effects);
     assert!(fixture.runtime.input().release_pending());
@@ -1347,9 +1390,15 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
         two_failures,
         "a second failed stop must retry input only, not confirmed stages"
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopping);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopping
+    );
     assert_eq!(fixture.runtime.active_job(), Some(job));
-    assert_eq!(fixture.runtime.job(next).unwrap().status(), JobStatus::Queued);
+    assert_eq!(
+        fixture.runtime.job(next).unwrap().status(),
+        JobStatus::Queued
+    );
     assert!(fixture.runtime.input().release_pending());
     assert_eq!(fixture.runtime.input().controller().held, backend_held);
     assert_eq!(fixture.runtime.speech_state(), SpeechState::Idle);
@@ -1363,10 +1412,19 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
         stopped_effects,
         "only a successful release may complete stop and clear backend holds"
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopped
+    );
     assert_eq!(fixture.runtime.active_job(), None);
-    assert_eq!(fixture.runtime.job(queued).unwrap().status(), JobStatus::Cancelled);
-    assert_eq!(fixture.runtime.job(next).unwrap().status(), JobStatus::Queued);
+    assert_eq!(
+        fixture.runtime.job(queued).unwrap().status(),
+        JobStatus::Cancelled
+    );
+    assert_eq!(
+        fixture.runtime.job(next).unwrap().status(),
+        JobStatus::Queued
+    );
     assert_eq!(
         fixture.runtime.input().state(),
         InputState::Halted(InputHaltReason::StopRequested)
@@ -1388,9 +1446,15 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
             status: JobStatus::Stopped,
         })
     );
-    assert_eq!(fixture.runtime.resume_job(job), Err(RuntimeError::JobEnded(job)));
+    assert_eq!(
+        fixture.runtime.resume_job(job),
+        Err(RuntimeError::JobEnded(job))
+    );
     assert_eq!(fixture.calls(), stopped_log);
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopped
+    );
     assert_eq!(fixture.runtime.active_job(), None);
     assert_eq!(
         fixture.runtime.input().state(),
@@ -1403,8 +1467,14 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
 
     assert_eq!(fixture.runtime.start_next(), Ok(Some(next)));
     assert_eq!(fixture.runtime.active_job(), Some(next));
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopped);
-    assert_eq!(fixture.runtime.job(next).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopped
+    );
+    assert_eq!(
+        fixture.runtime.job(next).unwrap().status(),
+        JobStatus::Running
+    );
     assert_eq!(fixture.runtime.input().state(), InputState::Active);
     assert_eq!(fixture.calls(), stopped_log);
 
@@ -1416,7 +1486,10 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
         })
     );
     assert_eq!(fixture.calls(), stopped_log);
-    assert_eq!(fixture.decision(next, &proposal), PolicyDecision::NeedsConfirmation);
+    assert_eq!(
+        fixture.decision(next, &proposal),
+        PolicyDecision::NeedsConfirmation
+    );
 
     assert_eq!(
         fixture.runtime.perform_action(next, proposal.clone()),
@@ -1445,9 +1518,8 @@ fn stop_release_failures_keep_stopping_and_block_resume_actions_and_queued_start
 fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledges_stop_early() {
     let log: CallLog = Rc::new(RefCell::new(Vec::new()));
     let backend_held = leftover_holds();
-    let mut fixture = Fixture::new(
-        RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(1),
-    );
+    let mut fixture =
+        Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(1));
     fixture.overlay.seed(&cue());
     assert_eq!(fixture.runtime.start_listening(), Ok(()));
     let active = fixture.start("click Settings");
@@ -1497,10 +1569,11 @@ fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledg
         );
         assert_eq!(fixture.decision(job_id, &proposal), PolicyDecision::Deny);
         assert_eq!(
-            fixture
-                .ledger
-                .borrow_mut()
-                .grant_action(job_id, proposal.clone(), fixture.current_scope()),
+            fixture.ledger.borrow_mut().grant_action(
+                job_id,
+                proposal.clone(),
+                fixture.current_scope()
+            ),
             Err(AuthorizationError::JobEnded)
         );
     }
@@ -1508,8 +1581,14 @@ fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledg
     assert!(fixture.runtime.is_closed());
     assert!(!fixture.runtime.is_accepting());
     assert_eq!(fixture.runtime.active_job(), Some(active));
-    assert_eq!(fixture.runtime.job(active).unwrap().status(), JobStatus::Stopping);
-    assert_ne!(fixture.runtime.job(active).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(
+        fixture.runtime.job(active).unwrap().status(),
+        JobStatus::Stopping
+    );
+    assert_ne!(
+        fixture.runtime.job(active).unwrap().status(),
+        JobStatus::Stopped
+    );
     assert_eq!(
         fixture.runtime.job(cancelled).unwrap().status(),
         JobStatus::Cancelled
@@ -1541,7 +1620,10 @@ fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledg
         Err(RuntimeError::Closed)
     );
     assert_eq!(fixture.runtime.start_next(), Err(RuntimeError::Closed));
-    assert_eq!(fixture.runtime.resume_job(active), Err(RuntimeError::Closed));
+    assert_eq!(
+        fixture.runtime.resume_job(active),
+        Err(RuntimeError::Closed)
+    );
     assert_eq!(
         fixture.runtime.perform_action(active, proposal.clone()),
         Err(ActionError::JobNotReady {
@@ -1556,8 +1638,14 @@ fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledg
             status: JobStatus::Cancelled,
         })
     );
-    assert_eq!(fixture.runtime.start_listening(), Err(VoiceError::Unavailable));
-    assert_eq!(fixture.runtime.finish_listening(), Err(VoiceError::Unavailable));
+    assert_eq!(
+        fixture.runtime.start_listening(),
+        Err(VoiceError::Unavailable)
+    );
+    assert_eq!(
+        fixture.runtime.finish_listening(),
+        Err(VoiceError::Unavailable)
+    );
     assert_eq!(fixture.runtime.jobs().len(), 3);
     assert_eq!(fixture.calls(), frozen);
     assert!(fixture.runtime.input().release_pending());
@@ -1574,7 +1662,10 @@ fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledg
     assert!(fixture.runtime.is_closed());
     assert!(!fixture.runtime.is_accepting());
     assert_eq!(fixture.runtime.active_job(), None);
-    assert_eq!(fixture.runtime.job(active).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(
+        fixture.runtime.job(active).unwrap().status(),
+        JobStatus::Stopped
+    );
     assert_eq!(
         fixture.runtime.job(cancelled).unwrap().status(),
         JobStatus::Cancelled
@@ -1615,14 +1706,23 @@ fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledg
             status: JobStatus::Cancelled,
         })
     );
-    assert_eq!(fixture.runtime.resume_job(active), Err(RuntimeError::Closed));
+    assert_eq!(
+        fixture.runtime.resume_job(active),
+        Err(RuntimeError::Closed)
+    );
     assert_eq!(fixture.runtime.start_next(), Err(RuntimeError::Closed));
     assert_eq!(
         fixture.runtime.submit(request("late request")),
         Err(RuntimeError::Closed)
     );
-    assert_eq!(fixture.runtime.start_listening(), Err(VoiceError::Unavailable));
-    assert_eq!(fixture.runtime.finish_listening(), Err(VoiceError::Unavailable));
+    assert_eq!(
+        fixture.runtime.start_listening(),
+        Err(VoiceError::Unavailable)
+    );
+    assert_eq!(
+        fixture.runtime.finish_listening(),
+        Err(VoiceError::Unavailable)
+    );
     assert_eq!(fixture.runtime.stop(active), Ok(()));
     assert_eq!(fixture.runtime.stop(cancelled), Ok(()));
     assert_eq!(fixture.calls(), settled);
@@ -1637,7 +1737,10 @@ fn shutdown_with_failed_release_closes_admission_and_never_resumes_or_acknowledg
     );
     assert!(fixture.runtime.is_closed());
     assert!(!fixture.runtime.is_accepting());
-    assert_eq!(fixture.runtime.job(active).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(
+        fixture.runtime.job(active).unwrap().status(),
+        JobStatus::Stopped
+    );
     assert_eq!(
         fixture.runtime.job(cancelled).unwrap().status(),
         JobStatus::Cancelled
@@ -1689,7 +1792,10 @@ fn malformed_proposals_fail_validation_before_permission_review_or_cleanup() {
             after_start,
             "validation failure must not review policy or clean up resources"
         );
-        assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+        assert_eq!(
+            fixture.runtime.job(job).unwrap().status(),
+            JobStatus::Running
+        );
         assert_eq!(fixture.runtime.active_job(), Some(job));
         assert_eq!(fixture.runtime.input().state(), InputState::Active);
         assert!(fixture.runtime.input().is_active());
@@ -1854,7 +1960,10 @@ fn input_failure_preserves_pending_cleanup_errors_and_retries_only_pending_stage
         expected_effects,
         "retry must release pending input and clear pending overlay without repeating confirmed stages"
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopped
+    );
     assert_eq!(fixture.runtime.active_job(), None);
     assert_eq!(
         fixture.runtime.input().state(),
@@ -1939,7 +2048,10 @@ fn fresh_matching_evidence_allows_one_execution_after_review_recheck_and_rerevie
 
     assert_eq!(fixture.review_count(), 2);
     assert_eq!(fixture.execute_count(), 1);
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
     assert_eq!(
         fixture.runtime.input().controller().executed,
         vec![proposal.0.clone()]
@@ -2056,7 +2168,10 @@ fn changed_evidence_after_review_blocks_execution() {
     assert_eq!(fixture.execute_count(), 0);
     let observations = fixture.guard_observations();
     assert_eq!(observations.len(), 2);
-    assert_eq!(observations[1].checkpoint, ActionCheckpoint::BeforeExecution);
+    assert_eq!(
+        observations[1].checkpoint,
+        ActionCheckpoint::BeforeExecution
+    );
     assert_eq!(observations[1].previous_revision, Some(1));
     assert_eq!(observations[1].returned_revision, Some(2));
     assert_blocked_waiting_clean(&fixture, job);
@@ -2103,10 +2218,7 @@ fn focus_loss_or_unknown_focus_at_either_checkpoint_blocks_execution() {
 fn changed_target_or_topology_after_review_blocks_execution() {
     for (response, expected_block) in [
         (GuardResponse::ChangedTarget, ActionBlock::TargetChanged),
-        (
-            GuardResponse::ChangedTopology,
-            ActionBlock::TopologyChanged,
-        ),
+        (GuardResponse::ChangedTopology, ActionBlock::TopologyChanged),
     ] {
         let log: CallLog = Rc::new(RefCell::new(Vec::new()));
         let backend_held = leftover_holds();
@@ -2331,9 +2443,8 @@ fn mismatched_and_replayed_review_tickets_never_execute() {
 fn guard_block_with_failed_cleanup_keeps_stopping_and_retries_only_pending_release() {
     let log: CallLog = Rc::new(RefCell::new(Vec::new()));
     let backend_held = leftover_holds();
-    let mut fixture = Fixture::new(
-        RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(1),
-    );
+    let mut fixture =
+        Fixture::new(RecordingInput::holding(Rc::clone(&log), &backend_held).failing_release(1));
     fixture.overlay.seed(&cue());
     assert_eq!(fixture.runtime.start_listening(), Ok(()));
     let job = fixture.start("click Settings");
@@ -2361,7 +2472,10 @@ fn guard_block_with_failed_cleanup_keeps_stopping_and_retries_only_pending_relea
             Call::EndJob(job),
         ]
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopping);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopping
+    );
     assert_eq!(fixture.runtime.active_job(), Some(job));
     assert!(fixture.runtime.input().release_pending());
     assert!(!fixture.runtime.input().is_active());
@@ -2385,7 +2499,10 @@ fn guard_block_with_failed_cleanup_keeps_stopping_and_retries_only_pending_relea
     assert_eq!(fixture.execute_count(), 0);
 
     assert_eq!(fixture.runtime.stop(job), Ok(()));
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Stopped);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Stopped
+    );
     assert_eq!(fixture.runtime.active_job(), None);
     assert!(!fixture.runtime.input().release_pending());
     assert!(fixture.runtime.input().controller().held.is_empty());
@@ -2613,7 +2730,10 @@ fn matching_target_still_executes_once_with_grant_and_checkpoints_aligned() {
         fixture.runtime.input().controller().executed,
         vec![proposal.0.clone()]
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
 }
 
 #[test]
@@ -2673,7 +2793,10 @@ fn missing_target_scoped_grant_never_executes_and_retry_executes_once_after_gran
         fixture.runtime.input().controller().executed,
         vec![proposal.0.clone()]
     );
-    assert_eq!(fixture.runtime.job(job).unwrap().status(), JobStatus::Running);
+    assert_eq!(
+        fixture.runtime.job(job).unwrap().status(),
+        JobStatus::Running
+    );
     assert_eq!(
         fixture.calls(),
         vec![
@@ -2768,22 +2891,13 @@ fn target_scoped_revocation_and_retry_require_a_matching_regrant() {
     assert_eq!(
         reviews,
         vec![
-            (
-                Some(scope(target(11, 3))),
-                PolicyDecision::Deny
-            ),
+            (Some(scope(target(11, 3))), PolicyDecision::Deny),
             (
                 Some(scope(target(22, 3))),
                 PolicyDecision::NeedsConfirmation
             ),
-            (
-                Some(scope(target(22, 3))),
-                PolicyDecision::Allow
-            ),
-            (
-                Some(scope(target(22, 3))),
-                PolicyDecision::Allow
-            ),
+            (Some(scope(target(22, 3))), PolicyDecision::Allow),
+            (Some(scope(target(22, 3))), PolicyDecision::Allow),
         ],
         "revocation stays bound to A; B requires confirmation and a matching regrant"
     );

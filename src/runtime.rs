@@ -1,44 +1,21 @@
-//! Synchronous orchestration, stop, and cleanup contracts for Orbit Desktop.
-//!
-//! [`Runtime`] owns the queue and coordinates the non-model adapters. It accepts
-//! jobs only while open, starts at most one job at a time, routes proposed
-//! actions through [`PermissionPolicy`] and [`InputCoordinator`], and requires
-//! confirmed cleanup before acknowledging cleanup to [`Job`] and reporting a
-//! waiting, stopped, completed, or failed state.
-//!
-//! # Safety boundary
-//!
-//! All adapter calls in this scaffold are synchronous. A call already inside
-//! `InputController::execute`, `SpeechTranscriber::transcribe`,
-//! `Provider::complete`, or `ScreenObserver::observe` cannot be preempted by
-//! this runtime. In particular, `SpeechController::stop_listening` blocks while
-//! transcription runs; `SpeechController::cancel_listening` rejects a cancel in
-//! that state. Because [`Runtime`] takes `&mut self`, a stop call cannot even
-//! enter this state machine until an in-progress adapter call has returned.
-//! Stop is therefore cooperative: it reaches [`JobStatus::Stopped`] only after
-//! the runtime regains control and cleanup succeeds. It is not an immediate or
-//! asynchronous cancellation mechanism.
-//!
-//! [`Runtime`] does not trust a caller's claim that the target is still valid.
-//! Before each permission review, and again immediately before execution, it
-//! asks its [`ActionGuard`] for fresh target, focus, and topology evidence.
-//! It rejects missing, stale, mismatched, unfocused, or changed evidence, and
-//! it reviews the policy again after the second observation. Evidence is a
-//! mock-level contract seam, not a Windows safety mechanism: no implementation
-//! here enumerates a screen, checks OS focus, observes real display topology,
-//! DPI, or UAC state, obtains consent, persists data, or performs real I/O.
-//! The guard is only as truthful as its adapter. All calls are synchronous
-//! and cooperative, so focus, permissions, UAC state, or topology can still
-//! change after the final check and before or during
-//! `InputController::execute`; this does not close that TOCTOU window or prove
-//! Windows behavior. The provider and screen ports are retained for a future
-//! planning loop but are not called by this control-plane implementation.
+//! One owner serializes port calls. The UI can close admission through a
+//! job-specific StopToken even inside a blocking call. The worker only
+//! acknowledges shutdown after the call returns and cleanup succeeds.
+//! An already dispatched OS request cannot always be recalled.
 
+use crate::authorization::ScreenShareConsentRequest;
+use crate::provider::{ModelReply, ModelRequest, Provider};
+use crate::screen::{ScreenObservation, ScreenObserver};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+#[path = "runtime_ports.rs"]
+mod ports;
 use std::fmt;
 
 use crate::audio::{
-    MicrophoneCapture, SpeechController, SpeechError, SpeechState, SpeechTranscriber,
-    Transcription,
+    MicrophoneCapture, SpeechController, SpeechError, SpeechState, SpeechTranscriber, Transcription,
 };
 use crate::authorization::{
     ActionReview, ActionTargetScope, PermissionLedger, PermissionPolicy, PolicyDecision,
@@ -46,13 +23,11 @@ use crate::authorization::{
 use crate::input::{
     validate_proposal, ActionProposal, InputController, InputCoordinator, InputError, InputState,
 };
-use crate::job::{
-    Job, JobId, JobStatus, TransitionError, TransitionErrorKind, UserRequest,
-};
+use crate::job::{Job, JobId, JobStatus, TransitionError, TransitionErrorKind, UserRequest};
 use crate::overlay::Overlay;
 use crate::screen::{DisplayId, WindowId};
 
-/// Front door for a future assistant runtime used by UI and input adapters.
+/// Front door for the assistant runtime used by UI and input adapters.
 pub trait Assistant {
     /// Runtime-specific failure type.
     type Error;
@@ -72,11 +47,11 @@ pub trait Assistant {
     fn jobs(&self) -> Vec<Job>;
 }
 
-/// Groups the adapters a future runtime would coordinate.
+/// Groups the runtime adapters.
 ///
 /// Constructing this value does not run, check, or enforce anything by itself.
 /// [`Runtime::new`] wraps the input, speech, and overlay adapters in their
-/// coordinating guards; no concrete hardware or network adapter ships here.
+/// coordinating guards. The Windows binary supplies platform implementations.
 pub struct AssistantPorts<P, S, I, A, T, O, Y, G> {
     /// Provider/model adapter.
     pub provider: P,
@@ -268,7 +243,9 @@ where
             Self::Closed => formatter.write_str("runtime is closed and no longer accepts work"),
             Self::UnknownJob(job_id) => write!(formatter, "unknown job {}", job_id.0),
             Self::ActiveJob(job_id) => write!(formatter, "job {} is still active", job_id.0),
-            Self::JobNotActive(job_id) => write!(formatter, "job {} is not the active job", job_id.0),
+            Self::JobNotActive(job_id) => {
+                write!(formatter, "job {} is not the active job", job_id.0)
+            }
             Self::JobEnded(job_id) => write!(
                 formatter,
                 "job {} was stopped and its permissions were ended; submit a new request",
@@ -276,7 +253,9 @@ where
             ),
             Self::IdExhausted => formatter.write_str("job identifier space is exhausted"),
             Self::Transition(error) => write!(formatter, "job transition rejected: {}", error),
-            Self::Input(error) => write!(formatter, "input coordinator operation failed: {}", error),
+            Self::Input(error) => {
+                write!(formatter, "input coordinator operation failed: {}", error)
+            }
             Self::CleanupFailed {
                 job_id: Some(job_id),
                 errors,
@@ -388,8 +367,7 @@ pub enum ActionObservation {
 /// evidence the runtime rejects prevents execution and enters the same cleanup
 /// and wait-for-user path as a policy denial.
 ///
-/// This trait is deliberately absent from any real Windows backend in this
-/// scaffold. Implementations must still account for changes that happen after
+/// Implementations must still account for changes that happen after
 /// their final observation returns, because the runtime cannot close that
 /// window (see the module safety-boundary notes).
 pub trait ActionGuard {
@@ -457,9 +435,7 @@ impl fmt::Display for ActionBlock {
             Self::StaleEvidence => {
                 formatter.write_str("evidence revision is not newer than the last accepted one")
             }
-            Self::FocusLost => {
-                formatter.write_str("the intended target was not observed focused")
-            }
+            Self::FocusLost => formatter.write_str("the intended target was not observed focused"),
             Self::FocusUnknown => formatter.write_str("focus could not be confirmed"),
             Self::TargetChanged => {
                 formatter.write_str("the target window or display changed after review")
@@ -495,7 +471,11 @@ impl<GE: fmt::Display> fmt::Display for GuardError<GE> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Adapter(error) => {
-                write!(formatter, "action guard could not observe fresh evidence: {}", error)
+                write!(
+                    formatter,
+                    "action guard could not observe fresh evidence: {}",
+                    error
+                )
             }
             Self::Evidence(block) => write!(formatter, "action guard evidence rejected: {}", block),
         }
@@ -527,12 +507,8 @@ pub enum ActionReviewOutcome {
     /// The policy allowed the action and issued a one-use ticket that still
     /// requires fresh revalidation before execution.
     Reviewed(ReviewedAction),
-    /// The policy requires user confirmation and this outcome carries no scope.
-    ///
-    /// A UI must bind the displayed request and recorded grant to the exact job,
-    /// proposal, and observed [`ActionTargetScope`] reviewed by policy. Request
-    /// confirmation again if that scope cannot be matched or has changed.
-    NeedsConfirmation,
+    /// The same request must be returned by the approval UI.
+    NeedsConfirmation(ApprovalRequest),
     /// The policy refused the action.
     Denied,
 }
@@ -543,7 +519,7 @@ pub enum ActionOutcome {
     /// Both evidence checks and both policy reviews passed and the input
     /// coordinator executed the action.
     Executed,
-    /// The policy requires user confirmation and this outcome carries no scope.
+    /// Compatibility result. Obtain the bound scope via Runtime::pending_approval.
     ///
     /// See [`ActionReviewOutcome::NeedsConfirmation`] for the UI approval contract.
     NeedsConfirmation,
@@ -643,11 +619,9 @@ where
                 ),
                 None => write!(formatter, "cleanup remains pending: {}", errors),
             },
-            Self::CleanupAfterGuard { guard, errors } => write!(
-                formatter,
-                "{}; cleanup remains pending: {}",
-                guard, errors
-            ),
+            Self::CleanupAfterGuard { guard, errors } => {
+                write!(formatter, "{}; cleanup remains pending: {}", guard, errors)
+            }
         }
     }
 }
@@ -674,9 +648,9 @@ pub enum VoiceError<AE, TE> {
 impl<AE: fmt::Display, TE: fmt::Display> fmt::Display for VoiceError<AE, TE> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unavailable => {
-                formatter.write_str("speech input is unavailable while runtime cleanup is pending or closed")
-            }
+            Self::Unavailable => formatter.write_str(
+                "speech input is unavailable while runtime cleanup is pending or closed",
+            ),
             Self::Speech(error) => write!(formatter, "{}", error),
         }
     }
@@ -696,6 +670,45 @@ struct CleanupProgress {
     overlay: bool,
 }
 
+/// A latch belongs to one run. A late signal cannot cancel its successor.
+#[derive(Clone, Default)]
+pub struct StopToken(Arc<AtomicBool>);
+
+impl StopToken {
+    pub fn request_stop(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.cancelled() {
+            Err("Stop requested")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub job_id: JobId,
+    pub proposal: ActionProposal,
+    pub target: ActionTargetScope,
+    pub revision: u64,
+}
+
+impl From<ActionEvidence> for ApprovalRequest {
+    fn from(ev: ActionEvidence) -> Self {
+        Self {
+            job_id: ev.job_id,
+            target: action_target_scope(&ev),
+            proposal: ev.proposal,
+            revision: ev.revision,
+        }
+    }
+}
+
 /// One-job-at-a-time synchronous control plane for Orbit.
 ///
 /// New requests enter a FIFO job list in [`JobStatus::Queued`].
@@ -713,23 +726,15 @@ struct CleanupProgress {
 /// only after runtime cleanup is confirmed. A closed runtime stays closed even
 /// when cleanup fails; calling `shutdown` again retries only pending stages.
 ///
-/// The runtime is not `Clone` and has no internal concurrency, shared
-/// cancellation flag, or background scheduler. It makes no claim of
-/// preemption. A stopped job is not resumed in place because stopping ended
-/// its permissions; submit a new request for further work.
-///
-/// Every execution path asks the [`ActionGuard`] for fresh evidence before
-/// review and again immediately before input execution, and checks the policy
-/// again after that second observation. With no real guard adapter this only
-/// proves the mock contract, not Windows focus, DPI, UAC, timing, or safety.
+/// The worker owns the runtime exclusively. The UI retains the stop latch.
 pub struct Runtime<P, S, I, A, T, O, Y, G>
 where
     I: InputController,
     A: MicrophoneCapture,
     T: SpeechTranscriber,
 {
-    _provider: P,
-    _screen: S,
+    provider: P,
+    screen: S,
     input: InputCoordinator<I>,
     speech: SpeechController<A, T>,
     overlay: O,
@@ -739,11 +744,15 @@ where
     next_job_id: u64,
     active_job: Option<JobId>,
     pending_review: Option<ReviewedAction>,
+    approval: Option<ApprovalRequest>,
+    stop_token: StopToken,
     last_guard_revision: Option<u64>,
     cleanup: CleanupProgress,
     closed: bool,
 }
 
+// Each port preserves its own typed errors in the public runtime contract.
+#[allow(clippy::type_complexity)]
 impl<P, S, I, A, T, O, Y, G> Runtime<P, S, I, A, T, O, Y, G>
 where
     I: InputController,
@@ -759,6 +768,10 @@ where
     /// speech starts idle. Successfully stopping a job leaves input halted
     /// until an explicit [`Runtime::resume_job`] call.
     pub fn new(ports: AssistantPorts<P, S, I, A, T, O, Y, G>) -> Self {
+        Self::with_first_id(ports, JobId(1))
+    }
+
+    pub fn with_first_id(ports: AssistantPorts<P, S, I, A, T, O, Y, G>, first: JobId) -> Self {
         let AssistantPorts {
             provider,
             screen,
@@ -770,21 +783,41 @@ where
             guard,
         } = ports;
         Self {
-            _provider: provider,
-            _screen: screen,
+            provider,
+            screen,
             input: InputCoordinator::new(input),
             speech: SpeechController::new(audio, transcriber),
             overlay,
             policy,
             guard,
             jobs: Vec::new(),
-            next_job_id: 1,
+            next_job_id: first.0,
             active_job: None,
             pending_review: None,
+            approval: None,
+            stop_token: StopToken::default(),
             last_guard_revision: None,
             cleanup: CleanupProgress::default(),
             closed: false,
         }
+    }
+
+    /// Attach the UI latch before any work can be dispatched.
+    pub fn start_cancellable(
+        &mut self,
+        token: StopToken,
+    ) -> Result<Option<JobId>, RuntimeError<I::Error, A::Error, O::Error>> {
+        let job = self.start_next()?;
+        if job.is_some() {
+            self.stop_token = token;
+        }
+        Ok(job)
+    }
+
+    pub fn pending_approval(&self) -> Option<&ApprovalRequest> {
+        self.approval
+            .as_ref()
+            .filter(|_| !self.stop_token.cancelled())
     }
 
     /// Returns whether the runtime is open and accepting new submissions.
@@ -825,7 +858,10 @@ where
     /// Accepts a request into the FIFO queue without starting it.
     ///
     /// A closed runtime rejects submissions without calling any adapter.
-    pub fn submit(&mut self, request: UserRequest) -> Result<JobId, RuntimeError<I::Error, A::Error, O::Error>> {
+    pub fn submit(
+        &mut self,
+        request: UserRequest,
+    ) -> Result<JobId, RuntimeError<I::Error, A::Error, O::Error>> {
         if self.closed {
             return Err(RuntimeError::Closed);
         }
@@ -875,9 +911,9 @@ where
             return Err(RuntimeError::Input(error));
         }
         self.pending_review = None;
-        self.jobs[index]
-            .start()
-            .map_err(RuntimeError::Transition)?;
+        self.approval = None;
+        self.stop_token = StopToken::default();
+        self.jobs[index].start().map_err(RuntimeError::Transition)?;
         let job_id = self.jobs[index].id;
         self.active_job = Some(job_id);
         self.cleanup = CleanupProgress::default();
@@ -917,20 +953,23 @@ where
         &mut self,
         job_id: JobId,
         proposal: ActionProposal,
-    ) -> Result<
-        ActionReviewOutcome,
-        ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>,
-    > {
+    ) -> Result<ActionReviewOutcome, ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>>
+    {
         // A new review supersedes any earlier ticket, even if this review
         // later fails. Old tickets must never remain executable.
         self.pending_review = None;
+        self.approval = None;
         let index = self
             .jobs
             .iter()
             .position(|job| job.id == job_id)
             .ok_or(ActionError::UnknownJob(job_id))?;
         let status = self.jobs[index].status();
-        if self.closed || self.active_job != Some(job_id) || status != JobStatus::Running {
+        if self.stop_token.cancelled()
+            || self.closed
+            || self.active_job != Some(job_id)
+            || status != JobStatus::Running
+        {
             return Err(ActionError::JobNotReady { job_id, status });
         }
 
@@ -950,15 +989,11 @@ where
             return Err(ActionError::Input(InputError::Invalid(error)));
         }
 
-        let evidence = match self.observe_evidence(
-            job_id,
-            &proposal,
-            ActionCheckpoint::BeforeReview,
-            None,
-        ) {
-            Ok(evidence) => evidence,
-            Err(error) => return Err(self.block_action(index, job_id, error)),
-        };
+        let evidence =
+            match self.observe_evidence(job_id, &proposal, ActionCheckpoint::BeforeReview, None) {
+                Ok(evidence) => evidence,
+                Err(error) => return Err(self.block_action(index, job_id, error)),
+            };
 
         let review = ActionReview {
             job_id,
@@ -984,7 +1019,11 @@ where
                     });
                 }
                 let outcome = match decision {
-                    PolicyDecision::NeedsConfirmation => ActionReviewOutcome::NeedsConfirmation,
+                    PolicyDecision::NeedsConfirmation => {
+                        let request = ApprovalRequest::from(evidence);
+                        self.approval = Some(request.clone());
+                        ActionReviewOutcome::NeedsConfirmation(request)
+                    }
                     PolicyDecision::Deny => ActionReviewOutcome::Denied,
                     PolicyDecision::Allow => unreachable!("allow handled above"),
                 };
@@ -1022,10 +1061,7 @@ where
     pub fn execute_reviewed_action(
         &mut self,
         reviewed: ReviewedAction,
-    ) -> Result<
-        ActionOutcome,
-        ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>,
-    > {
+    ) -> Result<ActionOutcome, ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>> {
         let job_id = reviewed.job_id;
         let index = self
             .jobs
@@ -1033,7 +1069,11 @@ where
             .position(|job| job.id == job_id)
             .ok_or(ActionError::UnknownJob(job_id))?;
         let status = self.jobs[index].status();
-        if self.closed || self.active_job != Some(job_id) || status != JobStatus::Running {
+        if self.stop_token.cancelled()
+            || self.closed
+            || self.active_job != Some(job_id)
+            || status != JobStatus::Running
+        {
             return Err(ActionError::JobNotReady { job_id, status });
         }
 
@@ -1105,7 +1145,10 @@ where
                     });
                 }
                 let outcome = match decision {
-                    PolicyDecision::NeedsConfirmation => ActionOutcome::NeedsConfirmation,
+                    PolicyDecision::NeedsConfirmation => {
+                        self.approval = Some(fresh.into());
+                        ActionOutcome::NeedsConfirmation
+                    }
                     PolicyDecision::Deny => ActionOutcome::Denied,
                     PolicyDecision::Allow => unreachable!("allow handled above"),
                 };
@@ -1123,7 +1166,14 @@ where
             }
         }
 
-        match self.input.execute_proposal(&reviewed.proposal) {
+        if self.stop_token.cancelled() {
+            return Err(ActionError::JobNotReady { job_id, status });
+        }
+        let result = self.input.execute_proposal(&reviewed.proposal);
+        if self.stop_token.cancelled() && result.is_ok() {
+            return Err(ActionError::JobNotReady { job_id, status });
+        }
+        match result {
             Ok(()) => Ok(ActionOutcome::Executed),
             Err(error) => Err(self.handle_input_failure(job_id, error)),
         }
@@ -1160,13 +1210,10 @@ where
         &mut self,
         job_id: JobId,
         proposal: ActionProposal,
-    ) -> Result<
-        ActionOutcome,
-        ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>,
-    > {
+    ) -> Result<ActionOutcome, ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error>> {
         match self.review_action(job_id, proposal)? {
             ActionReviewOutcome::Reviewed(reviewed) => self.execute_reviewed_action(reviewed),
-            ActionReviewOutcome::NeedsConfirmation => Ok(ActionOutcome::NeedsConfirmation),
+            ActionReviewOutcome::NeedsConfirmation(_) => Ok(ActionOutcome::NeedsConfirmation),
             ActionReviewOutcome::Denied => Ok(ActionOutcome::Denied),
         }
     }
@@ -1204,6 +1251,9 @@ where
         if !matches!(status, JobStatus::WaitingForUser | JobStatus::Paused) {
             return Err(Self::invalid_transition(status, JobStatus::Running));
         }
+        if self.stop_token.cancelled() {
+            return Err(RuntimeError::JobEnded(job_id));
+        }
 
         if let Err(error) = self.input.resume() {
             self.cleanup.input = false;
@@ -1213,6 +1263,7 @@ where
             .resume()
             .map_err(RuntimeError::Transition)?;
         self.pending_review = None;
+        self.approval = None;
         self.active_job = Some(job_id);
         self.cleanup = CleanupProgress::default();
         Ok(())
@@ -1269,6 +1320,7 @@ where
                     return Err(RuntimeError::JobNotActive(job_id));
                 }
                 self.pending_review = None;
+                self.approval = None;
                 self.enter_stopping(job_id)?;
                 self.confirm_stopping(job_id)
             }
@@ -1277,12 +1329,14 @@ where
                     return Err(RuntimeError::JobNotActive(job_id));
                 }
                 self.pending_review = None;
+                self.approval = None;
                 self.policy.end_job_permissions(job_id);
                 self.confirm_stopping(job_id)
             }
-            JobStatus::Stopped | JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled => {
-                Ok(())
-            }
+            JobStatus::Stopped
+            | JobStatus::Completed
+            | JobStatus::Failed
+            | JobStatus::Cancelled => Ok(()),
         }
     }
 
@@ -1298,9 +1352,7 @@ where
         // A capture may exist even if a prior cleanup was confirmed, so a
         // later stop must cancel and confirm release again.
         self.cleanup.speech = false;
-        self.speech
-            .start_listening()
-            .map_err(VoiceError::Speech)
+        self.speech.start_listening().map_err(VoiceError::Speech)
     }
 
     /// Ends capture, validates the clip, and transcribes it synchronously.
@@ -1310,15 +1362,11 @@ where
     /// submit it as a voice request only after the call returns, at which point
     /// admission and current runtime state are checked again. Runtime cleanup
     /// remains unavailable until this synchronous call returns.
-    pub fn finish_listening(
-        &mut self,
-    ) -> Result<Transcription, VoiceError<A::Error, T::Error>> {
+    pub fn finish_listening(&mut self) -> Result<Transcription, VoiceError<A::Error, T::Error>> {
         if !self.voice_available() {
             return Err(VoiceError::Unavailable);
         }
-        self.speech
-            .stop_listening()
-            .map_err(VoiceError::Speech)
+        self.speech.stop_listening().map_err(VoiceError::Speech)
     }
 
     /// Closes admission permanently, cancels queued jobs, and stops active work.
@@ -1332,11 +1380,11 @@ where
     /// [`RuntimeError::CleanupFailed`] and a subsequent `shutdown` retries only
     /// unconfirmed stages. Success is idempotent and does not recancel an
     /// already stopped active job.
-    pub fn shutdown(
-        &mut self,
-    ) -> Result<(), RuntimeError<I::Error, A::Error, O::Error>> {
+    pub fn shutdown(&mut self) -> Result<(), RuntimeError<I::Error, A::Error, O::Error>> {
         self.closed = true;
+        self.stop_token.request_stop();
         self.pending_review = None;
+        self.approval = None;
         let active = self.active_job;
 
         if let Some(job_id) = active {
@@ -1473,6 +1521,7 @@ where
         index: usize,
     ) -> Result<(), CleanupErrors<I::Error, A::Error, O::Error>> {
         self.pending_review = None;
+        self.approval = None;
         let errors = self.attempt_cleanup();
         if !errors.is_empty() {
             return Err(errors);
@@ -1491,7 +1540,9 @@ where
         job_id: JobId,
     ) -> Result<(), RuntimeError<I::Error, A::Error, O::Error>> {
         self.pending_review = None;
+        self.approval = None;
         let index = self.job_index(job_id)?;
+        self.stop_token.request_stop();
         self.jobs[index]
             .request_stop()
             .map_err(RuntimeError::Transition)?;
@@ -1505,6 +1556,7 @@ where
         input: InputError<I::Error>,
     ) -> ActionError<I::Error, A::Error, O::Error, Y::Error, G::Error> {
         self.pending_review = None;
+        self.approval = None;
         if matches!(&input, InputError::Invalid(_)) || self.enter_stopping(job_id).is_err() {
             return ActionError::Input(input);
         }
@@ -1522,6 +1574,7 @@ where
         job_id: JobId,
     ) -> Result<(), RuntimeError<I::Error, A::Error, O::Error>> {
         self.pending_review = None;
+        self.approval = None;
         let errors = self.attempt_cleanup();
         if !errors.is_empty() {
             return Err(RuntimeError::CleanupFailed {
@@ -1595,6 +1648,7 @@ where
             return Err(Self::invalid_transition(status, target));
         }
         self.pending_review = None;
+        self.approval = None;
 
         let errors = self.attempt_cleanup();
         if !errors.is_empty() {
@@ -1605,15 +1659,18 @@ where
             });
         }
 
+        if self.stop_token.cancelled() {
+            self.enter_stopping(job_id)?;
+            self.confirm_stopping(job_id)?;
+            return Err(RuntimeError::JobEnded(job_id));
+        }
         // Completion and failure both require acknowledged cleanup.
         self.jobs[index].mark_cleanup_complete();
         match target {
             JobStatus::Completed => self.jobs[index]
                 .complete()
                 .map_err(RuntimeError::Transition)?,
-            JobStatus::Failed => self.jobs[index]
-                .fail()
-                .map_err(RuntimeError::Transition)?,
+            JobStatus::Failed => self.jobs[index].fail().map_err(RuntimeError::Transition)?,
             _ => unreachable!("finish_active is only used for completed or failed"),
         }
         self.policy.end_job_permissions(job_id);
@@ -1668,6 +1725,9 @@ where
 
 #[cfg(test)]
 mod tests {
+    mod regression {
+        include!("runtime_regression.rs");
+    }
     use std::convert::Infallible;
     use std::fmt;
 
@@ -1813,10 +1873,7 @@ mod tests {
     impl PermissionPolicy for ScriptedPolicy {
         type Error = TestPolicyError;
 
-        fn review_action(
-            &mut self,
-            review: &ActionReview,
-        ) -> Result<PolicyDecision, Self::Error> {
+        fn review_action(&mut self, review: &ActionReview) -> Result<PolicyDecision, Self::Error> {
             self.reviews += 1;
             if self.ended_jobs.contains(&review.job_id) {
                 return Ok(PolicyDecision::Deny);
@@ -1940,8 +1997,7 @@ mod tests {
         }
     }
 
-    type RuntimeErrorForTests =
-        RuntimeError<TestInputError, MockAudioError, MockOverlayError>;
+    type RuntimeErrorForTests = RuntimeError<TestInputError, MockAudioError, MockOverlayError>;
     type TestRuntime = Runtime<
         (),
         (),
@@ -2182,7 +2238,9 @@ mod tests {
         let job = runtime.submit(request("open display")).unwrap();
         assert_eq!(runtime.start_next(), Ok(Some(job)));
 
-        let error = runtime.stop(job).expect_err("all cleanup stages should fail");
+        let error = runtime
+            .stop(job)
+            .expect_err("all cleanup stages should fail");
         match error {
             RuntimeError::CleanupFailed {
                 job_id: Some(failed_job),
@@ -2195,9 +2253,7 @@ mod tests {
                 );
                 assert_eq!(
                     errors.speech,
-                    Some(SpeechCleanupError::Capture(MockAudioError(
-                        "cancel failed"
-                    )))
+                    Some(SpeechCleanupError::Capture(MockAudioError("cancel failed")))
                 );
                 assert_eq!(errors.overlay, Some(MockOverlayError::Unavailable));
                 assert!(!errors.is_empty());
@@ -2256,7 +2312,9 @@ mod tests {
         let job = runtime.submit(request("open display")).unwrap();
         assert_eq!(runtime.start_next(), Ok(Some(job)));
 
-        let error = runtime.stop(job).expect_err("microphone cancel should fail");
+        let error = runtime
+            .stop(job)
+            .expect_err("microphone cancel should fail");
         match error {
             RuntimeError::CleanupFailed {
                 job_id: Some(failed_job),
@@ -2266,9 +2324,7 @@ mod tests {
                 assert_eq!(errors.input, None);
                 assert_eq!(
                     errors.speech,
-                    Some(SpeechCleanupError::Capture(MockAudioError(
-                        "cancel failed"
-                    )))
+                    Some(SpeechCleanupError::Capture(MockAudioError("cancel failed")))
                 );
                 assert_eq!(errors.overlay, None);
             }
@@ -2427,12 +2483,12 @@ mod tests {
         assert_eq!(runtime.resume_job(job), Ok(()));
         assert_eq!(runtime.input().controller().release_attempts, 1);
         assert_eq!(runtime.overlay.clear_attempts, 1);
-        assert_eq!(runtime.perform_action(job, press_key()), Ok(ActionOutcome::Executed));
-        assert_eq!(runtime.policy.reviews, 3);
         assert_eq!(
-            runtime.input().controller().executed,
-            vec![press_key().0]
+            runtime.perform_action(job, press_key()),
+            Ok(ActionOutcome::Executed)
         );
+        assert_eq!(runtime.policy.reviews, 3);
+        assert_eq!(runtime.input().controller().executed, vec![press_key().0]);
         assert_eq!(runtime.stop(job), Ok(()));
         assert_eq!(runtime.input().controller().release_attempts, 2);
         assert_eq!(runtime.overlay.clear_attempts, 2);
@@ -2473,9 +2529,7 @@ mod tests {
                 );
                 assert_eq!(
                     errors.speech,
-                    Some(SpeechCleanupError::Capture(MockAudioError(
-                        "cancel failed"
-                    )))
+                    Some(SpeechCleanupError::Capture(MockAudioError("cancel failed")))
                 );
                 assert_eq!(errors.overlay, None);
             }
@@ -2569,7 +2623,10 @@ mod tests {
             .perform_action(job, press_key())
             .expect_err("waiting-state cleanup should fail");
         match error {
-            ActionError::Cleanup { policy: None, errors } => {
+            ActionError::Cleanup {
+                policy: None,
+                errors,
+            } => {
                 assert_eq!(
                     errors.input,
                     Some(InputError::Release(TestInputError::Release))
@@ -2615,10 +2672,7 @@ mod tests {
             Ok(ActionOutcome::Executed)
         );
         assert_eq!(runtime.job(job).unwrap().status(), JobStatus::Running);
-        assert_eq!(
-            runtime.input().controller().executed,
-            vec![press_key().0]
-        );
+        assert_eq!(runtime.input().controller().executed, vec![press_key().0]);
         assert_eq!(runtime.input().controller().release_attempts, 0);
 
         assert_eq!(runtime.complete_job(job), Ok(()));
@@ -2822,7 +2876,9 @@ mod tests {
         let job = runtime.submit(request("work that errors")).unwrap();
         assert_eq!(runtime.start_next(), Ok(Some(job)));
 
-        let error = runtime.fail_job(job).expect_err("input release should fail");
+        let error = runtime
+            .fail_job(job)
+            .expect_err("input release should fail");
         match error {
             RuntimeError::CleanupFailed {
                 job_id: Some(failed_job),
@@ -2856,7 +2912,10 @@ mod tests {
         let second = clean_runtime.submit(request("another failure")).unwrap();
         assert_eq!(clean_runtime.start_next(), Ok(Some(second)));
         assert_eq!(clean_runtime.fail_job(second), Ok(()));
-        assert_eq!(clean_runtime.job(second).unwrap().status(), JobStatus::Failed);
+        assert_eq!(
+            clean_runtime.job(second).unwrap().status(),
+            JobStatus::Failed
+        );
         assert_eq!(clean_runtime.active_job(), None);
         assert_eq!(clean_runtime.input().controller().release_attempts, 1);
         assert_eq!(clean_runtime.policy.ended_jobs, vec![second]);
@@ -2899,9 +2958,7 @@ mod tests {
                 );
                 assert_eq!(
                     errors.speech,
-                    Some(SpeechCleanupError::Capture(MockAudioError(
-                        "cancel failed"
-                    )))
+                    Some(SpeechCleanupError::Capture(MockAudioError("cancel failed")))
                 );
                 assert_eq!(errors.overlay, Some(MockOverlayError::Unavailable));
             }
@@ -3013,10 +3070,7 @@ mod tests {
         assert_eq!(runtime.policy.reviews, 2);
         assert_eq!(runtime.input().controller().executed.len(), 1);
 
-        assert_eq!(
-            runtime.resume_job(job),
-            Err(RuntimeError::JobEnded(job))
-        );
+        assert_eq!(runtime.resume_job(job), Err(RuntimeError::JobEnded(job)));
         assert_eq!(runtime.job(job).unwrap().status(), JobStatus::Stopped);
         assert_eq!(runtime.active_job(), None);
         assert!(!runtime.input().is_active());
@@ -3198,7 +3252,10 @@ mod tests {
     fn unknown_and_invalid_job_operations_call_no_adapters() {
         let mut runtime = test_runtime(ScriptedPolicy::allow());
         let missing = JobId(99);
-        assert_eq!(runtime.stop(missing), Err(RuntimeError::UnknownJob(missing)));
+        assert_eq!(
+            runtime.stop(missing),
+            Err(RuntimeError::UnknownJob(missing))
+        );
         assert_eq!(
             runtime.complete_job(missing),
             Err(RuntimeError::UnknownJob(missing))
@@ -3293,9 +3350,14 @@ mod tests {
             proposal: proposal.clone(),
             target: Some(allow_guard_scope()),
         };
-        assert_eq!(runtime.policy.review_action(&review), Ok(PolicyDecision::Deny));
         assert_eq!(
-            runtime.policy.grant_action(job, proposal, allow_guard_scope()),
+            runtime.policy.review_action(&review),
+            Ok(PolicyDecision::Deny)
+        );
+        assert_eq!(
+            runtime
+                .policy
+                .grant_action(job, proposal, allow_guard_scope()),
             Err(AuthorizationError::JobEnded)
         );
     }

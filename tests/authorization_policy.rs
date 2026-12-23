@@ -274,10 +274,7 @@ fn incomplete_or_malformed_actions_are_denied_and_never_grantable() {
             "fixture must be structurally incomplete: {proposal:?}"
         );
         let review = action_review(1, proposal.clone());
-        assert_eq!(
-            review_action(&mut ledger, &review),
-            PolicyDecision::Deny
-        );
+        assert_eq!(review_action(&mut ledger, &review), PolicyDecision::Deny);
         assert_eq!(
             ledger.grant_action(job(1), proposal.clone(), scope()),
             Err(AuthorizationError::IncompleteAction)
@@ -290,10 +287,7 @@ fn incomplete_or_malformed_actions_are_denied_and_never_grantable() {
             ledger.revoke_action(job(1), proposal.clone(), scope()),
             Err(AuthorizationError::IncompleteAction)
         );
-        assert_eq!(
-            review_action(&mut ledger, &review),
-            PolicyDecision::Deny
-        );
+        assert_eq!(review_action(&mut ledger, &review), PolicyDecision::Deny);
     }
 
     // Failed attempts to record decisions leave unrelated explicit grants intact.
@@ -320,56 +314,26 @@ fn incomplete_screen_scopes_are_denied_and_never_grantable() {
         share_request(1, display(1), destination(" \t\n", "model-a")),
         share_request(1, display(1), destination("provider-a", "")),
         share_request(1, display(1), destination("provider-a", " \t")),
-        share_request(
-            1,
-            region(1, 10, 10, 0, 10),
-            valid_destination.clone(),
-        ),
-        share_request(
-            1,
-            region(1, 10, 10, 10, 0),
-            valid_destination.clone(),
-        ),
-        share_request(
-            1,
-            region(1, 10, 10, 0, 0),
-            valid_destination.clone(),
-        ),
+        share_request(1, region(1, 10, 10, 0, 10), valid_destination.clone()),
+        share_request(1, region(1, 10, 10, 10, 0), valid_destination.clone()),
+        share_request(1, region(1, 10, 10, 0, 0), valid_destination.clone()),
     ];
 
     for request in incomplete {
+        assert_eq!(review_screen(&mut ledger, &request), PolicyDecision::Deny);
         assert_eq!(
-            review_screen(&mut ledger, &request),
-            PolicyDecision::Deny
-        );
-        assert_eq!(
-            ledger.grant_screen_share(
-                request.job_id,
-                request.target,
-                request.destination.clone()
-            ),
+            ledger.grant_screen_share(request.job_id, request.target, request.destination.clone()),
             Err(AuthorizationError::IncompleteScreenShareScope)
         );
         assert_eq!(
-            ledger.deny_screen_share(
-                request.job_id,
-                request.target,
-                request.destination.clone()
-            ),
+            ledger.deny_screen_share(request.job_id, request.target, request.destination.clone()),
             Err(AuthorizationError::IncompleteScreenShareScope)
         );
         assert_eq!(
-            ledger.revoke_screen_share(
-                request.job_id,
-                request.target,
-                request.destination.clone()
-            ),
+            ledger.revoke_screen_share(request.job_id, request.target, request.destination.clone()),
             Err(AuthorizationError::IncompleteScreenShareScope)
         );
-        assert_eq!(
-            review_screen(&mut ledger, &request),
-            PolicyDecision::Deny
-        );
+        assert_eq!(review_screen(&mut ledger, &request), PolicyDecision::Deny);
     }
 
     // Failed attempts to record decisions leave the valid grant intact.
@@ -419,9 +383,7 @@ fn action_grant_matches_only_the_same_job_and_exact_proposal() {
     }
 
     let typed = type_text("hello");
-    ledger
-        .grant_action(job(1), typed.clone(), scope())
-        .unwrap();
+    ledger.grant_action(job(1), typed.clone(), scope()).unwrap();
     assert_eq!(
         review_action(&mut ledger, &action_review(1, typed.clone())),
         PolicyDecision::Allow
@@ -484,16 +446,8 @@ fn screen_grant_matches_only_the_same_job_target_and_destination() {
         share_request(1, display(2), destination_a.clone()),
         share_request(1, window(1), destination_a.clone()),
         share_request(1, region(2, 0, 0, 10, 10), destination_a.clone()),
-        share_request(
-            1,
-            display(1),
-            destination("provider-b", "model-a"),
-        ),
-        share_request(
-            1,
-            display(1),
-            destination("provider-a", "model-b"),
-        ),
+        share_request(1, display(1), destination("provider-b", "model-a")),
+        share_request(1, display(1), destination("provider-a", "model-b")),
     ];
     for request in &mismatches {
         assert_eq!(
@@ -504,10 +458,7 @@ fn screen_grant_matches_only_the_same_job_target_and_destination() {
     }
 
     assert_eq!(
-        review_screen(
-            &mut ledger,
-            &share_request(1, display(1), destination_a)
-        ),
+        review_screen(&mut ledger, &share_request(1, display(1), destination_a)),
         PolicyDecision::Allow
     );
 }
@@ -531,11 +482,7 @@ fn approved_region_does_not_cover_expansions_or_other_scopes() {
     assert_eq!(
         review_screen(
             &mut ledger,
-            &share_request(
-                1,
-                region(1, 150, 120, 150, 100),
-                destination_a.clone()
-            )
+            &share_request(1, region(1, 150, 120, 150, 100), destination_a.clone())
         ),
         PolicyDecision::Allow
     );
@@ -561,16 +508,8 @@ fn approved_region_does_not_cover_expansions_or_other_scopes() {
         share_request(2, approved, destination_a.clone()),
         share_request(1, display(1), destination_a.clone()),
         share_request(1, window(1), destination_a.clone()),
-        share_request(
-            1,
-            region(2, 100, 100, 200, 150),
-            destination_a.clone(),
-        ),
-        share_request(
-            1,
-            approved,
-            destination("provider-b", "model-a"),
-        ),
+        share_request(1, region(2, 100, 100, 200, 150), destination_a.clone()),
+        share_request(1, approved, destination("provider-b", "model-a")),
     ];
     for request in &other_scopes {
         assert_eq!(
@@ -581,10 +520,7 @@ fn approved_region_does_not_cover_expansions_or_other_scopes() {
     }
 
     assert_eq!(
-        review_screen(
-            &mut ledger,
-            &share_request(1, approved, destination_a)
-        ),
+        review_screen(&mut ledger, &share_request(1, approved, destination_a)),
         PolicyDecision::Allow
     );
 }
@@ -609,11 +545,7 @@ fn approved_window_covers_only_that_exact_window() {
         share_request(1, display(1), destination_a.clone()),
         share_request(1, region(1, 0, 0, 10, 10), destination_a.clone()),
         share_request(2, window(7), destination_a.clone()),
-        share_request(
-            1,
-            window(7),
-            destination("provider-a", "model-b"),
-        ),
+        share_request(1, window(7), destination("provider-a", "model-b")),
     ];
     for request in &mismatches {
         assert_eq!(
@@ -624,10 +556,7 @@ fn approved_window_covers_only_that_exact_window() {
     }
 
     assert_eq!(
-        review_screen(
-            &mut ledger,
-            &share_request(1, window(7), destination_a)
-        ),
+        review_screen(&mut ledger, &share_request(1, window(7), destination_a)),
         PolicyDecision::Allow
     );
 }
@@ -902,10 +831,7 @@ fn revoking_a_subregion_drops_the_wider_grant_without_resurrecting_it() {
         .grant_screen_share(job(1), outer, destination_a.clone())
         .unwrap();
     assert_eq!(
-        review_screen(
-            &mut ledger,
-            &share_request(1, outer, destination_a.clone())
-        ),
+        review_screen(&mut ledger, &share_request(1, outer, destination_a.clone())),
         PolicyDecision::Allow
     );
 
@@ -913,10 +839,7 @@ fn revoking_a_subregion_drops_the_wider_grant_without_resurrecting_it() {
         .revoke_screen_share(job(1), patch, destination_a.clone())
         .unwrap();
     assert_eq!(
-        review_screen(
-            &mut ledger,
-            &share_request(1, patch, destination_a.clone())
-        ),
+        review_screen(&mut ledger, &share_request(1, patch, destination_a.clone())),
         PolicyDecision::Deny
     );
     assert_eq!(
@@ -927,10 +850,7 @@ fn revoking_a_subregion_drops_the_wider_grant_without_resurrecting_it() {
         PolicyDecision::Deny
     );
     assert_eq!(
-        review_screen(
-            &mut ledger,
-            &share_request(1, outer, destination_a.clone())
-        ),
+        review_screen(&mut ledger, &share_request(1, outer, destination_a.clone())),
         PolicyDecision::NeedsConfirmation
     );
     assert_eq!(
@@ -952,10 +872,7 @@ fn revoking_a_subregion_drops_the_wider_grant_without_resurrecting_it() {
         .grant_screen_share(job(1), patch, destination_a.clone())
         .unwrap();
     assert_eq!(
-        review_screen(
-            &mut ledger,
-            &share_request(1, patch, destination_a.clone())
-        ),
+        review_screen(&mut ledger, &share_request(1, patch, destination_a.clone())),
         PolicyDecision::Allow
     );
     assert_eq!(
@@ -1038,12 +955,7 @@ fn revoking_a_screen_scope_drops_potentially_overlapping_grants() {
 
     // Conversely, revoking a window drops grants that might overlap it.
     let mut window_ledger = PermissionLedger::new();
-    for target in [
-        display(1),
-        window(7),
-        region(1, 0, 0, 30, 30),
-        window(8),
-    ] {
+    for target in [display(1), window(7), region(1, 0, 0, 30, 30), window(8)] {
         window_ledger
             .grant_screen_share(job(1), target, destination_a.clone())
             .unwrap();
@@ -1109,11 +1021,7 @@ fn explicit_screen_denial_is_scoped_and_drops_overlapping_grants() {
         share_request(1, window(7), destination_a.clone()),
         share_request(1, region(1, 0, 0, 50, 50), destination_a.clone()),
         share_request(2, refused, destination_a.clone()),
-        share_request(
-            1,
-            refused,
-            destination("provider-b", "model-a"),
-        ),
+        share_request(1, refused, destination("provider-b", "model-a")),
     ] {
         assert_eq!(
             review_screen(&mut ledger, &request),

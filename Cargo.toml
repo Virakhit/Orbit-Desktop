@@ -2,5 +2,22 @@
 name = "orbit-desktop"
 version = "0.1.0"
 edition = "2021"
-description = "Rust scaffold for the Orbit Desktop Windows AI assistant"
+description = "Orbit Desktop Windows assistant"
 license = "MIT"
+rust-version = "1.100"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps",
+    "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_SystemInformation",
+    "Win32_System_Threading", "Win32_System_Variant", "Win32_System_Ole",
+    "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "System","Foundation","Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_Security",
+    "Win32_Devices_Display", "Win32_System_StationsAndDesktops",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+png = "0.18"
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }

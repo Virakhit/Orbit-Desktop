@@ -1,0 +1,561 @@
+use super::{model::*, native::*, settings::*, Fallible};
+use orbit_desktop::{
+    audio::*, authorization::*, job::*, overlay::OverlayState, provider::*, runtime::*, screen::*,
+};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::mpsc::*,
+    time::{Duration, Instant},
+};
+use windows::Win32::System::Com::*;
+
+pub const COMMAND: &str = "เปิด Windows Settings ไปที่ Display แล้วบอกความละเอียดหน้าจอปัจจุบัน";
+
+pub enum Message {
+    Status(String),
+    Target(String),
+    Ask {
+        prompt: String,
+        preview: Option<ScreenFrame>,
+        reply: Sender<Decision>,
+    },
+}
+pub enum Decision {
+    Allow(Option<ScreenFrame>),
+    Deny,
+}
+pub struct JobUi {
+    pub orbit: WindowId,
+    pub stop: StopToken,
+    pub out: Sender<Message>,
+    pub number: u64,
+    pub remote: bool,
+}
+impl JobUi {
+    fn tell(&self, msg: Message) -> Fallible<()> {
+        self.stop.check()?;
+        self.out.send(msg).map_err(|_| "UI closed")
+    }
+    fn status(&self, msg: &str) -> Fallible<()> {
+        self.tell(Message::Status(msg.to_owned()))
+    }
+    fn ask(
+        &self,
+        prompt: String,
+        preview: Option<ScreenFrame>,
+        target: Option<&Target>,
+    ) -> Fallible<Decision> {
+        let (reply, rx) = channel();
+        self.tell(Message::Ask {
+            prompt,
+            preview,
+            reply,
+        })?;
+        loop {
+            self.stop.check()?;
+            if target.is_some_and(|t| ![t.window, self.orbit].contains(&foreground())) {
+                return Err("Focus changed while awaiting consent. Run again.");
+            }
+            match rx.recv_timeout(Duration::from_millis(25)) {
+                Ok(answer) => {
+                    self.stop.check()?;
+                    if let (Some(t), Decision::Allow(_)) = (target, &answer) {
+                        t.after_dialog(self.orbit, &self.stop)?;
+                    }
+                    return Ok(answer);
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                _ => return Err("Dialog closed"),
+            }
+        }
+    }
+}
+
+struct Disabled;
+impl MicrophoneCapture for Disabled {
+    type Error = &'static str;
+    fn start(&mut self) -> Fallible<()> {
+        Err("Voice disabled")
+    }
+    fn stop(&mut self) -> Fallible<AudioClip> {
+        Err("Voice disabled")
+    }
+    fn cancel(&mut self) -> Fallible<()> {
+        Ok(())
+    }
+}
+impl SpeechTranscriber for Disabled {
+    type Error = &'static str;
+    fn transcribe(&mut self, _: &AudioClip) -> Fallible<Transcription> {
+        Err("Voice disabled")
+    }
+}
+type Engine =
+    Runtime<Planner, Capture, Windows, Disabled, Disabled, OverlayState, PermissionLedger, Windows>;
+
+struct Flow<'a> {
+    ui: &'a JobUi,
+    rt: Engine,
+    job: JobId,
+    api: Rc<Automation>,
+    slot: Evidence,
+}
+impl Flow<'_> {
+    fn observe(
+        &mut self,
+        t: &Target,
+        local: &ScreenShareConsentRequest,
+        page: Page,
+    ) -> Fallible<Snapshot> {
+        self.ui
+            .status("Capturing Settings locally · checking visible control")?;
+        let start = Instant::now();
+        let mut reason = "No observation";
+        let mut previous = None;
+        while start.elapsed() < Duration::from_secs(8) {
+            self.ui.stop.check()?;
+            t.check()?;
+            match self.api.read(t, page) {
+                Err(err) => {
+                    previous = None;
+                    reason = err;
+                }
+                Ok((row, _)) => {
+                    let when = Instant::now();
+                    let frame = self.rt.observe(local)?.frame;
+                    match crop(&frame, t.rect, row.area) {
+                        Err(err) => {
+                            previous = None;
+                            reason = err;
+                        }
+                        Ok(image) => {
+                            // Windows animates the page during navigation. Require
+                            // two independent, identical reads before proposing.
+                            if previous
+                                .as_ref()
+                                .is_some_and(|s: &Snapshot| s.compare(&row, &image).is_ok())
+                            {
+                                return Ok(Snapshot {
+                                    page,
+                                    target: t.clone(),
+                                    row,
+                                    image,
+                                    when,
+                                });
+                            }
+                            previous = Some(Snapshot {
+                                page,
+                                target: t.clone(),
+                                row,
+                                image,
+                                when,
+                            });
+                            reason = "Waiting for Settings to finish rendering";
+                        }
+                    }
+                }
+            }
+
+            self.ui.status(reason)?;
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Err(reason)
+    }
+
+    fn fresh(&mut self, local: &ScreenShareConsentRequest) -> Fallible<()> {
+        let slot = self.slot.borrow();
+        let s = slot.as_ref().ok_or("Observation missing")?;
+        let (row, _) = self.api.read(&s.target, s.page)?;
+        let frame = self.rt.observe(local)?.frame;
+        s.target.check()?;
+        s.compare(&row, &crop(&frame, s.target.rect, row.area)?)
+    }
+
+    fn plan(&mut self, local: &ScreenShareConsentRequest) -> Fallible<ModelReply> {
+        let (mut image, region, purpose) = {
+            let slot = self.slot.borrow();
+            let s = slot.as_ref().ok_or("No current frame")?;
+            let display = s.target.layout.primary();
+            let bounds = display
+                .virtual_rect_to_local(s.row.area)
+                .ok_or("Control outside display")?;
+            let purpose = match s.page {
+                Page::System => "Identify Display navigation",
+                Page::Display => "Read selected resolution",
+            };
+            (
+                s.image.clone(),
+                CaptureTarget::Region {
+                    display: display.id,
+                    bounds,
+                },
+                purpose,
+            )
+        };
+        let scope = ScreenShareConsentRequest {
+            job_id: self.job,
+            purpose: ScreenSharePurpose(purpose.into()),
+            target: region,
+            destination: selection(self.ui.remote),
+        };
+        if self.ui.remote {
+            let CaptureTarget::Region { bounds, .. } = region else {
+                return Err("Expected a control crop");
+            };
+            let prompt = format!(
+                "Job {} / {purpose} / send once\r\n\
+                 Settings ({}, {}) / {} x {} px\r\n\
+                 Go / {MODEL} / charges may apply\r\n\
+                 {URL}\r\n\
+                 Check preview. No secret scan. Provider may retain.",
+                self.job.0, bounds.x, bounds.y, bounds.width, bounds.height
+            );
+            let Decision::Allow(Some(preview)) = self.ui.ask(
+                prompt,
+                Some(image),
+                self.slot.borrow().as_ref().map(|s| &s.target),
+            )?
+            else {
+                return Err("Sharing denied. Use Scripted for local processing.");
+            };
+            image = preview;
+        }
+        self.ui
+            .status("Checking the current control against the approved area")?;
+        self.fresh(local)?;
+        let request = ModelRequest {
+            job_id: self.job,
+            selection: scope.destination.clone(),
+            prompt: COMMAND.into(),
+            images: vec![encode(&image)?],
+        };
+        self.rt.consent(&scope, true)?;
+        self.ui.status(if self.ui.remote {
+            "Sending approved crop to OpenCode Go · DeepSeek Flash"
+        } else {
+            "Local scripted provider · no network"
+        })?;
+        let reply = self.rt.propose(&scope, request);
+        self.rt.consent(&scope, false)?;
+        let reply = reply?;
+        self.fresh(local)?;
+        Ok(reply)
+    }
+
+    fn display(&mut self) -> Fallible<String> {
+        self.ui.status("Opening Windows Settings · System")?;
+        let t = launch(self.ui.orbit, &self.ui.stop)?;
+        self.ui.tell(Message::Target(format!(
+            "Settings   ·   PID {}   ·   HWND {:X}   ·   primary",
+            t.pid, t.window.0
+        )))?;
+        let local = ScreenShareConsentRequest {
+            job_id: self.job,
+            purpose: ScreenSharePurpose("Locate Display and verify resolution".into()),
+            target: CaptureTarget::Window(t.window),
+            destination: ProviderSelection {
+                provider: ProviderId("local".into()),
+                model: ModelId("capture".into()),
+            },
+        };
+        let network = if self.ui.remote {
+            "Sharing requires separate approval."
+        } else {
+            "No network."
+        };
+        let prompt = format!(
+            "Local capture / job {}\r\n{}\r\n\
+             Read controls and capture this Settings window in RAM \
+             during the job, including rechecks. No files. {network}",
+            self.job.0, local.purpose.0
+        );
+        if !matches!(self.ui.ask(prompt, None, Some(&t))?, Decision::Allow(None)) {
+            return Err("Local observation denied. No screenshot taken.");
+        }
+        t.check()?;
+        self.rt.consent(&local, true)?;
+        for page in [Page::System, Page::Display] {
+            let snapshot = self.observe(&t, &local, page)?;
+            let row = snapshot.row.clone();
+            *self.slot.borrow_mut() = Some(snapshot);
+            let reply = self.plan(&local)?;
+            match page {
+                Page::System => {
+                    if reply.proposed_actions != [row.click()] || reply.text.is_some() {
+                        return Err("Unexpected proposal");
+                    }
+                    let ActionReviewOutcome::NeedsConfirmation(approval) = self
+                        .rt
+                        .review_action(self.job, row.click())
+                        .map_err(|_| "Display target changed or covered. Run again.")?
+                    else {
+                        return Err("Untrusted approval state");
+                    };
+                    let orbit_desktop::input::InputAction::Click { at, .. } = &approval.proposal.0
+                    else {
+                        return Err("Expected Display navigation");
+                    };
+                    let prompt = format!(
+                        "Approve one click / job {} / revision {}\r\n\
+                         Settings > System > Display / no setting change\r\n\
+                         Left click ({}, {}) / HWND {:X} / monitor {:X}\r\n\
+                         Layout {:X} / state {:X}",
+                        approval.job_id.0,
+                        approval.revision,
+                        at.x,
+                        at.y,
+                        approval.target.window.0,
+                        approval.target.display.0,
+                        approval.target.topology_revision,
+                        approval.target.target_revision
+                    );
+                    let allow =
+                        matches!(self.ui.ask(prompt, None, Some(&t))?, Decision::Allow(None));
+                    self.rt.decide(&approval, allow)?;
+                    if !allow {
+                        return Err("Navigation denied. No click sent.");
+                    }
+                    self.ui
+                        .status("Rechecking focus, target, pixels and approval")?;
+                    t.check()?;
+                    self.rt
+                        .resume_job(self.job)
+                        .map_err(|_| "Resume rejected")?;
+                    self.fresh(&local)?;
+                    let action = self.rt.perform_action(self.job, approval.proposal.clone());
+                    self.rt.revoke(&approval)?;
+                    if !matches!(action, Ok(ActionOutcome::Executed)) {
+                        return Err("Navigation unconfirmed. No retry.");
+                    }
+                    self.ui
+                        .status("Display invoked · verifying selected value")?;
+                }
+                Page::Display => {
+                    let (w, h) = row.value.ok_or("No selected value")?;
+                    if !reply.proposed_actions.is_empty() || reply.text != Some(format!("{w}x{h}"))
+                    {
+                        return Err("Unverified result");
+                    }
+                    self.fresh(&local)?;
+                    self.rt.consent(&local, false)?;
+                    return Ok(format!("Primary monitor (only active display)\r\n{w} × {h} pixels\r\nVerified in Settings > System > Display"));
+                }
+            }
+            self.slot.borrow_mut().take();
+        }
+        Err("Incomplete task")
+    }
+}
+
+pub struct Outcome {
+    pub text: String,
+    pub safe: bool,
+}
+pub fn work(ui: JobUi, command: String) -> Outcome {
+    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+        return Outcome {
+            text: "COM unavailable. No work started.".into(),
+            safe: true,
+        };
+    }
+    let result = run(&ui, command);
+    unsafe {
+        CoUninitialize();
+    }
+    match result {
+        Ok(result) => result,
+        Err(err) => Outcome {
+            text: err.into(),
+            safe: true,
+        },
+    }
+}
+fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
+    if !matches!(
+        command.trim(),
+        COMMAND | "Display resolution" | "Show display resolution"
+    ) {
+        return Err("Only the Display resolution command is supported. No work started.");
+    }
+    standard_user()?;
+    topology()?;
+    let go = if ui.remote {
+        let mut go = Go::configured(ui.stop.clone())?;
+        let prompt = format!(
+            "Test OpenCode Go / {MODEL}\r\n{URL}\r\n\
+             One potentially billable request with synthetic color squares only. No screen content."
+        );
+        if !matches!(ui.ask(prompt, None, None)?, Decision::Allow(None)) {
+            return Err("Probe declined. No network request.");
+        }
+        ui.status("Testing Go authentication, image reading and tool calls")?;
+        go.probe()?;
+        ui.status("Go authenticated · image and tool probe passed")?;
+        Some(go)
+    } else {
+        None
+    };
+    let api = Rc::new(Automation::new()?);
+    let slot = Rc::new(RefCell::new(None));
+    let windows = || Windows {
+        api: api.clone(),
+        evidence: slot.clone(),
+        stop: ui.stop.clone(),
+        revision: 0,
+    };
+    let ports = AssistantPorts {
+        provider: Planner {
+            go,
+            evidence: slot.clone(),
+        },
+        screen: Capture(ui.stop.clone()),
+        guard: windows(),
+        input: windows(),
+        audio: Disabled,
+        transcriber: Disabled,
+        overlay: OverlayState::new(),
+        policy: PermissionLedger::new(),
+    };
+    let mut rt = Runtime::with_first_id(ports, JobId(ui.number));
+    let job = rt
+        .submit(UserRequest {
+            text: command,
+            source: CommandSource::Text,
+        })
+        .map_err(|_| "Submission failed")?;
+    rt.start_cancellable(ui.stop.clone())
+        .map_err(|_| "Cannot start job")?;
+    let mut flow = Flow {
+        ui,
+        rt,
+        job,
+        api,
+        slot,
+    };
+    let result = flow.display();
+    flow.slot.borrow_mut().take();
+    if let Ok(ref text) = result {
+        if !ui.stop.cancelled() && flow.rt.complete_job(job).is_ok() {
+            return Ok(Outcome {
+                text: text.clone(),
+                safe: true,
+            });
+        }
+    }
+    let reason = result.err().unwrap_or("Completion not confirmed");
+    for _ in 0..3 {
+        if flow.rt.shutdown().is_ok() {
+            return Ok(Outcome {
+                text: format!("{reason}\r\nNo verified result. Settings may remain open."),
+                safe: true,
+            });
+        }
+    }
+    Ok(Outcome {
+        text: "Cleanup unconfirmed. Further actions disabled.".into(),
+        safe: false,
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::{
+        core::w,
+        Win32::UI::{HiDpi::*, WindowsAndMessaging::*},
+    };
+    #[test]
+    #[ignore = "Requires permission to open and capture Windows Settings locally"]
+    fn live_display() {
+        assert_eq!(
+            std::env::var("ORBIT_LOCAL_DISPLAY_TEST").as_deref(),
+            Ok("allow")
+        );
+        unsafe {
+            let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let launcher = CreateWindowExW(
+                WS_EX_TOPMOST,
+                w!("STATIC"),
+                w!("Orbit local acceptance launcher"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_TABSTOP,
+                30,
+                30,
+                390,
+                160,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let focus = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("BUTTON"),
+                w!("Start local test"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                20,
+                20,
+                180,
+                60,
+                Some(launcher),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let _ = SetForegroundWindow(launcher);
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(focus));
+            for _ in 0..1200 {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                if focused(id(launcher)).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let (out, rx) = channel();
+            let ui = JobUi {
+                orbit: id(launcher),
+                out,
+                remote: false,
+                number: 1,
+                stop: StopToken::default(),
+            };
+            let thread = std::thread::spawn(move || work(ui, COMMAND.into()));
+            let mut approvals = 0;
+            while !thread.is_finished() {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                if let Ok(event) = rx.recv_timeout(Duration::from_millis(25)) {
+                    match event {
+                        Message::Ask {
+                            prompt,
+                            preview,
+                            reply,
+                        } => {
+                            eprintln!("{prompt}");
+                            assert!(preview.is_none());
+                            assert!(
+                                prompt.starts_with("Local capture")
+                                    || prompt.starts_with("Approve one click")
+                            );
+                            std::thread::sleep(Duration::from_millis(700));
+                            reply.send(Decision::Allow(None)).unwrap();
+                            approvals += 1;
+                        }
+                        Message::Status(msg) | Message::Target(msg) => eprintln!("{msg}"),
+                    }
+                }
+            }
+            DestroyWindow(launcher).unwrap();
+            let outcome = thread.join().unwrap();
+            eprintln!("{}", outcome.text);
+            assert!(outcome.safe && outcome.text.contains("Verified in Settings"));
+            assert_eq!(approvals, 2);
+        }
+    }
+}

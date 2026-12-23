@@ -289,10 +289,7 @@ struct RecordingPolicy {
 impl PermissionPolicy for RecordingPolicy {
     type Error = Infallible;
 
-    fn review_action(
-        &mut self,
-        review: &ActionReview,
-    ) -> Result<PolicyDecision, Self::Error> {
+    fn review_action(&mut self, review: &ActionReview) -> Result<PolicyDecision, Self::Error> {
         let decision = self
             .ledger
             .borrow_mut()
@@ -363,13 +360,7 @@ impl ActionGuard for RecordingGuard {
         checkpoint: ActionCheckpoint,
         _previous: Option<&ActionEvidence>,
     ) -> Result<ActionObservation, Self::Error> {
-        record(
-            &self.log,
-            Call::GuardObserve {
-                checkpoint,
-                job_id,
-            },
-        );
+        record(&self.log, Call::GuardObserve { checkpoint, job_id });
         let revision = self.next_revision;
         self.next_revision = self
             .next_revision
@@ -467,11 +458,7 @@ impl Harness {
     }
 
     fn statuses(&self) -> Vec<JobStatus> {
-        self.runtime
-            .jobs()
-            .iter()
-            .map(|job| job.status())
-            .collect()
+        self.runtime.jobs().iter().map(|job| job.status()).collect()
     }
 
     fn calls(&self) -> Vec<Call> {
@@ -576,11 +563,7 @@ fn fifo_starts_one_job_at_a_time_in_submission_order() {
     assert_eq!(harness.runtime.active_job(), Some(first));
     assert_eq!(
         harness.statuses(),
-        vec![
-            JobStatus::Running,
-            JobStatus::Queued,
-            JobStatus::Queued
-        ]
+        vec![JobStatus::Running, JobStatus::Queued, JobStatus::Queued]
     );
     assert_eq!(
         harness.calls(),
@@ -594,11 +577,7 @@ fn fifo_starts_one_job_at_a_time_in_submission_order() {
     );
     assert_eq!(
         harness.statuses(),
-        vec![
-            JobStatus::Running,
-            JobStatus::Queued,
-            JobStatus::Queued
-        ]
+        vec![JobStatus::Running, JobStatus::Queued, JobStatus::Queued]
     );
     assert_eq!(harness.runtime.active_job(), Some(first));
     assert_eq!(harness.calls(), Vec::new());
@@ -787,11 +766,7 @@ fn queued_stop_cancels_only_target_job_without_touching_active_resources() {
     assert_eq!(harness.runtime.active_job(), None);
     assert_eq!(
         harness.statuses(),
-        vec![
-            JobStatus::Stopped,
-            JobStatus::Cancelled,
-            JobStatus::Queued
-        ]
+        vec![JobStatus::Stopped, JobStatus::Cancelled, JobStatus::Queued]
     );
     assert_eq!(
         harness.resource_calls(),
@@ -1185,10 +1160,7 @@ fn fresh_in_memory_runtime_starts_empty_and_does_not_replay_abandoned_jobs() {
         old.runtime.input().controller().executed,
         vec![proposal.0.clone()]
     );
-    assert_eq!(
-        old.statuses(),
-        vec![JobStatus::Running, JobStatus::Queued]
-    );
+    assert_eq!(old.statuses(), vec![JobStatus::Running, JobStatus::Queued]);
     assert_eq!(old.runtime.active_job(), Some(old_active));
 
     // Mock-only in-process boundary: abandon the first Runtime without

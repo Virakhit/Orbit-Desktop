@@ -227,10 +227,7 @@ enum ModelError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AdapterStep {
-    Applied {
-        op: OpId,
-        effect: &'static str,
-    },
+    Applied { op: OpId, effect: &'static str },
     Terminal(OpReceipt),
 }
 
@@ -429,7 +426,11 @@ impl QuiescenceModel {
             return Err(ModelError::OperationAlreadyTerminal(op));
         }
 
-        let gate = self.epochs.get(&epoch).expect("operation epoch exists").gate;
+        let gate = self
+            .epochs
+            .get(&epoch)
+            .expect("operation epoch exists")
+            .gate;
         if let Gate::Closed(reason) = gate {
             if mode == AdapterMode::Cooperative {
                 let terminal = {
@@ -441,7 +442,11 @@ impl QuiescenceModel {
                     operation.terminal = Some(terminal.clone());
                     terminal
                 };
-                return Ok(AdapterStep::Terminal(OpReceipt { epoch, op, terminal }));
+                return Ok(AdapterStep::Terminal(OpReceipt {
+                    epoch,
+                    op,
+                    terminal,
+                }));
             }
         }
 
@@ -484,11 +489,7 @@ impl QuiescenceModel {
             operation.cursor += 1;
             operation.cursor == operation.script.len()
         };
-        self.effect_trace.push(EffectEvent {
-            epoch,
-            op,
-            effect,
-        });
+        self.effect_trace.push(EffectEvent { epoch, op, effect });
 
         if completed {
             Ok(self.finish_completed(op, epoch))
@@ -507,7 +508,11 @@ impl QuiescenceModel {
             operation.terminal = Some(terminal.clone());
             terminal
         };
-        AdapterStep::Terminal(OpReceipt { epoch, op, terminal })
+        AdapterStep::Terminal(OpReceipt {
+            epoch,
+            op,
+            terminal,
+        })
     }
 
     /// Accepts a receipt only for the current epoch and only once, and only if

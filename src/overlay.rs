@@ -109,9 +109,7 @@ impl fmt::Display for OverlayError {
             Self::EmptyText => f.write_str("annotation text is empty"),
             Self::ZeroLengthArrow => f.write_str("arrow endpoints are identical"),
             Self::EmptyRect => f.write_str("annotation rectangle has zero width or height"),
-            Self::BoundsOverflow => {
-                f.write_str("rectangle edges exceed the i32 coordinate range")
-            }
+            Self::BoundsOverflow => f.write_str("rectangle edges exceed the i32 coordinate range"),
             Self::TooFewStrokePoints { found } => {
                 write!(f, "stroke needs at least two points, found {}", found)
             }
@@ -657,18 +655,12 @@ mod tests {
         let one_past_max = Annotation::Outline {
             bounds: rect(i32::MAX, 0, 1, 1),
         };
-        assert_eq!(
-            one_past_max.validate(),
-            Err(OverlayError::BoundsOverflow)
-        );
+        assert_eq!(one_past_max.validate(), Err(OverlayError::BoundsOverflow));
 
         let one_past_max_y = Annotation::Highlight {
             bounds: rect(0, i32::MAX, 1, 1),
         };
-        assert_eq!(
-            one_past_max_y.validate(),
-            Err(OverlayError::BoundsOverflow)
-        );
+        assert_eq!(one_past_max_y.validate(), Err(OverlayError::BoundsOverflow));
 
         let unsigned_overflow = Annotation::Outline {
             bounds: rect(0, 0, u32::MAX, 1),
@@ -698,10 +690,7 @@ mod tests {
         let stationary = Annotation::Stroke {
             points: vec![point(1, 2), point(1, 2), point(1, 2)],
         };
-        assert_eq!(
-            stationary.validate(),
-            Err(OverlayError::ZeroLengthStroke)
-        );
+        assert_eq!(stationary.validate(), Err(OverlayError::ZeroLengthStroke));
 
         let moved = Annotation::Stroke {
             points: vec![point(1, 2), point(1, 2), point(1, 3)],

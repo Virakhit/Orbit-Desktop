@@ -555,10 +555,7 @@ impl DisplayTopology {
 
             if display.is_primary {
                 if let Some(first) = primary {
-                    return Err(TopologyError::MultiplePrimaries {
-                        first,
-                        second: id,
-                    });
+                    return Err(TopologyError::MultiplePrimaries { first, second: id });
                 }
                 primary = Some(id);
             }
@@ -667,9 +664,7 @@ impl DisplayTopology {
                     virtual_pixels,
                 })
             }
-            CaptureTarget::Window(id) => {
-                Err(CaptureTargetError::WindowGeometryUnavailable(id))
-            }
+            CaptureTarget::Window(id) => Err(CaptureTargetError::WindowGeometryUnavailable(id)),
         }
     }
 }
@@ -1142,10 +1137,7 @@ mod tests {
             None,
             "100% scaling still fails because the intermediate local pixel edge exceeds i32"
         );
-        assert_eq!(
-            DisplayScale::DEFAULT.dip_rect_to_pixel_rect(local),
-            None
-        );
+        assert_eq!(DisplayScale::DEFAULT.dip_rect_to_pixel_rect(local), None);
         assert_eq!(display.virtual_rect_to_local(bounds), None);
         assert_eq!(display.virtual_rect_to_local_dip(bounds), None);
     }
@@ -1248,7 +1240,9 @@ mod tests {
         assert_eq!(topology.primary().id, DisplayId(2));
         assert_eq!(topology.primary().work_area, Rect::new(0, 0, 2560, 1400));
         assert_eq!(
-            topology.display(DisplayId(3)).map(|display| display.scale.dpi()),
+            topology
+                .display(DisplayId(3))
+                .map(|display| display.scale.dpi()),
             Some(192)
         );
         assert!(topology.display(DisplayId(99)).is_none());
@@ -1505,16 +1499,15 @@ mod tests {
             Err(CaptureTargetError::UnknownDisplay(DisplayId(99)))
         );
 
-        for bounds in [
-            Rect::new(0, 0, 0, 10),
-            Rect::new(0, 0, 10, 0),
-        ] {
+        for bounds in [Rect::new(0, 0, 0, 10), Rect::new(0, 0, 10, 0)] {
             assert_eq!(
                 topology.resolve_capture_target(&CaptureTarget::Region {
                     display: display_id,
                     bounds,
                 }),
-                Err(CaptureTargetError::EmptyRegion { display: display_id })
+                Err(CaptureTargetError::EmptyRegion {
+                    display: display_id
+                })
             );
         }
 
@@ -1613,10 +1606,7 @@ mod tests {
         );
 
         assert_eq!(
-            expect_mock_error(
-                &mut observer,
-                CaptureTarget::Display(DisplayId(99))
-            ),
+            expect_mock_error(&mut observer, CaptureTarget::Display(DisplayId(99))),
             CaptureTargetError::UnknownDisplay(DisplayId(99))
         );
         assert_eq!(

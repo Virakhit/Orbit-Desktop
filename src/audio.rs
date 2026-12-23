@@ -46,7 +46,7 @@ impl AudioClip {
         }
 
         let channels = self.channels as usize;
-        if self.samples.len() % channels != 0 {
+        if !self.samples.len().is_multiple_of(channels) {
             return Err(AudioValidationError::IncompleteFrame {
                 sample_count: self.samples.len(),
                 channels: self.channels,
@@ -97,12 +97,8 @@ pub enum AudioValidationError {
 impl fmt::Display for AudioValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ZeroSampleRate => {
-                f.write_str("sample rate must be greater than zero")
-            }
-            Self::ZeroChannels => {
-                f.write_str("channel count must be greater than zero")
-            }
+            Self::ZeroSampleRate => f.write_str("sample rate must be greater than zero"),
+            Self::ZeroChannels => f.write_str("channel count must be greater than zero"),
             Self::Empty => f.write_str("audio clip contains no samples"),
             Self::IncompleteFrame {
                 sample_count,
@@ -255,19 +251,16 @@ pub enum SpeechError<CaptureError, TranscriberError> {
     Transcription(TranscriberError),
 }
 
-impl<CaptureError, TranscriberError> fmt::Display
-    for SpeechError<CaptureError, TranscriberError>
+impl<CaptureError, TranscriberError> fmt::Display for SpeechError<CaptureError, TranscriberError>
 where
     CaptureError: fmt::Display,
     TranscriberError: fmt::Display,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidTransition { action, state } => write!(
-                f,
-                "cannot {} while speech state is {:?}",
-                action, state
-            ),
+            Self::InvalidTransition { action, state } => {
+                write!(f, "cannot {} while speech state is {:?}", action, state)
+            }
             Self::CleanupPending => {
                 f.write_str("microphone cleanup is pending; retry cancelling the capture")
             }
@@ -415,9 +408,7 @@ where
     /// the transcriber. A transcriber failure reports
     /// [`SpeechError::Transcription`]. All three post-capture outcomes end in
     /// `Idle`, and the clip is not retained by the controller.
-    pub fn stop_listening(
-        &mut self,
-    ) -> Result<Transcription, SpeechError<C::Error, T::Error>> {
+    pub fn stop_listening(&mut self) -> Result<Transcription, SpeechError<C::Error, T::Error>> {
         if self.cleanup_pending {
             return Err(SpeechError::CleanupPending);
         }
@@ -465,9 +456,7 @@ where
     pub fn cancel_listening(&mut self) -> Result<(), SpeechError<C::Error, T::Error>> {
         match self.state {
             SpeechState::Idle => Ok(()),
-            SpeechState::Listening => {
-                self.cancel_capture().map_err(SpeechError::CaptureCancel)
-            }
+            SpeechState::Listening => self.cancel_capture().map_err(SpeechError::CaptureCancel),
             SpeechState::Transcribing => Err(SpeechError::InvalidTransition {
                 action: SpeechAction::CancelListening,
                 state: self.state,
@@ -865,8 +854,7 @@ mod tests {
 
     #[test]
     fn cancel_discards_capture_without_transcribing() {
-        let mut controller =
-            controller_for(mono_clip(&[0.5, -0.5]), "should not be produced");
+        let mut controller = controller_for(mono_clip(&[0.5, -0.5]), "should not be produced");
 
         controller.start_listening().unwrap();
         assert_eq!(controller.cancel_listening(), Ok(()));
@@ -911,10 +899,7 @@ mod tests {
                 state: SpeechState::Listening,
             })
         );
-        assert_eq!(
-            controller.capture().calls(),
-            &[MockCaptureCall::Start][..]
-        );
+        assert_eq!(controller.capture().calls(), &[MockCaptureCall::Start][..]);
         assert_eq!(controller.transcriber().calls(), 0);
     }
 
@@ -942,8 +927,7 @@ mod tests {
     fn failed_start_cleans_up_and_returns_to_idle() {
         let mut microphone = MockMicrophone::new(mono_clip(&[0.25]));
         microphone.fail_next_start(MockAudioError("start failed"));
-        let mut controller =
-            SpeechController::new(microphone, MockTranscriber::new("ready"));
+        let mut controller = SpeechController::new(microphone, MockTranscriber::new("ready"));
 
         assert_eq!(
             controller.start_listening(),
@@ -981,8 +965,7 @@ mod tests {
         let mut microphone = MockMicrophone::new(mono_clip(&[0.25]));
         microphone.fail_next_start(MockAudioError("start failed"));
         microphone.fail_next_cancel(MockAudioError("cleanup failed"));
-        let mut controller =
-            SpeechController::new(microphone, MockTranscriber::new("unused"));
+        let mut controller = SpeechController::new(microphone, MockTranscriber::new("unused"));
 
         let error = controller.start_listening().unwrap_err();
         assert_eq!(
@@ -1122,8 +1105,7 @@ mod tests {
     fn failed_stop_cleans_up_and_returns_to_idle() {
         let mut microphone = MockMicrophone::new(mono_clip(&[0.25]));
         microphone.fail_next_stop(MockAudioError("stop failed"));
-        let mut controller =
-            SpeechController::new(microphone, MockTranscriber::new("ready"));
+        let mut controller = SpeechController::new(microphone, MockTranscriber::new("ready"));
         controller.start_listening().unwrap();
 
         assert_eq!(
@@ -1236,8 +1218,7 @@ mod tests {
     fn failed_cancel_keeps_listening_for_retry() {
         let mut microphone = MockMicrophone::new(mono_clip(&[0.25]));
         microphone.fail_next_cancel(MockAudioError("cancel failed"));
-        let mut controller =
-            SpeechController::new(microphone, MockTranscriber::new("unused"));
+        let mut controller = SpeechController::new(microphone, MockTranscriber::new("unused"));
         controller.start_listening().unwrap();
 
         assert_eq!(
@@ -1364,8 +1345,7 @@ mod tests {
         let clip = mono_clip(&[0.25, -0.25]);
         let mut transcriber = MockTranscriber::new("ready");
         transcriber.fail_next(MockAudioError("transcriber unavailable"));
-        let mut controller =
-            SpeechController::new(MockMicrophone::new(clip.clone()), transcriber);
+        let mut controller = SpeechController::new(MockMicrophone::new(clip.clone()), transcriber);
 
         controller.start_listening().unwrap();
         assert_eq!(
@@ -1417,9 +1397,9 @@ mod tests {
             "cannot start listening while speech state is Listening"
         );
         assert_eq!(
-            SpeechError::<MockAudioError, MockAudioError>::CaptureCancel(
-                MockAudioError("device busy")
-            )
+            SpeechError::<MockAudioError, MockAudioError>::CaptureCancel(MockAudioError(
+                "device busy"
+            ))
             .to_string(),
             "could not cancel microphone capture: device busy"
         );

@@ -609,9 +609,11 @@ mod tests {
     fn stopped_job_after_cleanup() -> Job {
         let mut job = sample_job();
         job.start().expect("queued job should start");
-        job.request_stop().expect("running job should begin stopping");
+        job.request_stop()
+            .expect("running job should begin stopping");
         job.mark_cleanup_complete();
-        job.finish_stop().expect("cleaned-up stopping job should stop");
+        job.finish_stop()
+            .expect("cleaned-up stopping job should stop");
         assert_eq!(job.status(), JobStatus::Stopped);
         assert!(job.cleanup_complete);
         job
@@ -682,10 +684,12 @@ mod tests {
         assert_cleanup_pending(&mut job, JobStatus::WaitingForUser, Job::wait_for_user);
         job.mark_cleanup_complete();
         assert_eq!(job.status(), JobStatus::Running);
-        job.wait_for_user().expect("cleaned-up running job should wait");
+        job.wait_for_user()
+            .expect("cleaned-up running job should wait");
         assert_eq!(job.status(), JobStatus::WaitingForUser);
 
-        job.resume().expect("waiting job should resume after user responds");
+        job.resume()
+            .expect("waiting job should resume after user responds");
         assert_eq!(job.status(), JobStatus::Running);
 
         assert_cleanup_pending(&mut job, JobStatus::Paused, Job::pause);
@@ -699,7 +703,8 @@ mod tests {
         assert_cleanup_pending(&mut job, JobStatus::Completed, Job::complete);
         job.mark_cleanup_complete();
         assert_eq!(job.status(), JobStatus::Running);
-        job.complete().expect("cleaned-up running job should complete");
+        job.complete()
+            .expect("cleaned-up running job should complete");
         assert_eq!(job.status(), JobStatus::Completed);
         assert!(job.status().is_terminal());
         assert_eq!(job.id, initial.id);
@@ -734,7 +739,8 @@ mod tests {
         assert_invalid(&mut job, JobStatus::Stopped, Job::finish_stop);
         assert_eq!(job.status(), JobStatus::Running);
 
-        job.request_stop().expect("running job should begin stopping");
+        job.request_stop()
+            .expect("running job should begin stopping");
         assert_eq!(job.status(), JobStatus::Stopping);
         assert!(!job.cleanup_complete);
         assert_cleanup_pending(&mut job, JobStatus::Stopped, Job::finish_stop);
@@ -746,7 +752,8 @@ mod tests {
         assert_invalid(&mut job, JobStatus::Failed, Job::fail);
         assert_invalid(&mut job, JobStatus::Cancelled, Job::cancel);
 
-        job.finish_stop().expect("cleaned-up stopping job should stop");
+        job.finish_stop()
+            .expect("cleaned-up stopping job should stop");
         assert_eq!(job.status(), JobStatus::Stopped);
         assert!(!job.status().is_terminal());
 
@@ -857,7 +864,8 @@ mod tests {
             assert!(!job.status().is_terminal());
 
             job.mark_cleanup_complete();
-            job.cancel().expect("cancellation should work after cleanup");
+            job.cancel()
+                .expect("cancellation should work after cleanup");
             assert_eq!(job.status(), JobStatus::Cancelled);
         }
     }
@@ -897,7 +905,9 @@ mod tests {
             .finish_stop()
             .expect("stopping job should finish stopping");
         assert_eq!(stopping.status(), JobStatus::Stopped);
-        stopping.cancel().expect("stopped job may then be cancelled");
+        stopping
+            .cancel()
+            .expect("stopped job may then be cancelled");
         assert_eq!(stopping.status(), JobStatus::Cancelled);
     }
 
