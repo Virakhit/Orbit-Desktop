@@ -1,0 +1,505 @@
+//! Process-local coordinator. Only the owner thread executes actions. No slow
+//! calls or OS operations under the mutex. StopToken also covers UI stalls.
+use super::{
+    agent::{safe_text, Effect, Mode, Scope, Step},
+    Fallible,
+};
+use orbit_desktop::{
+    input::{InputAction, MouseButton},
+    job::JobId,
+    runtime::StopToken,
+    screen::{DisplayId, DisplayTopology, Rect, ScreenFrame, WindowId},
+};
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard, OnceLock,
+    },
+    time::{Duration, Instant},
+};
+
+#[cfg(test)]
+#[path = "core_tests.rs"]
+mod tests;
+#[path = "core_workers.rs"]
+mod workers;
+pub(super) use workers::validate_preview;
+
+const STALE: &str =
+    "Expired intent, observation, target or permission. Re-observe before continuing.";
+const BUSY: &str = "Waiting for cleanup. New work disabled.";
+const TIMEOUT: Duration = Duration::from_secs(180);
+const CAPACITY: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub session: SessionId,
+    pub job: JobId,
+    pub intent: u64,
+    pub observation: u64,
+    pub epoch: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetIdentity {
+    pub root: WindowId,
+    pub focus: WindowId,
+    pub pid: u32,
+    pub born: u64,
+    pub monitor: DisplayId,
+    pub rect: Rect,
+    pub layout: DisplayTopology,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capability {
+    Microphone,
+    LocalCapture,
+    RemoteAudio,
+    RemoteImage,
+    Text,
+    Annotate,
+    Control,
+    Consequential,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Display(InputAction),
+    Desktop(Step),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepProposal {
+    pub stamp: Stamp,
+    pub target: TargetIdentity,
+    pub action: Action,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Idle,
+    Listening,
+    Transcribing,
+    Understanding,
+    Observing,
+    Planning,
+    Approval,
+    Executing,
+    Verifying,
+    Waiting,
+    Paused,
+    UserTakeover,
+    Stopping,
+    Stopped,
+    Failed,
+    Completed,
+}
+#[derive(Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Frozen by-value event contract, ring capped at 32 entries"
+)]
+pub enum Event {
+    State(State),
+    PartialTranscript(String),
+    FinalTranscript(String),
+    TextDelta(String),
+    ObservationReady,
+    ProposalReady(StepProposal),
+    ApprovalNeeded(Capability),
+    UserTakeover,
+    StopRequested,
+    CleanupResult(bool),
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Envelope {
+    pub stamp: Stamp,
+    pub event: Event,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    Mic,
+    Asr,
+    Observation,
+    Provider,
+}
+
+pub struct SessionCoordinator(Mutex<Inner>);
+
+pub fn coordinator() -> &'static SessionCoordinator {
+    static CORE: OnceLock<SessionCoordinator> = OnceLock::new();
+    CORE.get_or_init(SessionCoordinator::new)
+}
+
+// Move-only receipt. Only the owner converts a reviewed proposal into one.
+pub(super) struct Grant {
+    proposal: StepProposal,
+    issued: Instant,
+}
+
+struct Active {
+    stamp: Stamp,
+    root: StopToken,
+    token: StopToken,
+    started: Instant,
+    target: Option<TargetIdentity>,
+    observation: Option<Instant>,
+    pending: Option<StepProposal>,
+    approved: bool,
+    uncertain: bool,
+    speech: bool,
+    correction: Option<String>,
+    muted: bool,
+    workers: [Option<StopToken>; 4],
+    cleanup_failed: bool,
+}
+struct Inner {
+    session: SessionId,
+    epoch: u64,
+    state: State,
+    active: Option<Active>,
+    events: VecDeque<Envelope>,
+}
+impl Inner {
+    fn check(&self, s: Stamp) -> Fallible<&Active> {
+        let a = self.active.as_ref().ok_or(STALE)?;
+        a.token.check()?;
+        if a.stamp != s || a.started.elapsed() >= TIMEOUT || a.cleanup_failed {
+            return Err(STALE);
+        }
+        Ok(a)
+    }
+    fn emit(&mut self, event: Event) {
+        if let Some(a) = &self.active {
+            if self.events.len() == CAPACITY {
+                self.events.pop_front();
+            }
+            self.events.push_back(Envelope {
+                stamp: a.stamp,
+                event,
+            });
+        }
+    }
+    fn transition(&mut self, state: State) {
+        self.state = state;
+        self.emit(Event::State(state));
+    }
+    fn cancel(&mut self, state: State) {
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        if self.state == State::Stopping {
+            return;
+        }
+        a.token.request_stop();
+        a.pending = None;
+        a.correction = None;
+        self.events.clear();
+        if state == State::Stopping {
+            self.emit(Event::StopRequested);
+        }
+        if state == State::UserTakeover {
+            self.emit(Event::UserTakeover);
+        }
+        self.transition(state);
+    }
+}
+impl SessionCoordinator {
+    fn new() -> Self {
+        static IDS: AtomicU64 = AtomicU64::new(1);
+        Self(Mutex::new(Inner {
+            session: SessionId(IDS.fetch_add(1, Ordering::Relaxed)),
+            epoch: 0,
+            state: State::Idle,
+            active: None,
+            events: VecDeque::new(),
+        }))
+    }
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        let mut i = self.0.lock().expect("Coordinator unavailable");
+        if i.active.as_ref().is_some_and(|a| a.root.cancelled()) {
+            i.cancel(State::Stopping)
+        }
+        i
+    }
+    pub fn snapshot(&self) -> (Option<Stamp>, State) {
+        let i = self.lock();
+        (i.active.as_ref().map(|a| a.stamp), i.state)
+    }
+    pub fn poll(&self) -> Option<Envelope> {
+        self.lock().events.pop_front()
+    }
+    pub fn stop(&self) {
+        self.lock().cancel(State::Stopping)
+    }
+    pub fn takeover(&self) {
+        self.lock().cancel(State::UserTakeover)
+    }
+    pub fn pause(&self) {
+        self.lock().cancel(State::Paused)
+    }
+    pub fn mute(&self) {
+        if let Some(a) = &mut self.lock().active {
+            a.muted = true;
+            for l in [Lane::Mic, Lane::Asr] {
+                if let Some(t) = &a.workers[l as usize] {
+                    t.request_stop()
+                }
+            }
+        }
+    }
+    pub(super) fn begin(&self, job: JobId, root: StopToken) -> Fallible<Stamp> {
+        let mut i = self.lock();
+        if i.active.is_some() {
+            return Err(BUSY);
+        }
+        root.check()?;
+        i.epoch = i.epoch.checked_add(1).ok_or(STALE)?;
+        let stamp = Stamp {
+            session: i.session,
+            job,
+            intent: 1,
+            observation: 0,
+            epoch: i.epoch,
+        };
+        i.events.clear();
+        i.active = Some(Active {
+            stamp,
+            token: root.child(),
+            root,
+            started: Instant::now(),
+            target: None,
+            observation: None,
+            pending: None,
+            approved: false,
+            uncertain: false,
+            correction: None,
+            speech: false,
+            muted: false,
+            workers: Default::default(),
+            cleanup_failed: false,
+        });
+        i.transition(State::Understanding);
+        Ok(stamp)
+    }
+    pub(super) fn current(&self) -> Fallible<Stamp> {
+        let i = self.lock();
+        let s = i.active.as_ref().ok_or(STALE)?.stamp;
+        i.check(s)?;
+        Ok(s)
+    }
+    pub(super) fn token(&self, s: Stamp) -> Fallible<StopToken> {
+        Ok(self.lock().check(s)?.token.clone())
+    }
+    pub(super) fn phase(&self, s: Stamp, state: State) -> Fallible<()> {
+        let mut i = self.lock();
+        i.check(s)?;
+        i.transition(state);
+        Ok(())
+    }
+    pub fn correct(&self, stamp: Stamp, text: String) -> Fallible<()> {
+        if !safe_text(&text) {
+            return Err("Review the complete correction first.");
+        }
+        let mut i = self.lock();
+        i.check(stamp)?;
+        i.cancel(State::Paused);
+        i.epoch = i.epoch.checked_add(1).ok_or(STALE)?;
+        let epoch = i.epoch;
+        let a = i.active.as_mut().unwrap();
+        a.stamp = Stamp {
+            epoch,
+            intent: stamp.intent.checked_add(1).ok_or(STALE)?,
+            observation: 0,
+            ..stamp
+        };
+        a.correction = Some(text);
+        i.events.clear();
+        i.transition(State::Paused);
+        Ok(())
+    }
+    pub(super) fn replan(&self) -> Fallible<Option<(Stamp, String)>> {
+        let mut i = self.lock();
+        let a = i.active.as_mut().ok_or(STALE)?;
+        let Some(text) = a.correction.take() else {
+            return Ok(None);
+        };
+        if a.uncertain || a.cleanup_failed || a.workers.iter().any(Option::is_some) {
+            return Err("Check prior effects and cleanup before resuming. No retry.");
+        }
+        a.root.check()?;
+        a.token = a.root.child();
+        a.speech = false;
+        a.target = None;
+        a.observation = None;
+        a.approved = false;
+        let s = a.stamp;
+        i.transition(State::Understanding);
+        Ok(Some((s, text)))
+    }
+    pub(super) fn bind(&self, s: Stamp, t: TargetIdentity) -> Fallible<()> {
+        let mut i = self.lock();
+        if i.check(s)?.target.is_some()
+            || t.born == 0
+            || t.pid == 0
+            || t.root.0 == 0
+            || t.focus.0 == 0
+            || t.layout.display_containing_rect(t.rect).map(|d| d.id) != Some(t.monitor)
+        {
+            return Err(STALE);
+        }
+        i.active.as_mut().unwrap().target = Some(t);
+        i.transition(State::Observing);
+        Ok(())
+    }
+    pub(super) fn capture(&self, s: Stamp, t: &TargetIdentity) -> Fallible<()> {
+        let i = self.lock();
+        if i.check(s)?.target.as_ref() != Some(t) {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+    pub(super) fn observed(&self, s: Stamp, t: &TargetIdentity) -> Fallible<Stamp> {
+        let mut i = self.lock();
+        let a = i.check(s)?;
+        if a.target.as_ref() != Some(t) || a.uncertain {
+            return Err(STALE);
+        }
+        let a = i.active.as_mut().unwrap();
+        a.pending = None;
+        a.approved = false;
+        a.stamp.observation = s.observation.checked_add(1).ok_or(STALE)?;
+        a.observation = Some(Instant::now());
+        let fresh = a.stamp;
+        i.events.clear();
+        i.emit(Event::ObservationReady);
+        i.transition(State::Planning);
+        Ok(fresh)
+    }
+    fn check_action(a: &Active, p: &StepProposal) -> Fallible<()> {
+        if a.speech
+            || a.uncertain
+            || a.target.as_ref() != Some(&p.target)
+            || a.observation.is_none_or(|at| at.elapsed() >= TIMEOUT)
+        {
+            return Err(STALE);
+        }
+        match &p.action {
+            Action::Display(InputAction::Click {
+                button: MouseButton::Left,
+                at,
+            }) if p.target.rect.contains(*at) => Ok(()),
+            Action::Desktop(step) => {
+                let scope = Scope {
+                    job: p.stamp.job.0,
+                    revision: p.stamp.observation.try_into().map_err(|_| STALE)?,
+                    target: format!("window-{}-{}", p.stamp.job.0, p.target.root.0),
+                    mode: Mode::Navigate,
+                    width: p.target.rect.width as i32,
+                    height: p.target.rect.height as i32,
+                };
+                if matches!(scope.validate(step)?, Effect::Input) {
+                    return Ok(());
+                }
+                Err(STALE)
+            }
+            _ => Err("Operation requires manual control."),
+        }
+    }
+    pub(super) fn review(&self, p: &StepProposal) -> Fallible<()> {
+        let mut i = self.lock();
+        let a = i.check(p.stamp)?;
+        Self::check_action(a, p)?;
+        if a.pending.is_some() {
+            return Err(STALE);
+        }
+        i.active.as_mut().unwrap().pending = Some(p.clone());
+        i.emit(Event::ProposalReady(p.clone()));
+        i.emit(Event::ApprovalNeeded(Capability::Control));
+        i.transition(State::Approval);
+        Ok(())
+    }
+    pub(super) fn approve(&self, p: &StepProposal) -> Fallible<Grant> {
+        let mut i = self.lock();
+        let a = i.check(p.stamp)?;
+        Self::check_action(a, p)?;
+        if a.approved || a.pending.as_ref() != Some(p) {
+            return Err(STALE);
+        }
+        i.active.as_mut().unwrap().approved = true;
+        Ok(Grant {
+            proposal: p.clone(),
+            issued: Instant::now(),
+        })
+    }
+    pub(super) fn dispatch(
+        &self,
+        g: Grant,
+        p: &StepProposal,
+        now: &TargetIdentity,
+        action: impl FnOnce() -> Fallible<()>,
+    ) -> Fallible<()> {
+        let token = {
+            let mut i = self.lock();
+            let a = i.check(p.stamp)?;
+            Self::check_action(a, p)?;
+            if now != &p.target
+                || g.proposal != *p
+                || g.issued.elapsed() >= Duration::from_secs(30)
+                || !a.approved
+                || a.pending.as_ref() != Some(p)
+            {
+                return Err(STALE);
+            }
+            let a = i.active.as_mut().unwrap();
+            a.pending = None;
+            a.approved = false;
+            a.observation = None;
+            a.uncertain = true;
+            let token = a.token.clone();
+            i.transition(State::Executing);
+            token
+        };
+        token.check()?;
+        action()?;
+        self.phase(p.stamp, State::Verifying)
+    }
+    pub(super) fn verified(&self, s: Stamp) -> Fallible<()> {
+        let mut i = self.lock();
+        if !i.check(s)?.uncertain || i.state != State::Verifying {
+            return Err(STALE);
+        }
+        i.active.as_mut().unwrap().uncertain = false;
+        i.transition(State::Observing);
+        Ok(())
+    }
+    pub(super) fn uncertain(&self) -> bool {
+        self.lock().active.as_ref().is_some_and(|a| a.uncertain)
+    }
+    pub(super) fn finish(&self, released: bool, success: bool) -> bool {
+        let mut i = self.lock();
+        let Some(a) = &mut i.active else { return false };
+        let completed =
+            success && !a.token.cancelled() && !a.uncertain && !a.speech && a.correction.is_none();
+        a.token.request_stop();
+        let clean = released && !a.cleanup_failed && a.workers.iter().all(Option::is_none);
+        a.pending = None;
+        a.correction = None;
+        i.events
+            .retain(|e| matches!(e.event, Event::UserTakeover | Event::StopRequested));
+        i.emit(Event::CleanupResult(clean));
+        if !clean {
+            i.active.as_mut().unwrap().cleanup_failed = true;
+            i.transition(State::Stopping);
+            return false;
+        }
+        let next = match i.state {
+            State::Stopping => State::Stopped,
+            State::Paused | State::UserTakeover => i.state,
+            _ if completed => State::Completed,
+            _ => State::Failed,
+        };
+        i.transition(next);
+        i.active = None;
+        true
+    }
+}

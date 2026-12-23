@@ -1,7 +1,7 @@
 #![cfg_attr(all(windows, target_arch = "x86_64"), windows_subsystem = "windows")]
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-mod desktop;
+pub mod desktop;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() {

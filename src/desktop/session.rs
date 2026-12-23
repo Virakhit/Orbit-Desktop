@@ -3,7 +3,8 @@
 use super::{
     agent::*,
     control::{Driver, Window},
-    marks,
+    core_live::{coordinator, validate_preview, Action, Capability, Lane, State, StepProposal},
+    core_native, marks,
     native::*,
     notepad,
     services::*,
@@ -55,6 +56,11 @@ fn allowed(ui: &JobUi, s: String) -> Fallible<()> {
     }
 }
 pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
+    let core = coordinator();
+    let stamp = core.current()?;
+    if stamp.job.0 != ui.number {
+        return Err("Wrong active job");
+    }
     standard_user()?;
     r.check()?;
     let now = Instant::now();
@@ -70,6 +76,12 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                     c.service.endpoint(true)
                 ),
             )?;
+            let endpoint = c.service.endpoint(true);
+            core.admit(
+                core.permit(stamp, Capability::Text, "metadata", endpoint)?,
+                Lane::Provider,
+                endpoint,
+            )?;
             metadata(c, &ui.stop)?
         }
         Mode::TextProbe | Mode::VisualProbe => {
@@ -83,6 +95,17 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                 ),
             )?;
             ui.status("Testing selected destination…")?;
+            let dest = c.destination();
+            let purpose = if vision {
+                "synthetic PNG challenge"
+            } else {
+                "text challenge"
+            };
+            core.admit(
+                core.permit(stamp, Capability::Text, purpose, &dest)?,
+                Lane::Provider,
+                &dest,
+            )?;
             probe(c, &ui.stop, vision)?;
             if vision {
                 "Synthetic PNG and single step verified. Desktop performance unverified."
@@ -94,7 +117,16 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
         Mode::Answer => {
             allowed(ui,format!("Answer from composer text only. Send once, may cost money. Provider may retain.\r\n{}",c.destination()))?;
             ui.status("Sending text · one request")?;
-            usage.call(c, &ui.stop, goal, None, None)?
+            core.phase(stamp, State::Planning)?;
+            let dest = c.destination();
+            let g = core.permit(stamp, Capability::Text, "answer", &dest)?;
+            std::thread::scope(|scope| {
+                core.spawn(scope, Lane::Provider, g, &dest, |token| {
+                    usage.call(c, token, goal, None, None)
+                })?
+                .join()
+                .map_err(|_| "Provider worker failed")?
+            })?
         }
         _ => {
             let fresh = matches!(r.mode, Mode::Local | Mode::Navigate) && notepad::requested(goal);
@@ -122,7 +154,12 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                 w
             };
             ui.tell(Message::Target(w.name()))?;
+            let identity = core_native::desktop(&w, &ui.stop)?;
             allowed(ui,format!("Job {} · {:?} · local observation only\r\n{}\r\nRead UI controls and capture this window in RAM with rechecks for the command above? Do not approve private or security prompts.",ui.number,r.mode,w.name()))?;
+            if core_native::desktop(&w, &ui.stop)? != identity {
+                return Err("Target changed during approval.");
+            }
+            core.bind(stamp, identity)?;
             w.inspect(&ui.stop)?;
             if fresh {
                 w.blank(&ui.stop)?;
@@ -136,13 +173,43 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                     &mut driver,
                     goal,
                     r,
-                    |text, image, scope| usage.call(c, &ui.stop, text, Some(image), Some(scope)),
+                    |text, image, scope| {
+                        let dest = c.destination();
+                        let g = core.permit(
+                            core.current()?,
+                            Capability::RemoteImage,
+                            "reviewed command and PNG",
+                            &dest,
+                        )?;
+                        std::thread::scope(|threads| {
+                            let activity = super::control::interaction()?;
+                            let worker =
+                                core.spawn(threads, Lane::Provider, g, &dest, |token| {
+                                    usage.call(c, token, text, Some(image), Some(scope))
+                                })?;
+                            // Remain responsive to focus loss and intervention during transport.
+                            while !worker.is_finished() {
+                                if ui.stop.cancelled() {
+                                    break;
+                                }
+                                if super::control::interaction() != Ok(activity)
+                                    || w.current(&ui.stop).is_err()
+                                {
+                                    core.takeover();
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(25));
+                            }
+                            worker.join().map_err(|_| "Provider worker failed")?
+                        })
+                    },
                     now,
                 )
             };
-            if !(0..3).any(|_| driver.release().is_ok()) {
+            if !(0..3).any(|_| driver.release().is_ok()) || !core_native::overlay_cleared() {
                 return Ok(Outcome {
-                    text: "Stopping · input cleanup unconfirmed. Further work disabled.".into(),
+                    text: "Stopping · input or overlay cleanup unconfirmed. Further work disabled."
+                        .into(),
                     safe: false,
                 });
             }
@@ -167,6 +234,29 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
         safe: true,
     })
 }
+fn capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen::ScreenFrame> {
+    let core = coordinator();
+    let s = core.current()?;
+    let t = core_native::desktop(w, &ui.stop)?;
+    core.capture(s, &t)?;
+    let g = core.permit(s, Capability::LocalCapture, "window verification", "local")?;
+    let frame = std::thread::scope(|scope| {
+        core.spawn(scope, Lane::Observation, g, "local", |token| {
+            use windows::Win32::System::Com::*;
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                .ok()
+                .map_err(|_| "Capture COM unavailable")?;
+            let result = w.capture(token);
+            unsafe { CoUninitialize() };
+            result
+        })?
+        .join()
+        .map_err(|_| "Capture worker failed")?
+    })?;
+    core.capture(s, &core_native::desktop(w, &ui.stop)?)?;
+    Ok(frame)
+}
+
 pub(super) fn visual(
     ui: &JobUi,
     driver: &mut Driver,
@@ -177,6 +267,11 @@ pub(super) fn visual(
 ) -> Fallible<String> {
     r.check()?;
     let w = driver.window;
+    let core = coordinator();
+    // The existing isolated scripted fixture enters this helper directly.
+    #[cfg(test)]
+    let _fixture = FixtureSession::attach(ui, w)?;
+    let identity = core_native::desktop(w, &ui.stop)?;
     let mut last = "No prior step".to_owned();
     let mut executed = vec![];
     for rev in 1..=6 {
@@ -184,7 +279,8 @@ pub(super) fn visual(
             return Err("Time budget reached. Inspect any partial work.");
         }
         ui.status("Capturing approved window locally…")?;
-        let frame = w.capture(&ui.stop)?;
+        let frame = capture(w, ui)?;
+        let stamp = core.observed(core.current()?, &identity)?;
         let scope = Scope {
             job: ui.number,
             revision: rev,
@@ -197,20 +293,8 @@ pub(super) fn visual(
         let Decision::Allow(Some(preview)) = ui.ask(prompt, Some(frame.clone()), None)? else {
             return Err("Image denied. Choose text only or Local.");
         };
-        if preview.width != frame.width
-            || preview.height != frame.height
-            || preview.bytes.len() != frame.bytes.len()
-            || preview
-                .bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(frame.bytes.as_chunks::<4>().0.iter())
-                .any(|(a, b)| a != b && *a != [0; 4])
-        {
-            return Err("Preview mismatch");
-        }
-        if w.capture(&ui.stop)? != frame {
+        validate_preview(&frame, &preview)?;
+        if capture(w, ui)? != frame {
             return Err("Target changed before send. Discarded frame.");
         }
         ui.status("Sending reviewed PNG and command to the selected destination…")?;
@@ -219,15 +303,17 @@ pub(super) fn visual(
         let raw = propose(&text, &preview, &scope)?;
         ui.stop.check()?;
         if input_before != super::control::interaction()? {
+            core.takeover();
             return Err("User activity during model request. Proposal discarded.");
         }
         let p: Step = serde_json::from_str(&raw).map_err(|_| "Malformed step. No dispatch.")?;
         let effect = scope.validate(&p)?;
-        if start.elapsed() > Duration::from_secs(180) || w.capture(&ui.stop)? != frame {
+        if start.elapsed() > Duration::from_secs(180) || capture(w, ui)? != frame {
             return Err("Expired observation. No dispatch.");
         }
         match effect {
             Effect::Read if p.operation == Op::Wait => {
+                core.phase(stamp, State::Waiting)?;
                 ui.status("Waiting · no input")?;
                 std::thread::sleep(Duration::from_millis(450));
                 last = "Waited".into()
@@ -246,6 +332,11 @@ pub(super) fn visual(
             }
             Effect::Draw => {
                 ui.status("Annotation · Stop clears it")?;
+                core.admit(
+                    core.permit(stamp, Capability::Annotate, "guide", "local")?,
+                    Lane::Observation,
+                    "local",
+                )?;
                 marks::show(w, &p, &frame, &ui.stop)?;
                 return Ok("Annotation cleared. No input sent.".into());
             }
@@ -254,17 +345,30 @@ pub(super) fn visual(
                 if executed.contains(&signature) {
                     return Err("Duplicate step refused. Verify the earlier effect manually.");
                 }
+                let step = StepProposal {
+                    stamp,
+                    target: identity.clone(),
+                    action: Action::Desktop(p.clone()),
+                };
+                core.review(&step)?;
                 allowed(ui,format!("One navigation or editor operation in {}. No send/save.\r\n{:?} ({},{}) to ({},{}) · exact parameter below\r\n{}",w.name(),p.operation,p.x,p.y,p.end_x,p.end_y,p.text))?;
-                if start.elapsed() > Duration::from_secs(180) || w.capture(&ui.stop)? != frame {
+                let activity = super::control::interaction()?;
+                let grant = core.approve(&step)?;
+                if start.elapsed() > Duration::from_secs(180) || capture(w, ui)? != frame {
                     return Err("Changed after review. No action.");
                 }
-                driver.input(&p, goal)?;
+                let current = core_native::desktop(w, &ui.stop)?;
+                if super::control::interaction()? != activity {
+                    core.takeover();
+                    return Err("User activity. Action cancelled.");
+                }
+                core.dispatch(grant, &step, &current, || driver.input(&p, goal))?;
                 executed.push(signature);
                 ui.status("Dispatched once · rechecking result, no retry")?;
                 let mut changed = false;
                 for _ in 0..6 {
                     std::thread::sleep(Duration::from_millis(140));
-                    if w.capture(&ui.stop)? != frame {
+                    if capture(w, ui)? != frame {
                         changed = true;
                         break;
                     }
@@ -272,18 +376,12 @@ pub(super) fn visual(
                 if !changed {
                     return Err("No visible change confirmed. Check partial effects. No retry.");
                 }
-                last = format!(
-                    "{:?} · {}",
-                    p.operation,
-                    if p.operation == Op::Type {
-                        "verified exact editor text"
-                    } else {
-                        "pixels changed, intended effect unconfirmed"
-                    }
-                );
-                if p.operation == Op::Type {
+                if p.operation == Op::Type && w.read()? == p.text {
+                    w.current(&ui.stop)?;
+                    core.verified(stamp)?;
                     return Ok("Editor read-back matched exactly. Left unsaved.".into());
                 }
+                return Err("Pixels changed, intended effect unconfirmed. Inspect before continuing. No retry.");
             }
         }
     }
@@ -301,13 +399,16 @@ fn parse_sum(s: &str) -> Option<String> {
 }
 fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
     let w = d.window;
+    let core = coordinator();
+    let identity = core_native::desktop(w, &ui.stop)?;
+    core.capture(core.current()?, &identity)?;
     let t = goal.split_once(':').map_or(goal, |x| x.0).to_lowercase();
     let stop = &ui.stop;
     let mut p = Step {
         version: 1,
         job: ui.number,
         observation: 1,
-        target: w.name(),
+        target: format!("window-{}-{}", ui.number, w.root.0),
         operation: Op::Type,
         x: 0,
         y: 0,
@@ -346,7 +447,8 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         }
         return Ok(result.clone());
     }
-    let frame = w.capture(stop)?;
+    let frame = capture(w, ui)?;
+    let stamp = core.observed(core.current()?, &identity)?;
     if ["point", "ชี้", "highlight", "วง", "mark"]
         .iter()
         .any(|s| t.contains(s))
@@ -376,16 +478,21 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         Scope {
             job: ui.number,
             revision: 1,
-            target: w.name(),
+            target: p.target.clone(),
             mode: Mode::Guide,
             width: frame.width as _,
             height: frame.height as _,
         }
         .validate(&p)?;
-        if frame != w.capture(stop)? {
+        if frame != capture(w, ui)? {
             return Err("Content moved. No annotation.");
         }
         ui.status("Pointing · Stop clears the outline")?;
+        core.admit(
+            core.permit(stamp, Capability::Annotate, "guide", "local")?,
+            Lane::Observation,
+            "local",
+        )?;
         marks::show(w, &p, &frame, stop)?;
         return Ok("Outline cleared. Underlying document unchanged.".into());
     }
@@ -412,13 +519,32 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         return Err("Clarify the task. Use Ask for text, Inspect for screen questions, Guide to point or Navigate for editor actions.");
     }
     w.blank(stop)?;
+    let step = StepProposal {
+        stamp,
+        target: identity,
+        action: Action::Desktop(p.clone()),
+    };
+    core.review(&step)?;
     allowed(ui,format!("Confirm this is a NEW blank document, not restored. Type only here, no save or submit.\r\n{}\r\n{}",w.name(),p.text))?;
-    if frame != w.capture(stop)? {
+    let activity = super::control::interaction()?;
+    let grant = core.approve(&step)?;
+    if frame != capture(w, ui)? {
         return Err("Changed before typing. No input.");
     }
     let authority = if coord { &p.text } else { goal };
-    d.input(&p, authority)?;
+    let current = core_native::desktop(w, stop)?;
+    if super::control::interaction()? != activity {
+        core.takeover();
+        return Err("User activity. Action cancelled.");
+    }
+    core.dispatch(grant, &step, &current, || d.input(&p, authority))?;
+    w.current(stop)?;
+    if w.read()? != p.text {
+        return Err("Read-back mismatch. No retry.");
+    }
+    core.verified(stamp)?;
     if coord {
+        core.phase(stamp, State::Waiting)?;
         ui.status("Answer verified · waiting for the fixture")?;
         for _ in 0..30 {
             stop.check()?;
@@ -477,6 +603,31 @@ fn source(s: &str) -> Fallible<String> {
         "Visible fixture · {name}\r\n{date} · {price}\r\n{url}"
     ))
 }
+#[cfg(test)]
+struct FixtureSession(bool);
+#[cfg(test)]
+impl FixtureSession {
+    fn attach(ui: &JobUi, w: &Window) -> Fallible<Self> {
+        let core = coordinator();
+        if core.snapshot().0.is_some() {
+            return Ok(Self(false));
+        }
+        let t = core_native::desktop(w, &ui.stop)?;
+        let stamp = core.begin(orbit_desktop::job::JobId(ui.number), ui.stop.clone())?;
+        let guard = Self(true);
+        core.bind(stamp, t)?;
+        Ok(guard)
+    }
+}
+#[cfg(test)]
+impl Drop for FixtureSession {
+    fn drop(&mut self) {
+        if self.0 {
+            coordinator().finish(core_native::overlay_cleared(), false);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

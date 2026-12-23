@@ -1,4 +1,8 @@
 use super::{agent::*, session::Request};
+use super::{
+    core_live::{coordinator, validate_preview, Action, Capability, Lane, StepProposal},
+    core_native,
+};
 use super::{model::*, native::*, settings::*, Fallible};
 use orbit_desktop::{
     audio::*, authorization::*, job::*, overlay::OverlayState, provider::*, runtime::*, screen::*,
@@ -122,7 +126,8 @@ impl Flow<'_> {
         let mut previous = None;
         while start.elapsed() < Duration::from_secs(8) {
             self.ui.stop.check()?;
-            t.check()?;
+            let core = coordinator();
+            core.capture(core.current()?, &core_native::display(t, &self.ui.stop)?)?;
             match self.api.read(t, page) {
                 Err(err) => {
                     previous = None;
@@ -173,6 +178,11 @@ impl Flow<'_> {
     fn fresh(&mut self, local: &ScreenShareConsentRequest) -> Fallible<()> {
         let slot = self.slot.borrow();
         let s = slot.as_ref().ok_or("Observation missing")?;
+        let core = coordinator();
+        core.capture(
+            core.current()?,
+            &core_native::display(&s.target, &self.ui.stop)?,
+        )?;
         let (row, _) = self.api.read(&s.target, s.page)?;
         let frame = self.rt.observe(local)?.frame;
         s.target.check()?;
@@ -224,12 +234,13 @@ impl Flow<'_> {
             );
             let Decision::Allow(Some(preview)) = self.ui.ask(
                 prompt,
-                Some(image),
+                Some(image.clone()),
                 self.slot.borrow().as_ref().map(|s| &s.target),
             )?
             else {
                 return Err("Sharing denied. Use Scripted for local processing.");
             };
+            validate_preview(&image, &preview)?;
             image = preview;
         }
         self.ui
@@ -247,9 +258,22 @@ impl Flow<'_> {
         } else {
             "Local scripted provider · no network"
         })?;
+        let core = coordinator();
+        let stamp = core.current()?;
+        let activity = super::control::interaction()?;
+        if let Some(destination) = self.ui.destination() {
+            let dest = destination.destination();
+            let permission = core.permit(stamp, Capability::RemoteImage, purpose, &dest)?;
+            core.admit(permission, Lane::Provider, &dest)?;
+        }
         let reply = self.rt.propose(&scope, request);
         self.rt.consent(&scope, false)?;
         let reply = reply?;
+        if super::control::interaction()? != activity {
+            core.takeover();
+            return Err("User activity during planning. Proposal discarded.");
+        }
+        core.token(stamp)?.check()?;
         self.fresh(local)?;
         Ok(reply)
     }
@@ -257,6 +281,8 @@ impl Flow<'_> {
     fn display(&mut self) -> Fallible<String> {
         self.ui.status("Opening Windows Settings · System")?;
         let t = launch(self.ui.orbit, &self.ui.stop)?;
+        let core = coordinator();
+        let identity = core_native::display(&t, &self.ui.stop)?;
         self.ui.tell(Message::Target(format!(
             "Settings   ·   PID {}   ·   HWND {:X}   ·   primary",
             t.pid, t.window.0
@@ -284,10 +310,18 @@ impl Flow<'_> {
         if !matches!(self.ui.ask(prompt, None, Some(&t))?, Decision::Allow(None)) {
             return Err("Local observation denied. No screenshot taken.");
         }
-        t.check()?;
+        if identity != core_native::display(&t, &self.ui.stop)? {
+            return Err("Settings changed during approval.");
+        }
+        core.bind(core.current()?, identity.clone())?;
         self.rt.consent(&local, true)?;
         for page in [Page::System, Page::Display] {
             let snapshot = self.observe(&t, &local, page)?;
+            if page == Page::Display {
+                // Two independent, stable UIA reads of the destination page.
+                core.verified(core.current()?)?;
+            }
+            let stamp = core.observed(core.current()?, &identity)?;
             let row = snapshot.row.clone();
             *self.slot.borrow_mut() = Some(snapshot);
             let reply = self.plan(&local)?;
@@ -307,6 +341,12 @@ impl Flow<'_> {
                     else {
                         return Err("Expected Display navigation");
                     };
+                    let step = StepProposal {
+                        stamp,
+                        target: identity.clone(),
+                        action: Action::Display(approval.proposal.0.clone()),
+                    };
+                    core.review(&step)?;
                     let prompt = format!(
                         "Approve one click / job {} / revision {}\r\n\
                          Settings > System > Display / no setting change\r\n\
@@ -329,16 +369,26 @@ impl Flow<'_> {
                     }
                     self.ui
                         .status("Rechecking focus, target, pixels and approval")?;
+                    let activity = super::control::interaction()?;
                     t.check()?;
                     self.rt
                         .resume_job(self.job)
                         .map_err(|_| "Resume rejected")?;
                     self.fresh(&local)?;
-                    let action = self.rt.perform_action(self.job, approval.proposal.clone());
-                    self.rt.revoke(&approval)?;
-                    if !matches!(action, Ok(ActionOutcome::Executed)) {
-                        return Err("Navigation unconfirmed. No retry.");
+                    let grant = core.approve(&step)?;
+                    let current = core_native::display(&t, &self.ui.stop)?;
+                    if super::control::interaction()? != activity {
+                        core.takeover();
+                        return Err("User activity. Navigation cancelled.");
                     }
+                    let action = core.dispatch(grant, &step, &current, || {
+                        match self.rt.perform_action(self.job, approval.proposal.clone()) {
+                            Ok(ActionOutcome::Executed) => Ok(()),
+                            _ => Err("Navigation unconfirmed. No retry."),
+                        }
+                    });
+                    self.rt.revoke(&approval)?;
+                    action?;
                     self.ui
                         .status("Display invoked · verifying selected value")?;
                 }
@@ -363,27 +413,78 @@ pub struct Outcome {
     pub text: String,
     pub safe: bool,
 }
-pub fn work(ui: JobUi, command: String) -> Outcome {
+pub fn work(mut ui: JobUi, mut command: String) -> Outcome {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return Outcome {
             text: "COM unavailable. No work started.".into(),
             safe: true,
         };
     }
-    let result = run(&ui, command);
-    if result.is_ok() && matches!(ui.request.mode, Mode::TextProbe | Mode::VisualProbe) {
+    let core = coordinator();
+    let mut stamp = match core.begin(JobId(ui.number), ui.stop.clone()) {
+        Ok(s) => s,
+        Err(e) => {
+            unsafe {
+                CoUninitialize();
+            }
+            return Outcome {
+                text: e.into(),
+                safe: core.snapshot().0.is_none(),
+            };
+        }
+    };
+    let result = loop {
+        ui.stop = match core.token(stamp) {
+            Ok(t) => t,
+            Err(e) => break Err(e),
+        };
+        let result = run(&ui, command);
+        if matches!(&result,Ok(o) if !o.safe) {
+            break result;
+        }
+        match core.replan() {
+            Ok(Some((next, goal))) => {
+                stamp = next;
+                ui.stop = match core.token(stamp) {
+                    Ok(t) => t,
+                    Err(e) => break Err(e),
+                };
+                command = goal;
+                ui.request.previous = None;
+                if !matches!(ui.ask(format!("Review corrected intent. Recheck prior effects before continuing. New permissions required.\r\n{command}"),None,None),Ok(Decision::Allow(None))){
+                    break Err("Correction paused. Review the new command and any partial effects.")
+                }
+            }
+            Ok(None) => break result,
+            Err(e) => break Err(e),
+        }
+    };
+    let success = matches!(&result,Ok(o) if o.safe) && !ui.stop.cancelled() && !core.uncertain();
+    if success && matches!(ui.request.mode, Mode::TextProbe | Mode::VisualProbe) {
         let _ = ui.tell(Message::Verified(ui.request.mode));
     }
     unsafe {
         CoUninitialize();
     }
-    match result {
+    let mut outcome = match result {
         Ok(result) => result,
         Err(err) => Outcome {
             text: err.into(),
             safe: true,
         },
+    };
+    if core.uncertain() {
+        outcome
+            .text
+            .push_str("\r\nDispatch may have taken effect. Inspect the target before any retry.");
     }
+    outcome.safe = core.finish(outcome.safe, success);
+    if !outcome.safe {
+        outcome
+            .text
+            .push_str("\r\nStopping · cleanup unconfirmed. New work disabled.");
+    }
+    outcome
 }
 fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     let req = &ui.request;
@@ -483,10 +584,7 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     let reason = result.err().unwrap_or("Completion not confirmed");
     for _ in 0..3 {
         if flow.rt.shutdown().is_ok() {
-            return Ok(Outcome {
-                text: format!("{reason}\r\nNo verified result. Settings may remain open."),
-                safe: true,
-            });
+            return Err(reason);
         }
     }
     Ok(Outcome {

@@ -672,14 +672,19 @@ struct CleanupProgress {
 
 /// A latch belongs to one run. A late signal cannot cancel its successor.
 #[derive(Clone, Default)]
-pub struct StopToken(Arc<AtomicBool>);
+pub struct StopToken(Arc<AtomicBool>, Option<Arc<StopToken>>);
 
 impl StopToken {
+    /// An independently cancellable worker or intent. Parent cancellation
+    /// propagates without waiting on a queue, worker or coordinator lock.
+    pub fn child(&self) -> Self {
+        Self(Arc::default(), Some(Arc::new(self.clone())))
+    }
     pub fn request_stop(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
     pub fn cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.load(Ordering::SeqCst) || self.1.as_ref().is_some_and(|p| p.cancelled())
     }
     pub fn check(&self) -> Result<(), &'static str> {
         if self.cancelled() {

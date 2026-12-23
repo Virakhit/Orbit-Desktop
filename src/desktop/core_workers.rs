@@ -1,0 +1,248 @@
+//! Admission for cancellable, scoped data work. No input worker exists.
+//! A thread returns one bounded result. The event ring is only for progress.
+use super::*;
+use std::thread::{Scope as Threads, ScopedJoinHandle};
+
+pub struct Permission {
+    stamp: Stamp,
+    capability: Capability,
+    purpose: String,
+    destination: String,
+    target: Option<TargetIdentity>,
+    issued: Instant,
+}
+
+pub struct Sharing {
+    permit: Permission,
+    width: u32,
+    height: u32,
+    media_type: String,
+    mask: Vec<bool>,
+}
+
+pub fn validate_preview(original: &ScreenFrame, preview: &ScreenFrame) -> Fallible<()> {
+    let pixels = u64::from(original.width) * u64::from(original.height);
+    if pixels == 0
+        || pixels > 16_777_216
+        || original.bytes.len() as u64 != pixels * 4
+        || preview.width != original.width
+        || preview.height != original.height
+        || preview.media_type != original.media_type
+        || preview.bytes.len() != original.bytes.len()
+        || preview
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(original.bytes.as_chunks::<4>().0.iter())
+            .any(|(p, o)| p != o && *p != [0; 4])
+    {
+        return Err("Preview mismatch. No sharing.");
+    }
+    Ok(())
+}
+
+impl SessionCoordinator {
+    /// Called by the owner after consent. The adapter receives a token only.
+    pub(in crate::desktop) fn permit(
+        &self,
+        s: Stamp,
+        capability: Capability,
+        purpose: &str,
+        destination: &str,
+    ) -> Fallible<Permission> {
+        let i = self.lock();
+        let a = i.check(s)?;
+        if !safe_text(purpose)
+            || !safe_text(destination)
+            || matches!(capability, Capability::Control | Capability::Consequential)
+            || (matches!(capability, Capability::Microphone | Capability::RemoteAudio) && a.muted)
+            || (matches!(
+                capability,
+                Capability::LocalCapture | Capability::RemoteImage | Capability::Annotate
+            ) && a.target.is_none())
+            || (capability == Capability::RemoteImage && a.observation.is_none())
+        {
+            return Err("Missing or unsupported permission.");
+        }
+        Ok(Permission {
+            stamp: s,
+            capability,
+            purpose: purpose.into(),
+            destination: destination.into(),
+            target: a.target.clone(),
+            issued: Instant::now(),
+        })
+    }
+    pub fn revoke(&self) {
+        self.stop()
+    }
+    fn validate(a: &Active, g: &Permission, lane: Lane, destination: &str) -> Fallible<()> {
+        if g.stamp != a.stamp
+            || g.target != a.target
+            || g.purpose.is_empty()
+            || g.destination != destination
+            || g.issued.elapsed() >= TIMEOUT
+            || (a.muted && matches!(lane, Lane::Mic | Lane::Asr))
+            || !matches!(
+                (g.capability, lane),
+                (Capability::Microphone, Lane::Mic)
+                    | (Capability::RemoteAudio, Lane::Asr)
+                    | (
+                        Capability::LocalCapture | Capability::Annotate,
+                        Lane::Observation
+                    )
+                    | (Capability::Text | Capability::RemoteImage, Lane::Provider)
+            )
+        {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+    pub(in crate::desktop) fn admit(
+        &self,
+        g: Permission,
+        lane: Lane,
+        destination: &str,
+    ) -> Fallible<()> {
+        let i = self.lock();
+        Self::validate(i.check(g.stamp)?, &g, lane, destination)
+    }
+    /// No unbounded submissions. A lane remains occupied until its worker
+    /// returns. Scoped joins prevent a stalled operation outliving its owner.
+    pub(in crate::desktop) fn spawn<'scope, 'env, T: Send + 'scope>(
+        &'scope self,
+        scope: &'scope Threads<'scope, 'env>,
+        lane: Lane,
+        g: Permission,
+        destination: &str,
+        run: impl FnOnce(&StopToken) -> Fallible<T> + Send + 'scope,
+    ) -> Fallible<ScopedJoinHandle<'scope, Fallible<T>>> {
+        let s = g.stamp;
+        let token = {
+            let mut i = self.lock();
+            let a = i.check(s)?;
+            Self::validate(a, &g, lane, destination)?;
+            if a.workers[lane as usize].is_some() {
+                return Err("Lane busy. Backpressure.");
+            }
+            let token = a.token.child();
+            let a = i.active.as_mut().unwrap();
+            a.workers[lane as usize] = Some(token.clone());
+            if matches!(lane, Lane::Mic | Lane::Asr) {
+                a.speech = true;
+                a.pending = None;
+                i.transition(if lane == Lane::Mic {
+                    State::Listening
+                } else {
+                    State::Transcribing
+                });
+            }
+            token
+        };
+        Ok(scope.spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                token.check()?;
+                run(&token)
+            }));
+            let mut i = self.lock();
+            let a = i.active.as_mut().ok_or(STALE)?;
+            a.workers[lane as usize] = None;
+            let Ok(result) = result else {
+                a.cleanup_failed = true;
+                i.cancel(State::Stopping);
+                return Err("Worker failed. Cleanup unconfirmed.");
+            };
+            token.check()?;
+            i.check(s)?;
+            result
+        }))
+    }
+    pub fn publish(&self, s: Stamp, lane: Lane, event: Event) -> Fallible<()> {
+        let mut i = self.lock();
+        let a = i.check(s)?;
+        match (&event, lane) {
+            (Event::PartialTranscript(t) | Event::FinalTranscript(t), Lane::Asr)
+                if !a.muted && safe_text(t) =>
+            {
+                let a = i.active.as_mut().unwrap();
+                a.speech = true;
+                a.pending = None;
+            }
+            (Event::TextDelta(t), Lane::Provider) if t.len() <= 4096 => {}
+            _ => return Err("Invalid worker event"),
+        }
+        if i.events.len() == CAPACITY {
+            return Err("Progress queue full");
+        }
+        i.emit(event);
+        Ok(())
+    }
+    /// Opt-in is independent of one-shot review. Black pixels are retained
+    /// as a conservative mask even when already black in the original.
+    pub fn continuous(
+        &self,
+        s: Stamp,
+        destination: &str,
+        source: &ScreenFrame,
+        preview: &ScreenFrame,
+        opt_in: bool,
+    ) -> Fallible<Sharing> {
+        if !opt_in {
+            return Err("Continuous sharing is off.");
+        }
+        validate_preview(source, preview)?;
+        let mask: Vec<_> = preview
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| *p == [0; 4])
+            .collect();
+        if !mask.iter().any(|v| *v) {
+            return Err("Review a masked preview first.");
+        }
+        let permit = self.permit(
+            s,
+            Capability::RemoteImage,
+            "continuous masked preview",
+            destination,
+        )?;
+        Ok(Sharing {
+            permit,
+            width: source.width,
+            height: source.height,
+            media_type: source.media_type.clone(),
+            mask,
+        })
+    }
+    pub fn sample(
+        &self,
+        g: &Sharing,
+        s: Stamp,
+        destination: &str,
+        frame: &ScreenFrame,
+    ) -> Fallible<ScreenFrame> {
+        let token = {
+            let i = self.lock();
+            let a = i.check(s)?;
+            Self::validate(a, &g.permit, Lane::Provider, destination)?;
+            a.token.clone()
+        };
+        if frame.width != g.width
+            || frame.height != g.height
+            || frame.media_type != g.media_type
+            || frame.bytes.len() != 4 * g.mask.len()
+        {
+            return Err(STALE);
+        }
+        let mut masked = frame.clone();
+        for (p, hide) in masked.bytes.as_chunks_mut::<4>().0.iter_mut().zip(&g.mask) {
+            if *hide {
+                p.fill(0)
+            }
+        }
+        token.check()?;
+        Ok(masked)
+    }
+}
