@@ -1279,32 +1279,31 @@ where
         worker
     }
 
+    // A Stop may be enqueued by a consumer of a partial transcript while
+    // the worker is already draining ASR results. Recheck the command FIFO
+    // after dequeuing each result, before admitting its effects.
+    fn drain_commands(&mut self) -> bool {
+        loop {
+            match self.commands.try_recv() {
+                Ok(command) => {
+                    if self.handle_command(command) {
+                        return true;
+                    }
+                }
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => return true,
+            }
+        }
+    }
     fn run(&mut self) {
         loop {
             let now = self.now();
             self.check_continuous_idle(now);
             self.settle_cleanup();
-            let mut shutdown = false;
-            loop {
-                match self.commands.try_recv() {
-                    Ok(command) => {
-                        if self.handle_command(command) {
-                            shutdown = true;
-                            break;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        shutdown = true;
-                        break;
-                    }
-                }
-            }
-            if shutdown {
+            if self.drain_commands() || self.drain_async() {
                 self.shutdown();
                 return;
             }
-            self.drain_async();
             self.settle_cleanup();
             if self.parent.cancelled() && self.capture_active && !self.capture_needs_cleanup {
                 self.listen_mode = None;
@@ -1316,7 +1315,10 @@ where
                 match self.capture.poll_chunk(wait) {
                     Ok(Some(chunk)) => {
                         self.handle_chunk(chunk);
-                        self.drain_async();
+                        if self.drain_async() {
+                            self.shutdown();
+                            return;
+                        }
                     }
                     Ok(None) => {}
                     Err(failure) => self.handle_capture_failure(failure),
@@ -1368,6 +1370,15 @@ where
     }
 
     fn emit(&mut self, event: AudioEvent) {
+        // Consumers can request another operation before the callback
+        // returns. Publish settled locks and mic state first, including on
+        // failed start and retry. UtteranceEnd is only a capture receipt:
+        // stop_listening still has to choose the next transcription state.
+        if matches!(&event, AudioEvent::CleanupResult { result, .. }
+            if result.cause != CleanupCause::UtteranceEnd || !result.confirmed)
+        {
+            self.publish(false);
+        }
         (self.emit)(event);
     }
 
@@ -1432,7 +1443,7 @@ where
         if force || self.last_emitted_state != Some(key) {
             self.last_emitted_state = Some(key);
             let stamp = self.event_stamp();
-            self.emit(AudioEvent::AudioState {
+            (self.emit)(AudioEvent::AudioState {
                 stamp,
                 state,
                 muted: self.muted,
@@ -2905,29 +2916,46 @@ where
     // Async worker results
     // -----------------------------------------------------------------------
 
-    fn drain_async(&mut self) {
+    /// True means a shutdown or disconnect was observed.
+    fn drain_async(&mut self) -> bool {
         loop {
             match self.asr_partial_rx.try_recv() {
-                Ok(partial) => self.handle_asr_partial(partial),
+                Ok(partial) => {
+                    if self.drain_commands() {
+                        return true;
+                    }
+                    self.handle_asr_partial(partial)
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
         }
         loop {
             match self.asr_done_rx.try_recv() {
-                Ok(done) => self.handle_asr_done(done),
+                Ok(done) => {
+                    if self.drain_commands() {
+                        return true;
+                    }
+                    self.handle_asr_done(done)
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
         }
         loop {
             match self.playback_done_rx.try_recv() {
-                Ok(done) => self.handle_playback_done(done),
+                Ok(done) => {
+                    if self.drain_commands() {
+                        return true;
+                    }
+                    self.handle_playback_done(done)
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
         }
         self.settle_cleanup();
+        false
     }
 
     fn handle_asr_partial(&mut self, partial: AsrPartial) {

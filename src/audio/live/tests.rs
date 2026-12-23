@@ -838,9 +838,12 @@ fn push_to_talk_captures_only_after_start_and_transcribes_after_stop() {
     h.asr.reply(&[], "open display settings");
     let s = stamp(2, 3, 4);
     h.open_and_grant(s);
+    let opening = h.events.mark();
     h.start_listening(s, ListenMode::PushToTalk);
-    h.capture.push_chunk(speech_chunk(200));
+    h.events.wait_since(opening,|ev| has(ev,|e|matches!(e,AudioEvent::AudioState{stamp,state:AudioState::Listening,mic_active:true,..} if *stamp==s)));
+    // Capture may consume a queued chunk before push_chunk even returns.
     let mark = h.events.mark();
+    h.capture.push_chunk(speech_chunk(200));
     let seen = h.events.wait_since(mark, |ev| {
         has(ev, |e| {
             matches!(
@@ -1727,11 +1730,11 @@ fn mute_releases_mic_cancels_utterance_and_only_continuous_or_toggle_resumes() {
     h.wait_snapshot(|snap| snap.state == AudioState::Listening && snap.mic_active && !snap.muted);
     assert_eq!(h.capture.stats().1, starts_before + 1);
     h.asr.reply(&[], "after unmute");
+    let mark = h.events.mark();
     h.capture.push_chunk(speech_chunk(200));
     for _ in 0..3 {
         h.capture.push_chunk(silence_chunk(100));
     }
-    let mark = h.events.mark();
     let seen = h.events.wait_since(mark, |ev| {
         has(ev, |e| matches!(e, AudioEvent::FinalTranscript { .. }))
     });
@@ -2882,4 +2885,104 @@ fn coordinator_stop_prevents_queued_capture_even_after_engine_consent() {
     }
     assert_eq!(capture.stats().1, 0);
     engine.shutdown().unwrap();
+}
+
+#[test]
+fn cleanup_callback_cannot_observe_pre_mute_listening_snapshot() {
+    // Hold the worker inside its callback. The first consumer to observe
+    // cleanup must already see the settled state, even before callback return.
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    let engine=VoiceEngine::spawn(
+        FakeCapture::new(),
+        FakeAsr::new(local_route(),AsrReadiness::Ready{streaming:false}),
+        FakeSpeaker::new(SpeakerBackend::LocalSapi),
+        compact_config(),
+        move |event| {
+            if matches!(event,AudioEvent::CleanupResult{result,..} if result.cause==CleanupCause::Mute && result.confirmed) {
+                seen_tx.send(()).unwrap();
+                ack_rx.recv_timeout(WAIT).unwrap();
+            }
+        },
+    ).unwrap();
+    let s = stamp(54, 1, 1);
+    engine.open_session(s).unwrap();
+    engine.grant_mic(true).unwrap();
+    engine.start_listening(s, ListenMode::Continuous).unwrap();
+    engine.set_muted(true).unwrap();
+    seen_rx.recv_timeout(WAIT).unwrap();
+    let snapshot = engine.snapshot();
+    ack_tx.send(()).unwrap();
+    engine.shutdown().unwrap();
+    assert_eq!(snapshot.state, AudioState::Ready);
+    assert!(snapshot.muted);
+    assert!(!snapshot.mic_active && !snapshot.cleanup_pending);
+}
+
+#[test]
+fn stop_queued_during_async_drain_beats_a_completed_transcript() {
+    let s = stamp(55, 1, 1);
+    let (commands, rx) = std::sync::mpsc::sync_channel(4);
+    let events = Arc::new(Events::default());
+    let sink = events.clone();
+    let snapshot = Arc::new(Mutex::new(VoiceSnapshot {
+        state: AudioState::Stopped,
+        live: false,
+        muted: false,
+        mic_consent: false,
+        mic_active: false,
+        cleanup_locked: false,
+        speaking: false,
+        transcribing: false,
+        cleanup_pending: false,
+    }));
+    let mut worker = Worker::new(
+        FakeCapture::new(),
+        FakeAsr::new(local_route(), AsrReadiness::Ready { streaming: true }),
+        FakeSpeaker::new(SpeakerBackend::LocalSapi),
+        compact_config(),
+        move |event| {
+            if matches!(event, AudioEvent::PartialTranscript { .. }) {
+                commands
+                    .try_send(VoiceCommand::StopAll { stamp: s })
+                    .unwrap();
+            }
+            sink.push(event);
+        },
+        Arc::new(ManualClock::default()),
+        rx,
+        snapshot,
+    );
+    worker.live = true;
+    worker.asr_job = Some(ActiveAsr {
+        job_id: 1,
+        kind: AsrJobKind::Final,
+        utterance: 1,
+        stamp: s,
+        cancel: StopToken::default(),
+        cancel_requested: false,
+        thread: None,
+    });
+    worker
+        .asr_partial_tx
+        .send(AsrPartial {
+            job_id: 1,
+            text: "draft".into(),
+        })
+        .unwrap();
+    worker
+        .asr_done_tx
+        .send(AsrDone {
+            job_id: 1,
+            result: Ok(Some("stale".into())),
+        })
+        .unwrap();
+    worker.drain_async();
+    let seen = events.snapshot();
+    assert_eq!(partial_texts(&seen), vec!["draft".to_owned()]);
+    assert!(final_texts(&seen).is_empty());
+    assert!(has(
+        &seen,
+        |event| matches!(event,AudioEvent::CleanupResult{result,..} if result.cause==CleanupCause::Stop && result.confirmed)
+    ));
 }
