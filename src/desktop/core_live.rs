@@ -126,6 +126,8 @@ pub enum Lane {
 }
 
 pub struct SessionCoordinator(Mutex<Inner>);
+static IDS: AtomicU64 = AtomicU64::new(1);
+type UiSender = std::sync::mpsc::Sender<super::worker::Message>;
 
 pub fn coordinator() -> &'static SessionCoordinator {
     static CORE: OnceLock<SessionCoordinator> = OnceLock::new();
@@ -159,12 +161,15 @@ struct Active {
     uncertain: bool,
     speech: bool,
     correction: Option<String>,
+    replacement: Option<UiSender>,
+    finishing: bool,
     muted: bool,
     workers: [Option<StopToken>; 4],
     cleanup_failed: bool,
 }
 struct Inner {
     registry: orbit_desktop::provider::CapabilityRegistry,
+    stream: Option<orbit_desktop::provider::ReadinessKey>,
     session: SessionId,
     epoch: u64,
     state: State,
@@ -217,9 +222,9 @@ impl Inner {
 }
 impl SessionCoordinator {
     fn new() -> Self {
-        static IDS: AtomicU64 = AtomicU64::new(1);
         Self(Mutex::new(Inner {
             registry: Default::default(),
+            stream: None,
             session: SessionId(IDS.fetch_add(1, Ordering::Relaxed)),
             epoch: 0,
             state: State::Idle,
@@ -240,6 +245,18 @@ impl SessionCoordinator {
     }
     pub fn poll(&self) -> Option<Envelope> {
         self.lock().events.pop_front()
+    }
+    pub(super) fn new_session(&self) -> Fallible<()> {
+        let mut i = self.lock();
+        if i.active.is_some() {
+            return Err(BUSY);
+        }
+        i.session = SessionId(IDS.fetch_add(1, Ordering::Relaxed));
+        i.registry = Default::default();
+        i.stream = None;
+        i.events.clear();
+        i.state = State::Idle;
+        Ok(())
     }
     pub fn stop(&self) {
         self.lock().cancel(State::Stopping)
@@ -289,6 +306,8 @@ impl SessionCoordinator {
             approved: false,
             uncertain: false,
             correction: None,
+            replacement: None,
+            finishing: false,
             speech: false,
             muted: false,
             workers: Default::default(),
@@ -345,11 +364,28 @@ impl SessionCoordinator {
         answer
     }
     pub fn correct(&self, stamp: Stamp, text: String) -> Fallible<()> {
+        self.correct_inner(stamp, text, None)
+    }
+    pub(super) fn correct_ui(&self, stamp: Stamp, text: String, sender: UiSender) -> Fallible<()> {
+        self.correct_inner(stamp, text, Some(sender))
+    }
+    pub(super) fn take_sender(&self, stamp: Stamp) -> Option<UiSender> {
+        let mut i = self.lock();
+        let a = i.active.as_mut()?;
+        if a.stamp != stamp {
+            return None;
+        }
+        a.replacement.take()
+    }
+    fn correct_inner(&self, stamp: Stamp, text: String, sender: Option<UiSender>) -> Fallible<()> {
         if !safe_text(&text) {
             return Err("Review the complete correction first.");
         }
         let mut i = self.lock();
-        i.check(stamp)?;
+        let active = i.check(stamp)?;
+        if active.finishing || active.uncertain || active.replacement.is_some() {
+            return Err(STALE);
+        }
         i.cancel(State::Paused);
         i.epoch = i.epoch.checked_add(1).ok_or(STALE)?;
         let epoch = i.epoch;
@@ -361,14 +397,16 @@ impl SessionCoordinator {
             ..stamp
         };
         a.correction = Some(text);
+        a.replacement = sender;
         i.events.clear();
-        i.transition(State::Paused);
+        i.transition(State::Understanding);
         Ok(())
     }
     pub(super) fn replan(&self) -> Fallible<Option<(Stamp, String)>> {
         let mut i = self.lock();
         let a = i.active.as_mut().ok_or(STALE)?;
         let Some(text) = a.correction.take() else {
+            a.finishing = true;
             return Ok(None);
         };
         if a.uncertain || a.cleanup_failed || a.workers.iter().any(Option::is_some) {
@@ -559,8 +597,8 @@ impl SessionCoordinator {
     pub(super) fn finish(&self, released: bool, success: bool) -> bool {
         let mut i = self.lock();
         let Some(a) = &mut i.active else { return false };
-        let completed =
-            success && !a.token.cancelled() && !a.uncertain && !a.speech && a.correction.is_none();
+        let completed = success && !a.token.cancelled() && !a.uncertain && a.correction.is_none();
+        let review_speech = completed && a.speech;
         a.token.request_stop();
         let clean = released && !a.cleanup_failed && a.workers.iter().all(Option::is_none);
         a.pending = None;
@@ -576,6 +614,7 @@ impl SessionCoordinator {
         let next = match i.state {
             State::Stopping => State::Stopped,
             State::Paused | State::UserTakeover => i.state,
+            _ if review_speech => State::Waiting,
             _ if completed => State::Completed,
             _ => State::Failed,
         };

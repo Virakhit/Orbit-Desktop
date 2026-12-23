@@ -41,6 +41,17 @@ pub struct JobUi {
     pub request: Request,
 }
 impl JobUi {
+    pub(super) fn pace(&self) -> Fallible<()> {
+        let delay = super::ui::action_speed().delay_ms();
+        self.status(&format!(
+            "Rechecking approved action after {delay} ms delay"
+        ))?;
+        for _ in 0..delay / 10 {
+            self.stop.check()?;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.stop.check()
+    }
     fn destination(&self) -> Option<&super::services::Choice> {
         (self.request.mode == Mode::Navigate).then_some(&self.request.choice)
     }
@@ -395,6 +406,7 @@ impl Flow<'_> {
                     self.ui
                         .status("Rechecking focus, target, pixels and approval")?;
                     let activity = super::control::interaction()?;
+                    self.ui.pace()?;
                     t.check()?;
                     self.rt
                         .resume_job(self.job)
@@ -458,37 +470,43 @@ pub fn work(mut ui: JobUi, mut command: String) -> Outcome {
             };
         }
     };
+    let mut corrected = false;
     let result = loop {
-        ui.stop = match core.token(stamp) {
-            Ok(t) => t,
-            Err(e) => break Err(e),
-        };
-        let result = run(&ui, command);
+        let result = core.token(stamp).and_then(|token| {
+            ui.stop=token;
+            if corrected {
+                if let Some(sender)=core.take_sender(stamp) {
+                    ui.out=sender;
+                }
+                ui.request.previous=None;
+                let prompt=format!("Review corrected intent. {}Recheck prior effects before continuing. New permissions required.\r\n{command}",core.prior_effects());
+                if !matches!(ui.ask(prompt, None, None), Ok(Decision::Allow(None))) {
+                    return Err("Correction paused. Review the new command and any partial effects.");
+                }
+                ui.stop.check()?;
+            }
+            run(&ui, command)
+        });
         if matches!(&result,Ok(o) if !o.safe) {
             break result;
         }
         match core.replan() {
             Ok(Some((next, goal))) => {
                 stamp = next;
-                ui.stop = match core.token(stamp) {
-                    Ok(t) => t,
-                    Err(e) => break Err(e),
-                };
+                corrected = true;
                 command = goal;
-                ui.request.previous = None;
-                let prompt=format!("Review corrected intent. {}Recheck prior effects before continuing. New permissions required.\r\n{command}",core.prior_effects());
-                if !matches!(ui.ask(prompt, None, None), Ok(Decision::Allow(None))) {
-                    break Err(
-                        "Correction paused. Review the new command and any partial effects.",
-                    );
-                }
             }
             Ok(None) => break result,
             Err(e) => break Err(e),
         }
     };
     let success = matches!(&result,Ok(o) if o.safe) && !ui.stop.cancelled() && !core.uncertain();
-    if success && matches!(ui.request.mode, Mode::TextProbe | Mode::VisualProbe) {
+    if success
+        && matches!(
+            ui.request.mode,
+            Mode::TextProbe | Mode::StreamProbe | Mode::VisualProbe
+        )
+    {
         let _ = ui.tell(Message::Verified(ui.request.mode));
     }
     unsafe {
@@ -534,7 +552,7 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     }
     if !matches!(
         req.mode,
-        Mode::Connection | Mode::TextProbe | Mode::VisualProbe
+        Mode::Connection | Mode::TextProbe | Mode::StreamProbe | Mode::VisualProbe
     ) && !safe_text(&command)
     {
         return Err("Enter a command of up to 4096 bytes.");

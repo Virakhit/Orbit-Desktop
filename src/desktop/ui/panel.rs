@@ -9,6 +9,15 @@ pub(in crate::desktop) enum ActionSpeed {
     Balanced,
     Fast,
 }
+impl ActionSpeed {
+    pub(in crate::desktop) fn delay_ms(self) -> u64 {
+        match self {
+            Self::Deliberate => 300,
+            Self::Balanced => 120,
+            Self::Fast => 0,
+        }
+    }
+}
 pub(in crate::desktop) fn action_speed() -> ActionSpeed {
     match PACE.load(Ordering::Relaxed) {
         0 => ActionSpeed::Deliberate,
@@ -68,6 +77,7 @@ fn settings_control(id: i32) -> bool {
             | SAVE
             | CONNECT
             | TEST_TEXT
+            | TEST_STREAM
             | TEST_IMAGE
             | SPEED
             | POINTER
@@ -389,7 +399,10 @@ impl Ui {
                 };
                 self.text(
                     USAGE,
-                    &format!("{label} requested • Driver pace unconfirmed"),
+                    &format!(
+                        "{label} • pre-action delay {} ms",
+                        action_speed().delay_ms()
+                    ),
                 );
             }
             _ => {

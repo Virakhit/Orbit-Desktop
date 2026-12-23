@@ -12,6 +12,7 @@ pub enum Mode {
     Navigate,
     Connection,
     TextProbe,
+    StreamProbe,
     VisualProbe,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]

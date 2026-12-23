@@ -2,15 +2,15 @@ pub(super) mod presentation;
 use super::marks::{Appearance, Guidance};
 use presentation::{Event, ShareRequest, ShareScope, Stamp, State, View};
 mod panel;
+use super::core_live::coordinator;
 use super::{
     agent::Mode,
     services::{Choice, Service, SERVICES},
     session::{Ready, Request},
     voice,
 };
+pub(super) use panel::action_speed;
 use panel::*;
-#[allow(unused_imports)]
-pub(super) use panel::{action_speed, ActionSpeed};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
@@ -71,6 +71,7 @@ const STORE: i32 = 123;
 const DELETE: i32 = 124;
 const CONNECT: i32 = 125;
 const TEST_TEXT: i32 = 126;
+const TEST_STREAM: i32 = 173;
 const TEST_IMAGE: i32 = 127;
 const CAP: i32 = 128;
 const SAVE: i32 = 129;
@@ -555,9 +556,10 @@ impl Ui {
             }
         };
         let label = format!(
-            "{}\r\nText {}   ·   Vision + step {}",
+            "{}\r\nText {} · SSE {} · Vision + step {}",
             c.service.endpoint(false),
             state(self.ready.text.as_ref() == Some(&c)),
+            state(self.ready.text.as_ref() == Some(&c) && coordinator().streaming(&c)),
             state(self.ready.visual.as_ref() == Some(&c))
         );
         if self.get(CAP) != label {
@@ -608,10 +610,13 @@ impl Ui {
             self.text(MIC, "Finish");
         }
         if task.mode == Mode::VisualProbe {
-            self.ready.visual = None
+            self.ready.visual = None;
+            self.refresh();
         }
-        if task.mode == Mode::TextProbe {
-            self.ready.text = None
+        if matches!(task.mode, Mode::TextProbe | Mode::StreamProbe) {
+            coordinator().reset_stream();
+            self.ready.text = None;
+            self.refresh();
         }
         self.count += 1;
         let (out, rx) = channel();
@@ -672,7 +677,18 @@ impl Ui {
             );
         }
         for n in [
-            SERVICE, MODEL, KEY, STORE, DELETE, CONNECT, TEST_TEXT, TEST_IMAGE, SAVE, CLOUD, SPEAK,
+            SERVICE,
+            MODEL,
+            KEY,
+            STORE,
+            DELETE,
+            CONNECT,
+            TEST_TEXT,
+            TEST_STREAM,
+            TEST_IMAGE,
+            SAVE,
+            CLOUD,
+            SPEAK,
             ARM,
         ] {
             self.enabled(n, false)
@@ -701,10 +717,14 @@ impl Ui {
         );
         self.text(CONTEXT,&format!("JOB {}  ·  {:?}\r\n{}\r\n\r\nEach approval applies only to this command. Stop cannot undo prior effects.",self.count,task.mode,if talk{"One microphone clip"}else if play{"Speech playback"}else if MODES.contains(&task.mode){&task.goal}else{"Connection or synthetic test"}));
         let command = task.goal.clone();
+        let live_local = self.live.is_some() && action == MIC && !cloud;
         let worker = std::thread::spawn(move || {
             local_guidance.install();
             if !talk && !play {
                 return work(ui, command);
+            }
+            if live_local {
+                return super::core_audio::listen(&ui, end);
             }
             use windows::Win32::System::Com::*;
             if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
@@ -815,7 +835,21 @@ impl Ui {
     }
     fn interrupt(&mut self, why: Event) {
         if let Some(p) = &self.active {
-            p.stop.request_stop()
+            let core = coordinator();
+            if matches!(why, Event::Pause | Event::UserTakeover)
+                && !p.talk
+                && !p.play
+                && core.snapshot().0.is_some_and(|s| s.job.0 == p.stamp.job)
+            {
+                if matches!(why, Event::Pause) {
+                    core.pause()
+                } else {
+                    core.takeover()
+                }
+            } else {
+                p.stop.request_stop();
+                core.stop();
+            }
         }
         if self.active.is_some() && matches!(why, Event::StopRequested | Event::UserTakeover) {
             self.partial=format!("Last worker update • {}\r\nPrior effects unknown. Check the target before retrying.",self.recent_status);
@@ -837,6 +871,12 @@ impl Ui {
         }
     }
     fn clear_session(&mut self) {
+        if coordinator().new_session().is_err() {
+            self.blocked = true;
+            self.text(STATUS, "Cleanup unconfirmed. New work locked.");
+            return;
+        }
+        self.ready = Ready::default();
         self.live = None;
         self.ending = false;
         self.queue.clear();
@@ -855,6 +895,7 @@ impl Ui {
         self.msg(CLOUD, BM_SETCHECK, 0, 0);
         self.text(CONTEXT, GUIDE);
         self.text(TARGET, "Session ended • No active target");
+        self.refresh();
         self.text(USAGE, "Usage and cost unknown");
         self.text(
             STATUS,
@@ -897,6 +938,12 @@ impl Ui {
         }
         match n {
             LIVE if self.active.is_none() && !self.blocked && self.live.is_none() => {
+                if let Err(e) = coordinator().new_session() {
+                    self.text(STATUS, e);
+                    return;
+                }
+                self.ready = Ready::default();
+                self.refresh();
                 self.session += 1;
                 self.live = Some(Instant::now());
                 self.msg(ARM, BM_SETCHECK, 0, 0);
@@ -922,6 +969,7 @@ impl Ui {
                 // The baseline clip owns its own job. Discard it without
                 // finishing/transcribing. Never cancel an unrelated task.
                 if self.muted && self.active.as_ref().is_some_and(|p| p.talk) {
+                    coordinator().mute();
                     self.halt()
                 }
             }
@@ -1018,6 +1066,38 @@ impl Ui {
                         }
                         task.choice = p.task.choice.clone();
                         task.mode = p.task.mode;
+                        let core = coordinator();
+                        let (tx, rx) = channel();
+                        if self.live.is_some()
+                            && core.snapshot().0.is_some_and(|stamp| {
+                                stamp.job.0 == p.stamp.job
+                                    && core.correct_ui(stamp, task.goal.clone(), tx).is_ok()
+                            })
+                        {
+                            // Discard all work and replies from the old revision together.
+                            let p = self.active.as_mut().unwrap();
+                            p.rx = rx;
+                            p.reply = None;
+                            p.review.clear();
+                            p.target.clear();
+                            p.verified = None;
+                            p.observing = false;
+                            p.task = task;
+                            self.view = View::default();
+                            self.view.begin(p.stamp);
+                            self.share = ShareRequest::default();
+                            self.share_pending = false;
+                            self.recent_status.clear();
+                            self.previous = None;
+                            self.prompt(false, None);
+                            self.text(TARGET, "Correction • Target needs fresh review");
+                            self.text(CONTEXT, "Check prior effects. Earlier approvals expired.");
+                            self.text(
+                                STATUS,
+                                "Waiting for old work to stop before reviewing the correction.",
+                            );
+                            return;
+                        }
                         self.next = Some(task);
                     }
                     self.partial = format!(
@@ -1039,7 +1119,7 @@ impl Ui {
                 }
             }
             HOLD if !self.hold => (),
-            RUN | CONNECT | TEST_TEXT | TEST_IMAGE | MIC | HOLD | SPEAK => {
+            RUN | CONNECT | TEST_TEXT | TEST_STREAM | TEST_IMAGE | MIC | HOLD | SPEAK => {
                 if n == MIC && self.active.as_ref().is_some_and(|p| p.talk) {
                     if let Some(done) = self.active.as_mut().and_then(|p| p.finish.take()) {
                         let _ = done.send(());
@@ -1094,6 +1174,7 @@ impl Ui {
                 match n {
                     CONNECT => task.mode = Mode::Connection,
                     TEST_TEXT => task.mode = Mode::TextProbe,
+                    TEST_STREAM => task.mode = Mode::StreamProbe,
                     TEST_IMAGE => task.mode = Mode::VisualProbe,
                     SPEAK => task.goal = self.get(STATUS),
                     _ => (),
@@ -1548,7 +1629,9 @@ impl Ui {
                 {
                     if let Message::Verified(mode) = m {
                         match mode {
-                            Mode::TextProbe => self.ready.text = Some(pending.task.choice.clone()),
+                            Mode::TextProbe | Mode::StreamProbe => {
+                                self.ready.text = Some(pending.task.choice.clone())
+                            }
                             Mode::VisualProbe => {
                                 self.ready.visual = Some(pending.task.choice.clone())
                             }
@@ -1562,8 +1645,20 @@ impl Ui {
             self.text(MIC, "Listen");
             self.enabled(STOP, true);
             for n in [
-                RUN, SERVICE, MODEL, KEY, STORE, DELETE, CONNECT, TEST_TEXT, TEST_IMAGE, SAVE,
-                CLOUD, SPEAK, ARM,
+                RUN,
+                SERVICE,
+                MODEL,
+                KEY,
+                STORE,
+                DELETE,
+                CONNECT,
+                TEST_TEXT,
+                TEST_STREAM,
+                TEST_IMAGE,
+                SAVE,
+                CLOUD,
+                SPEAK,
+                ARM,
             ] {
                 self.enabled(n, !self.blocked)
             }
@@ -2189,8 +2284,9 @@ unsafe fn app() -> Fallible<()> {
         (DELETE, "Delete", 793, 285, 95),
         (SAVE, "Save model", 494, 321, 193),
         (CONNECT, "Test connection", 694, 321, 194),
-        (TEST_TEXT, "Test text", 494, 357, 193),
-        (TEST_IMAGE, "Test vision", 694, 357, 194),
+        (TEST_TEXT, "Test text", 494, 357, 126),
+        (TEST_STREAM, "Test stream", 626, 357, 128),
+        (TEST_IMAGE, "Test vision", 760, 357, 128),
         (HOT, "Ctrl Alt O", 494, 612, 174),
         (STOP_KEY, "Stop · Ctrl Alt End", 675, 612, 213),
     ] {
@@ -2199,7 +2295,7 @@ unsafe fn app() -> Fallible<()> {
     add(
         11,
         label,
-        "Action pace request • Model speed unchanged",
+        "Pre-action delay • Model speed unchanged",
         normal,
         [494, 401, 394, 23],
         3,
@@ -2402,6 +2498,7 @@ unsafe fn app() -> Fallible<()> {
     Ok(())
 }
 pub fn run() {
+    let _ = POLL_LIVE.set(super::core_ui::poll);
     unsafe {
         if let Err(e) = app() {
             let buf = wide(e);

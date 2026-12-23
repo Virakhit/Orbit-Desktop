@@ -579,3 +579,106 @@ fn native_evidence_and_audio_cleanup_are_not_interchangeable() {
     result.transcription = false;
     assert!(!crate::desktop::core_audio::released(&result));
 }
+
+#[test]
+fn correction_replaces_prompt_channel_and_rejects_late_approval() {
+    use crate::desktop::worker::Message;
+    let (c, s) = setup();
+    let grant = approve(&c, s);
+    let (tx, rx) = std::sync::mpsc::channel();
+    c.correct_ui(s, "review only".into(), tx).unwrap();
+    assert!(c
+        .dispatch(grant, &proposal(s), &target(), || panic!())
+        .is_err());
+    let (fresh, _) = c.replan().unwrap().unwrap();
+    assert!(c.take_sender(s).is_none());
+    c.take_sender(fresh)
+        .unwrap()
+        .send(Message::Status("new".into()))
+        .unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Message::Status(msg)) if msg=="new"));
+    assert!(c.take_sender(fresh).is_none());
+    assert!(c.replan().unwrap().is_none());
+    assert!(c.correct(fresh, "too late".into()).is_err());
+}
+
+#[test]
+fn session_reset_cannot_unlock_cleanup_or_reuse_an_epoch() {
+    let (c, s) = setup();
+    assert!(c.new_session().is_err());
+    assert!(c.finish(true, true));
+    c.new_session().unwrap();
+    assert!(c.poll().is_none());
+    let fresh = c.begin(s.job, StopToken::default()).unwrap();
+    assert_ne!(s.session, fresh.session);
+    assert_ne!(s.epoch, fresh.epoch);
+    assert!(!c.finish(false, false));
+    assert!(c.new_session().is_err());
+}
+
+#[test]
+fn ui_projection_drops_proposal_payload_and_preserves_received_revision() {
+    use crate::desktop::{core_ui, ui::presentation as panel};
+    let (c, s) = setup();
+    let mut p = proposal(s);
+    p.action = Action::Display(InputAction::TypeText {
+        text: "private".into(),
+    });
+    c.lock().emit(Event::ProposalReady(p));
+    let mut found = false;
+    while let Some((current, received, event)) = core_ui::poll_from(&c) {
+        if let panel::Event::ProposalReady(label) = event {
+            assert!(!label.contains("private"));
+            assert_eq!(received.epoch, s.epoch);
+            assert_eq!(current, received);
+            found = true;
+        }
+    }
+    assert!(found);
+    c.observed(s, &target()).unwrap();
+    c.lock().events.push_front(Envelope {
+        stamp: s,
+        event: Event::TextDelta("old".into()),
+    });
+    let (current, received, _) = core_ui::poll_from(&c).unwrap();
+    assert_ne!(current.observation, received.observation);
+    assert_eq!(received.observation, s.observation);
+}
+
+#[test]
+fn stream_selection_requires_exact_success_and_expires_on_retest() {
+    let (c, s) = setup();
+    let choice = crate::desktop::services::Choice::default();
+    let key = provider::key(&choice, s);
+    c.record_probe(s, &key, Mode::TextProbe).unwrap();
+    assert_eq!(c.gate(s, &key, Mode::Answer), Ok(false));
+    c.record_probe(s, &key, Mode::StreamProbe).unwrap();
+    assert_eq!(c.gate(s, &key, Mode::Answer), Ok(true));
+    assert!(c.streaming(&choice));
+    let mut other = choice.clone();
+    other.model.push('x');
+    assert!(!c.streaming(&other));
+    c.reset_stream();
+    assert_eq!(c.gate(s, &key, Mode::Answer), Ok(false));
+    assert!(!c.streaming(&choice));
+}
+#[test]
+fn provider_bursts_coalesce_only_inside_current_text_revision() {
+    let (c, s) = setup();
+    while c.poll().is_some() {}
+    for _ in 0..256 {
+        c.delta(s, "ab").unwrap();
+    }
+    assert_eq!(c.poll().unwrap().event, Event::TextDelta("ab".repeat(256)));
+    assert!(c.poll().is_none());
+    c.stop();
+    assert!(c.delta(s, "old").is_err());
+}
+#[test]
+fn successful_final_transcript_waits_for_review_without_completing_a_task() {
+    let (c, s) = setup();
+    c.publish(s, Lane::Asr, Event::FinalTranscript("draft".into()))
+        .unwrap();
+    assert!(c.finish(true, true));
+    assert_eq!(c.snapshot(), (None, State::Waiting));
+}

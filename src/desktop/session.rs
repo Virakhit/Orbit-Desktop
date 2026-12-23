@@ -91,14 +91,21 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             )?;
             metadata(c, &ui.stop)?
         }
-        Mode::TextProbe | Mode::VisualProbe => {
+        Mode::TextProbe | Mode::VisualProbe | Mode::StreamProbe => {
             let vision = r.mode == Mode::VisualProbe;
+            let stream = r.mode == Mode::StreamProbe;
             consent(
                 ui,
                 Capability::Text,
                 format!(
                     "One synthetic {} test. May cost money. No screen or command sent.\r\n{}",
-                    if vision { "PNG + action" } else { "text" },
+                    if vision {
+                        "PNG + action"
+                    } else if stream {
+                        "streaming text (SSE)"
+                    } else {
+                        "text"
+                    },
                     binding::destination(c)
                 ),
             )?;
@@ -106,6 +113,8 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             let dest = binding::destination(c);
             let purpose = if vision {
                 "synthetic PNG challenge"
+            } else if stream {
+                "synthetic SSE challenge"
             } else {
                 "text challenge"
             };
@@ -114,13 +123,19 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                 Lane::Provider,
                 &dest,
             )?;
-            probe(c, &ui.stop, vision)?;
+            if stream {
+                usage.probe_stream(c, &ui.stop)?;
+            } else {
+                probe(c, &ui.stop, vision)?;
+            }
             if binding::key(c, stamp) != key {
                 return Err("Provider changed during probe.");
             }
             core.record_probe(stamp, &key, r.mode)?;
             if vision {
                 "Synthetic PNG and single step verified. Desktop performance unverified."
+            } else if stream {
+                "Synthetic streaming text verified. Ask will request SSE for this selection."
             } else {
                 "Text challenge verified. No screen sent."
             }
@@ -142,13 +157,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                         None,
                         None,
                         stream,
-                        &mut |delta| {
-                            core.publish(
-                                stamp,
-                                Lane::Provider,
-                                super::core_live::Event::TextDelta(delta.into()),
-                            )
-                        },
+                        &mut |delta| core.delta(stamp, delta),
                     )?;
                     if let Some(notice) = outcome.notice {
                         ui.status(notice)?;
@@ -380,6 +389,13 @@ pub(super) fn visual(
                 allowed(ui,format!("One navigation or editor operation in {}. No send/save.\r\n{:?} ({},{}) to ({},{}) · exact parameter below\r\n{}",w.name(),p.operation,p.x,p.y,p.end_x,p.end_y,p.text))?;
                 let activity = super::control::interaction()?;
                 let grant = core.approve(&step)?;
+                ui.pace()?;
+                if matches!(
+                    p.operation,
+                    Op::Move | Op::Click | Op::DoubleClick | Op::Drag | Op::Scroll
+                ) {
+                    marks::preview_action(w, &scope, &p, &frame, &ui.stop)?;
+                }
                 if start.elapsed() > Duration::from_secs(180) || capture(w, ui)? != frame {
                     return Err("Changed after review. No action.");
                 }
@@ -556,6 +572,7 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
     allowed(ui,format!("Confirm this is a NEW blank document, not restored. Type only here, no save or submit.\r\n{}\r\n{}",w.name(),p.text))?;
     let activity = super::control::interaction()?;
     let grant = core.approve(&step)?;
+    ui.pace()?;
     if frame != capture(w, ui)? {
         return Err("Changed before typing. No input.");
     }

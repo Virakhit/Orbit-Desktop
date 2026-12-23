@@ -6,16 +6,16 @@ use orbit_desktop::provider::{
     OLLAMA_LOOPBACK_CAVEAT,
 };
 
-pub(crate) fn key(choice: &Choice, stamp: Stamp) -> ReadinessKey {
+fn account(choice: &Choice) -> &'static str {
     // Only one credential slot per service exists in this binary.
-    choice.readiness_key(
-        if choice.service == Service::Ollama {
-            "loopback"
-        } else {
-            "OrbitDesktop Windows vault slot"
-        },
-        stamp.session.0,
-    )
+    if choice.service == Service::Ollama {
+        "loopback"
+    } else {
+        "OrbitDesktop Windows vault slot"
+    }
+}
+pub(crate) fn key(choice: &Choice, stamp: Stamp) -> ReadinessKey {
+    choice.readiness_key(account(choice), stamp.session.0)
 }
 pub(crate) fn destination(choice: &Choice) -> String {
     let disclosure = match choice.service {
@@ -26,6 +26,40 @@ pub(crate) fn destination(choice: &Choice) -> String {
     format!("{}\r\n{}", choice.destination(), disclosure)
 }
 impl SessionCoordinator {
+    // A new test explicitly replaces the selected transport. Historical
+    // reports alone never select SSE after a failed or declined retest.
+    pub(in crate::desktop) fn reset_stream(&self) {
+        self.lock().stream = None;
+    }
+    pub(in crate::desktop) fn streaming(&self, choice: &Choice) -> bool {
+        let i = self.lock();
+        i.stream.as_ref().is_some_and(|k| {
+            *k == choice.readiness_key(account(choice), i.session.0)
+                && i.registry.transport_for(k, true).mode == TransportMode::Streaming
+        })
+    }
+    pub(in crate::desktop) fn delta(&self, s: Stamp, text: &str) -> Fallible<()> {
+        let mut i = self.lock();
+        i.check(s)?;
+        if text.len() > 4096 {
+            return Err("Text delta too large");
+        }
+        if let Some(Envelope {
+            stamp,
+            event: Event::TextDelta(t),
+        }) = i.events.back_mut()
+        {
+            if *stamp == s && t.len() + text.len() <= 4096 {
+                t.push_str(text);
+                return Ok(());
+            }
+        }
+        if i.events.len() == CAPACITY {
+            return Err("Progress queue full");
+        }
+        i.emit(Event::TextDelta(text.into()));
+        Ok(())
+    }
     pub(in crate::desktop) fn record_probe(
         &self,
         s: Stamp,
@@ -41,6 +75,7 @@ impl SessionCoordinator {
         let features: &[_] = match mode {
             Mode::Connection => &[Metadata],
             Mode::TextProbe => &[Text],
+            Mode::StreamProbe => &[Text, Streaming],
             Mode::VisualProbe => &[Vision, StructuredStep],
             _ => return Err(STALE),
         };
@@ -48,6 +83,9 @@ impl SessionCoordinator {
             if i.registry.report(k, f).status != CapabilityStatus::Verified {
                 i.registry.record(k, f, CapabilityStatus::Verified, None);
             }
+        }
+        if mode == Mode::StreamProbe {
+            i.stream = Some(k.clone());
         }
         Ok(())
     }
@@ -81,7 +119,9 @@ impl SessionCoordinator {
             .map_err(|_| {
                 "Provider binding changed or unverified. Repeat the exact capability test."
             })?;
-        Ok(i.registry.transport_for(k, true).mode == TransportMode::Streaming)
+        Ok(!vision
+            && i.stream.as_ref() == Some(k)
+            && i.registry.transport_for(k, true).mode == TransportMode::Streaming)
     }
 }
 pub(crate) fn usage_text(usage: &Usage) -> String {

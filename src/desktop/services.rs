@@ -786,12 +786,10 @@ impl Usage {
         prompt: &str,
         png: Option<&[u8]>,
         scope: Option<&Scope>,
-        stream_requested: bool,
-        streaming_verified: bool,
+        decision: orbit_desktop::provider::TransportDecision,
         mut on_delta: Option<DeltaSink<'_>>,
     ) -> Fallible<CallReply> {
         self.ensure_pricing(c);
-        let decision = select_transport(stream_requested, streaming_verified);
         let mode = if scope.is_some() {
             ReplyMode::StructuredStep
         } else {
@@ -977,13 +975,54 @@ impl Usage {
         png: Option<&[u8]>,
         scope: Option<&Scope>,
     ) -> Fallible<String> {
-        self.call_inner(c, stop, prompt, png, scope, false, false, None)
-            .map(|reply| reply.raw)
+        self.call_inner(
+            c,
+            stop,
+            prompt,
+            png,
+            scope,
+            select_transport(false, false),
+            None,
+        )
+        .map(|reply| reply.raw)
+    }
+    /// The sole pre-verification streaming request. Never accepts a user
+    /// prompt, screenshot, schema or fallback. Requires its own UI consent.
+    pub(super) fn probe_stream(&mut self, c: &Choice, stop: &StopToken) -> Fallible<()> {
+        let id = format!("ORBIT-{:X}", RandomState::new().hash_one(3));
+        let mut observed = String::new();
+        let decision = orbit_desktop::provider::TransportDecision {
+            mode: TransportMode::Streaming,
+            notice: None,
+        };
+        let result = self.call_inner(
+            c,
+            stop,
+            &format!("Echo exactly {id} without formatting."),
+            None,
+            None,
+            decision,
+            Some(&mut |delta| {
+                if observed.len() + delta.len() > 256 {
+                    return Err("Excess challenge output");
+                }
+                observed.push_str(delta);
+                Ok(())
+            }),
+        )?;
+        stop.check()?;
+        if result.transport != TransportMode::Streaming
+            || observed.trim() != id
+            || result.raw.trim() != id
+        {
+            return Err("Stream challenge mismatch. No retry.");
+        }
+        Ok(())
     }
     /// Streaming-capable call. Streaming is used only when `streaming_verified`
     /// comes from a Verified Streaming registry report for this exact binding;
     /// otherwise the bounded non-streaming path runs with an explicit notice.
-    #[allow(dead_code, clippy::too_many_arguments)] // additive seam; UI worker integration is owned by C1/UX
+    #[allow(clippy::too_many_arguments)]
     pub fn call_stream_png(
         &mut self,
         c: &Choice,
@@ -1000,8 +1039,7 @@ impl Usage {
             prompt,
             png,
             scope,
-            true,
-            streaming_verified,
+            select_transport(true, streaming_verified),
             Some(on_delta),
         )
         .map(|reply| StreamOutcome {
