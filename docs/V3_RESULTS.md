@@ -1,3 +1,46 @@
+# Orbit Desktop v3 · Real OpenAI catalog and key selection · 24 December 2026
+
+[Environment](evidence/v3-openai/openai-env.png) · [Manual or saved key](evidence/v3-openai/openai-manual.png) · [Catalog](evidence/v3-openai/openai-catalog.png) · [Refresh](evidence/v3-openai/openai-refresh.png) · [Decline](evidence/v3-openai/openai-declined.png) · [Checks](evidence/v3-openai/checks.txt)
+
+Source and smoke harness **45bb45c**, branch `orbit/v3-scoped-agent`, integrating master 06b8fad with the scoped agent work. Unsigned release x64 SHA-256 **5A3904632EEE8D749EA8DD80615DFD6B85BB1A13D3137B4C7196BA6133B00C95**. The standard-user launch copy matched the build. Windows 11 Home 26H2 26300.10251, en-US UI, th-TH culture, one 1920 × 1080 display at 96 DPI.
+
+## Verified in the visible release
+
+- The harness removed the inherited OpenAI variable only from the child process. Orbit read the Windows user setting. **Fetch Models** and **Refresh** each returned 95 IDs from [OpenAI GET /v1/models](https://developers.openai.com/api/reference/resources/models/methods/list). The saved `gpt-6.1-terra` ID appeared in the response. Typing it narrowed the dropdown to two matches.
+- The launcher showed four services and disabled key-source changes during confirmation. **Decline** kept Setup open. Only the environmental credential was used for catalog requests. No inference, desktop sharing, microphone use or billable checks.
+- **Enter / saved key** recognized an existing credential and displayed a blank password field. The test declined checks again and verified that switching modes cleared a nonsecret unsaved draft. Switching credential sources cleared the catalog and preserved the model ID. Changing providers cleared the list and hid OpenAI-specific options. The smoke did not write or delete credentials or authenticate a second account.
+- The product requires approved real provider readiness. The previous fake HTTP servers and offline launcher option were removed. Isolated Rust test doubles remain for regression coverage. The attended desktop harnesses require a human to select the provider and decide prompts. The historical screenshots below do not establish live model control.
+
+## Gate status for this build
+
+| Gate | Decision | Scope |
+|---|---|---|
+| G0 | PASS | Locked release build, format, Clippy with warnings denied, 467 tests and one doctest passed. Seven ignored. |
+| G1 | PARTIAL | Native setup, credential selection and decline exercised. Command bar after real readiness, both grant workflows and clean Notepad remain untested on this build. |
+| G2 | BLOCKED after discovery | Authenticated metadata verified. Pending explicit model, data and budget approval for inference. No live evidence for tool proposals, recovery, streaming, cost or cancellation. |
+| G3 | PARTIAL | Staged voice and sampled screens remain unverified with a live model. No duplex transport. |
+| G4 | BLOCKED | Physical intervention, mixed DPI and protected desktop testing pending. |
+| G5 | NOT RUN | Owner trial pending earlier gates and approval. |
+| G6 | WITHHELD | Local unsigned engineering build. No distribution or signing approval. |
+
+## Reproduce the metadata check
+
+With an idle standard-user test desktop, OpenAI selected, a Windows user key and Python with Pillow, set `ORBIT_TEST_EXE` to the release executable. The final line performs authenticated metadata requests and declines readiness. No other harness is needed.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --release --locked --offline --all-targets -- -D warnings
+cargo build --release --locked --offline
+cargo test --release --locked --offline -j 2
+python -B fixtures/bar_openai_catalog.py
+```
+
+---
+
+## Historical scoped run at da55ec0
+
+The following evidence and commands apply to the older revision only. Several scripts have since been retired or changed to attended tests.
+
 # Orbit Desktop v3 · scoped agent · 24 December 2026
 
 **Local engineering preview. G2 is BLOCKED.** [Matrix](V3_MATRIX.md) · [Requirements](../REQUIREMENTS.md) · [How to launch](../README.md)
