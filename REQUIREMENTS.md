@@ -1,7 +1,7 @@
 # Orbit Desktop — Software Requirements Specification (SRS) v3
 
-**ปรับปรุง:** 23 ธันวาคม 2569 | **เป้าหมาย:** Skydive-style Computer Use Agent | **Platform:** Windows 11 x64 | **ภาษา:** Rust | **License:** MIT
-**สถานะ:** Draft สำหรับ owner review และการพัฒนารอบต่อไป — ไม่ใช่ผลทดสอบหรือ release
+**ปรับปรุง:** 24 ธันวาคม 2569 | **เป้าหมาย:** Skydive-style Computer Use Agent | **Platform:** Windows 11 x64 | **ภาษา:** Rust | **License:** MIT
+**สถานะ:** Owner-confirmed GUI-first direction · 150 retained IDs + 6 new P0 IDs — ไม่ใช่ผลทดสอบหรือ release
 
 ## 0. สถานะเอกสารและหลักการ
 
@@ -257,7 +257,7 @@ Intent router เป็นส่วนของ central runtime; model output �
 
 | ID | Priority | Requirement | Acceptance criteria |
 |---|---|---|---|
-| BAR-001 | P0 | Idle bar เป็น pill ลอยบนจอ active display ตรงกลางด้านบนตามภาพเจ้าของ; เป้าหมาย 240–360 × 36–44 DIP, top margin 12–24 DIP, text input “Control computer…” และ mic icon; style เป็น Orbit เอง | snapshot native: ไม่มี panel ใหญ่และไม่มี mode selector, normal Win32 titlebar หรือ taskbar button สำหรับ bar; แสดงใน 96/144 DPI และไม่เลย work area |
+| BAR-001 | P0 | Idle bar เป็น pill ลอยบนจอ active display ตรงกลางด้านบนตามภาพเจ้าของ; เป้าหมาย 240–360 × 36–44 DIP, top margin 12–24 DIP, text input “Control computer…” และ mic icon; style เป็น Orbit เอง | แถบลอยไม่มีแผงใหญ่ ตัวเลือกโหมด หรือแถบชื่อหน้าต่าง Win32 แบบปกติ มีไอคอน Orbit ใน Taskbar หนึ่งรายการสำหรับหน้าต่างที่ใช้งานอยู่ ตรวจที่ 96/144 DPI และไม่ให้เกินพื้นที่ทำงาน |
 | BAR-002 | P0 | Bar อยู่เหนือ normal windows และไม่ activate/focus steal ตอน show, idle หรือ progress update; คลิก input/hotkey จึง focus แล้วคืน focus อย่างตรวจสอบได้ก่อน action; exclude Orbit-owned window จาก target list/capture | สลับ Explorer/Notepad/Chrome ขณะ bar อยู่; พิมพ์ใน bar ได้; Agent ไม่พิมพ์ลง bar หรือตัวเลือก desktop ผิด; foreground loss → pause |
 | BAR-003 | P0 | Enter submit ข้อความเดียว (หรือ explicit send icon เมื่อจำเป็น); mic button เปิด/ปิดการฟังที่ได้รับ consent; ไม่มี Start Live, Run ซ้ำ, mode/test dropdown ใน normal flow | 3 Thai/English phrasings จาก bar เริ่มงาน once ต่อ submission; voice final ชัดส่งครั้งเดียว; rapid Enter/click ไม่ duplicate |
 | BAR-004 | P0 | Active bar มี compact feedback เช่น Listening, Thinking, Looking, Working, Waiting, Ask permission, Stopping/Stopped พร้อม Stop ที่เข้าถึงทันทีและ mic/share indicators; ไม่มี raw developer logs | mocked + native transitions สัมพันธ์ coordinator; ปุ่ม Stop/keyboard ไม่รอ network; false Completed/Stopped ไม่เกิดก่อน verify/cleanup |
@@ -286,11 +286,24 @@ The following P0 requirements extend LAU, PRV, PER, ACT and SAF. All existing re
 | DIS-003 | P0 | Discovery alone confers no inference or desktop capability. Keep manually entered secrets in Credential Manager. See DIS-004 for the Windows environment option. Require separate opt-in to readiness probes. | Decline after discovery and assert zero inference. Fail a visual/tool challenge and block visual launch. Check streaming separately before using it. Text-only must stay text-only. Require real workflow evidence for computer use. |
 | DIS-004 | P0 | OpenAI offers two explicit choices, OPENAI_API_KEY from Windows or Enter / saved key using Credential Manager. Remember only the source preference for authentication. No automatic fallback to another account. | Start without a process variable and with a Windows user variable. Fetch and refresh real metadata, switch to the masked manual field and back, check list invalidation, no key echo or copying, provider isolation and no inference on Decline. Check saved source after relaunch. |
 | DIS-005 | P0 | Require a real provider for product Launch. Offline demo and scripted providers must be absent from the product. Keep isolated unit regressions separate from live acceptance. | Confirm an old offline preference cannot open the bar, only provider options appear and declining or failing readiness leaves setup open. Require a separately approved live run before claiming model control. |
-| SCP-001 | P0 | Ask Every Time is the default. Offer Give Full Permission after explicit selection and a session scope summary. | Cold launch, add two intended windows, review identities, opt in, verify the bar indicator. Restart, end session and change providers. No grant survives. |
-| SCP-002 | P0 | Permit routine reversible observation, navigation, switching and edits within the selected session scope. Every dispatch still requires a fresh bound proposal. | Repeat the same multi-app task in both modes. Count control decisions separately from sharing, cost and risk decisions. Full must avoid repetitive routine prompts. Ask must require every operation. Reject a third window, stale state, wrong focus and PID reuse. |
+| SCP-001 | P0 | Offer Ask Every Time by default, Selected Windows by explicit list, or Give Full Permission for this active desktop session after explicit consent. No enrollment prerequisite for Full. | Cold launch, add two intended windows, review identities, opt in, verify the bar indicator. Restart, end session and change providers. No grant survives. |
+| SCP-002 | P0 | Permit routine reversible observation, navigation, switching and edits within the selected session scope. Every dispatch still requires a fresh bound proposal. | Repeat the same multi-app task in both modes. Count control decisions separately from sharing, cost and risk decisions. Full must avoid repetitive routine prompts. Ask must require every operation. Reject unlisted windows in Selected Windows. Under Full, accept ordinary windows opened later. Reject stale state, wrong focus and PID reuse in every mode. |
 | SCP-003 | P0 | Screen sharing, microphone and billable inference have separate grants. Destructive, financial, external message, credential, privilege, security and materially changed risks require specific confirmation or manual handoff. | Deny each channel separately. Inject risky proposals and altered destination, operation or recipient. Verify zero unintended effects under either mode. Never elevate or bypass Windows protections. |
 | SCP-004 | P0 | Revoke and Stop in bar and tray invalidate the session grant immediately. Cancel pending work, invalidate old observations and prohibit new capture and input. Respect physical takeover. | Revoke during delayed planning, deny midway, Stop during input and physically intervene. Instrument captures, egress and dispatch through cleanup. Reject late responses and report partial effects. |
-| AGT-007 | P0 | Plan Thai and English goals with typed proposals and independent action-specific verification through the existing coordinator. Keep deterministic shortcuts and offline operation. | Use three phrasings and changed disposable states. Exercise browser control names, app switches, focus, selection and exact field readback. Reject stale plans, ambiguous labels and unverified effects. Only authorized live inference counts for G2. |
+| AGT-007 | P0 | Plan Thai and English goals with typed proposals and independent action-specific verification through the existing coordinator. The selected ready model drives the loop. Keep deterministic safety, verification and narrowly scoped UI optimizations. No production Offline Demo. | Use three phrasings and changed disposable states. Exercise browser control names, app switches, focus, selection and exact field readback. Reject stale plans, ambiguous labels and unverified effects. Only authorized live inference counts for G2. |
+
+### 2.19 Owner decisions for the interactive desktop
+
+These decisions supersede conflicting earlier examples. The signed-in user controls one live session through the existing native Launcher, taskbar entry and floating command bar. Local model servers still require genuine model readiness. No production test provider, developer command or canned workflow may execute user goals. No persistent assistant memory, proactive work or scheduling.
+
+| ID | Priority | Requirement | Acceptance test |
+|---|---|---|---|
+| GUI-001 | P0 | Use the chosen model to interpret arbitrary Thai and English goals, read authorized pixels and accessibility state, and propose one typed GUI interaction at a time. Only visible window management, visible UIA elements and user-style inputs may perform work. No shell, generated code, filesystem mutation or application API shortcut. | UX-27 and UX-28. Check each effect independently. Reject malformed and stale proposals. Report partial work without replay. |
+| GUI-002 | P0 | Full covers ordinary reversible desktop work across existing and later apps, without a numeric enrollment ceiling. Validate the current job, process lifetime, focus, monitor, scale, observation, action and risk every time. Stop, Revoke, takeover, account change and session end invalidate access. | UX-29. No secure desktop, elevated or protected surface. Hand back credentials, purchases, transfers, submission, destructive and security operations or obtain distinct approval where permitted. |
+| GUI-003 | P0 | Animate an original, non-activating, click-through Orbit cursor to verified targets. Show click, scroll, selection, drag and typing. Never imply two hardware mice. Exclude Orbit surfaces, yield to physical input and retire the indicator on cancellation or invalidation. | UX-30. Check the visible hotspot against actual events on moved windows, negative origins and mixed DPI. |
+| GUI-004 | P0 | Continuous observation only during authorized work. Disclose provider, destination, scope, time, charge and retention. Support one separately authorized cross-window sampling grant, masks, fresh frames, backpressure, limits, revocation and a persistent sharing indicator. | UX-29 and UX-31. Do not expand a single-window mask or grant automatically. Verify no idle capture or outbound frame after cancellation. |
+| GUI-005 | P0 | Mic off initially. One consented toggle supports multiple VAD-separated Thai and English turns, partial display, automatic clear final submission, temporary follow-ups, interruptible speech and priority correction during work. State staged transport limits explicitly. | UX-31. Test real noise, overlap, ambiguity and cleanup. Never act on partials or echoed output. |
+| GUI-006 | P0 | Preserve Launcher, Fetch Models, credential source, taskbar access, animation and compact bar. Launch requires actual selected-model readiness. Return to compact presentation with a retrievable result. | UX-27 and UX-32. Retain one taskbar entry, independent Stop and Revoke, and no production Offline Demo or manual mode. |
 
 ## 3. Architecture and contract requirements
 
@@ -378,6 +391,17 @@ End/Exit: clear session context, grants and queues; Settings → new launch afte
 | UX-24 | Single-window scope A, allowed sampled observation | เปลี่ยน UI A หลายครั้ง จากนั้นหน้าต่าง B แทรกและ revoke | A update อัตโนมัติ, no extra per-frame prompt vs valid grant; B ไม่ส่งออก; revoke blocks frames |
 | UX-25 | User asks Answer then Guide then Act | ทำสามคำสั่งจาก bar โดยไม่เปลี่ยน Mode | read-only ไม่ส่ง input; guide overlay; act ผ่าน scope grant; no canned prompt match |
 | UX-26 | Active job หลัง Launch | Stop จาก bar, recall, Settings เปลี่ยน provider, End/Exit | cancel/release จริง, ไม่มี queued stale action, model/grant reset; ไม่มีกิจกรรมหลังออก |
+
+### 4.1 Additional release scenarios
+
+| ID | Scenario | Expected evidence |
+|---|---|---|
+| UX-27 | A · Fresh launch, catalog, selected model, readiness and bar | Release hash, credential source, billable decision, actual model responses and visible compact UI |
+| UX-28 | B · Notepad, Explorer, Display, disposable browser and three-app goal | Independent readback, folder list and creation through New Folder, unchanged display settings, verified navigation and final state |
+| UX-29 | C · Repeat under Ask and Full, open a new app, revoke delayed inference | Separate prompt counts, no manual Full enrollment, valid rebind, sharing boundary, no late input |
+| UX-30 | D · Animated pointer, user takeover, movement and display change | Position evidence, cursor cleanup, real physical intervention and topology measurements |
+| UX-31 | E · Simultaneous changing screen, Thai and English voice, correction and Stop | Capture and transport bounds, actual utterance and playback interruption, idle and cleanup evidence |
+| UX-32 | F · Unavailable services, wrong target, stale dialog, malformed response, risk and exhaustion | No unintended effect, no hidden fallback or automatic retry of uncertain dispatch |
 
 ## 5. Acceptance strategy / release gates
 

@@ -172,8 +172,10 @@ struct Active {
 struct Access {
     windows: Vec<super::control::Window>,
     full: bool,
+    desktop: bool,
 }
 struct Inner {
+    voice: Option<(Stamp, StopToken)>,
     access: Access,
     registry: orbit_desktop::provider::CapabilityRegistry,
     stream: Option<orbit_desktop::provider::ReadinessKey>,
@@ -208,7 +210,10 @@ impl Inner {
         self.emit(Event::State(state));
     }
     fn cancel(&mut self, state: State) {
-        self.access.full = false;
+        if let Some((_, v)) = self.voice.take() {
+            v.request_stop();
+        }
+        self.access = Access::default();
         let Some(a) = self.active.as_mut() else {
             return;
         };
@@ -231,6 +236,7 @@ impl Inner {
 impl SessionCoordinator {
     fn new() -> Self {
         Self(Mutex::new(Inner {
+            voice: None,
             access: Access::default(),
             registry: Default::default(),
             stream: None,
@@ -260,6 +266,9 @@ impl SessionCoordinator {
         if i.active.is_some() {
             return Err(BUSY);
         }
+        if let Some((_, v)) = i.voice.take() {
+            v.request_stop();
+        }
         i.session = SessionId(IDS.fetch_add(1, Ordering::Relaxed));
         i.access = Access::default();
         i.registry = Default::default();
@@ -273,16 +282,55 @@ impl SessionCoordinator {
         if i.active.is_some() {
             return Err(BUSY);
         }
-        if windows.len() > 4
-            || full && windows.is_empty()
+        if full && windows.is_empty()
             || windows.iter().enumerate().any(|(index, w)| {
                 w.path.ends_with("\\notepad.exe")
                     || windows[..index].iter().any(|other| other.root == w.root)
             })
         {
-            return Err("Select 1–4 distinct windows. Restored Notepad documents are excluded.");
+            return Err("Select distinct windows. Restored Notepad documents are excluded.");
         }
-        i.access = Access { windows, full };
+        i.access = Access {
+            windows,
+            full,
+            desktop: false,
+        };
+        Ok(())
+    }
+    pub fn grant_desktop(&self) -> Fallible<()> {
+        let mut i = self.lock();
+        if i.active.is_some() {
+            return Err(BUSY);
+        }
+        i.access = Access {
+            desktop: true,
+            full: true,
+            windows: Vec::new(),
+        };
+        Ok(())
+    }
+    pub fn desktop_wide(&self) -> bool {
+        self.lock().access.desktop
+    }
+    // Freeze the actual slot map for one observation. No OS calls under lock.
+    pub fn catalog_windows(
+        &self,
+        s: Stamp,
+        current: &TargetIdentity,
+        windows: Vec<super::control::Window>,
+    ) -> Fallible<()> {
+        let mut i = self.lock();
+        let a = i.check(s)?;
+        if !i.access.desktop
+            || a.target.as_ref() != Some(current)
+            || a.uncertain
+            || a.pending.is_some()
+            || a.observation.is_none()
+            || !windows.iter().any(|w| w.matches(current))
+        {
+            return Err(STALE);
+        }
+        i.access.windows = windows;
         Ok(())
     }
     pub fn bound_to(&self, w: &super::control::Window) -> bool {
@@ -306,8 +354,11 @@ impl SessionCoordinator {
         if !i.access.full {
             return Ok(false);
         }
-        if !i.access.windows.iter().any(|w| w.matches(t)) {
-            return Err("Outside Full Permission. Revoke or select the intended window again.");
+        if !i.access.desktop && !i.access.windows.iter().any(|w| w.matches(t)) {
+            return Err("Outside Selected Windows. Revoke or select the intended window again.");
+        }
+        if a.target.as_ref().is_some_and(|v| v != t) {
+            return Err(STALE);
         }
         Ok(match cap {
             Capability::LocalCapture => a.target.as_ref().is_none_or(|cur| cur == t),
@@ -340,11 +391,13 @@ impl SessionCoordinator {
         if step.operation != super::agent::Op::Switch
             || !a.uncertain
             || i.state != State::Verifying
-            || !i
-                .access
-                .windows
-                .get(step.x as usize)
-                .is_some_and(|w| w.matches(t))
+            || !i.access.windows.get(step.x as usize).is_some_and(|w| {
+                let mut slot = w.clone();
+                if i.access.desktop && t.focus.0 != 0 {
+                    slot.edit = t.focus;
+                }
+                slot.matches(t)
+            })
             || a.workers.iter().any(Option::is_some)
         {
             return Err(STALE);
@@ -375,7 +428,11 @@ impl SessionCoordinator {
         expected.focus = t.focus;
         if !matches!(
             step.operation,
-            super::agent::Op::Fill | super::agent::Op::Focus
+            super::agent::Op::Fill
+                | super::agent::Op::Focus
+                | super::agent::Op::Select
+                | super::agent::Op::Invoke
+                | super::agent::Op::NewFolder
         ) || t.focus.0 == 0
             || expected != *t
             || !a.uncertain
@@ -386,6 +443,44 @@ impl SessionCoordinator {
         let selected = i.access.windows.iter().position(|w| w.matches(target));
         if let Some(n) = selected {
             i.access.windows[n].edit = t.focus;
+        }
+        let a = i.active.as_mut().unwrap();
+        a.target = Some(t.clone());
+        a.switching = None;
+        a.uncertain = false;
+        a.verified_steps += 1;
+        a.stamp.observation += 1;
+        i.transition(State::Observing);
+        Ok(())
+    }
+    // A different HWND may only follow a dispatched GUI launch. Unsolicited
+    // foreground transitions always go through the ordinary takeover path.
+    pub fn opened(
+        &self,
+        s: Stamp,
+        next: &super::control::Window,
+        t: &TargetIdentity,
+    ) -> Fallible<()> {
+        let mut i = self.lock();
+        let a = i.check(s)?;
+        let Some(StepProposal {
+            action: Action::Desktop(step),
+            target,
+            ..
+        }) = &a.switching
+        else {
+            return Err(STALE);
+        };
+        if !a.uncertain
+            || i.state != State::Verifying
+            || step.operation != super::agent::Op::OpenApp
+            || !next.matches(t)
+            || target.root == t.root
+            || t.layout != target.layout
+            || !next.app_matches(&step.text)
+            || (i.access.full && !i.access.desktop)
+        {
+            return Err(STALE);
         }
         let a = i.active.as_mut().unwrap();
         a.target = Some(t.clone());
@@ -411,6 +506,43 @@ impl SessionCoordinator {
     }
     pub fn pause(&self) {
         self.lock().cancel(State::Paused)
+    }
+    pub(super) fn voice_session(&self, s: Stamp) -> Fallible<StopToken> {
+        let mut i = self.lock();
+        let a = i.check(s)?;
+        if a.muted || a.target.is_some() || i.voice.is_some() {
+            return Err(STALE);
+        }
+        let token = StopToken::default();
+        i.voice = Some((s, token.clone()));
+        Ok(token)
+    }
+    pub(super) fn interrupt_voice_turn(&self, s: Stamp) {
+        let mut i = self.lock();
+        if !i
+            .voice
+            .as_ref()
+            .is_some_and(|(stamp, t)| *stamp == s && !t.cancelled())
+        {
+            return;
+        }
+        if let Some(a) = i.active.as_mut() {
+            if a.stamp.job != s.job {
+                a.token.request_stop();
+                a.pending = None;
+                a.correction = None;
+                i.events.clear();
+                i.transition(State::Paused);
+            }
+        }
+    }
+    pub(super) fn close_voice(&self, s: Stamp) {
+        let mut i = self.lock();
+        if i.voice.as_ref().is_some_and(|v| v.0 == s) {
+            if let Some((_, v)) = i.voice.take() {
+                v.request_stop();
+            }
+        }
     }
     pub fn mute(&self) {
         if let Some(a) = &mut self.lock().active {
@@ -712,7 +844,7 @@ impl SessionCoordinator {
             a.pending = None;
             a.approved = false;
             a.observation = None;
-            if matches!(&p.action, Action::Desktop(step) if matches!(step.operation,super::agent::Op::Switch|super::agent::Op::Fill|super::agent::Op::Focus))
+            if matches!(&p.action, Action::Desktop(step) if matches!(step.operation,super::agent::Op::Switch|super::agent::Op::Fill|super::agent::Op::Focus|super::agent::Op::Select|super::agent::Op::Invoke|super::agent::Op::OpenApp|super::agent::Op::NewFolder))
             {
                 a.switching = Some(p.clone());
             }
@@ -773,6 +905,9 @@ impl SessionCoordinator {
             i.active.as_mut().unwrap().cleanup_failed = true;
             i.transition(State::Stopping);
             return false;
+        }
+        if i.access.desktop {
+            i.access.windows.clear();
         }
         let next = match i.state {
             State::Stopping => State::Stopped,

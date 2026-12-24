@@ -1,3 +1,64 @@
+# Orbit Desktop v3 · GUI session · 24 December 2026
+
+**Local preview. Release decision withheld.** This report covers the working branch `orbit/gui-session-v3` based on `efb94db1d8b54e17224585187de1df8c64f78a9c`. The [matrix](V3_MATRIX.md) distinguishes earlier results from the current run.
+
+**Local evidence.** Screenshots, test logs and measurements stay on the test machine. Paths below are relative to `docs/evidence/gui/` and are excluded from Git.
+
+Build checks (`checks.txt`) · Selected release signals, timings and costs (`measurements.json`) · Source manifest (`source.sha256`).
+
+- Unsigned optimized x64 executable SHA-256 `9a17d5c1cbb86d960f9ae04ff41915b6bba6aed845e7b4fcefc00ee612fc18d0`. The tested standard-user copy is `%LOCALAPPDATA%\OrbitDesktop\build\gui-session\orbit-desktop.exe`. The build directory may inherit low integrity and fail tray registration. Do not elevate. A simultaneous launch attempt timed out before readiness. A separate clean launch succeeded.
+- Windows 11 Home 26H2 26300.10251, en-US UI and th-TH culture. One 1920 × 1080 screen at 96 DPI. Rust 1.100.1. The local source includes concurrent launcher styling and horizontal bar positioning edits. The source manifest covers Cargo.toml, Cargo.lock, build.rs, src and assets. SHA-256 per file with CRLF normalized to LF. The manifest digest observed during live acceptance was `c7d07b6032af750bc0957fad839aca975c20f5c33aecd321642b8ff6c40ce6e8`. A concurrent UI edit to product.rs and glass.rs followed the tested build. The local source manifest records the later working snapshot, digest `1579af061e20a85c72797cf7a121e168df4939945f3989c0ed8cbbf88c6c5a30`. Keep the tested binary identified by hash separate from subsequent rebuilds. The working tree continued to change in product.rs, drag.rs and glass.rs. Neither the manifest nor the branch name alone identifies the live-tested release.
+- Real OpenAI `gpt-6.1-terra`, Windows user environment credential, foreground Responses with storage disabled. The test operator used native control messages on the visible release UI. No test provider, alternate task entry point, readback injected into Orbit or runtime shell command. The separate development harness created disposable windows, a loopback Chrome page, a directory with synthetic files and independently read back effects. User goals were entered at the bar. These results do not measure hand typing or physical mouse takeover.
+- The owner authorized testing up to USD 50 and then permitted test images. No personal windows were selected. Only disposable windows were approved for sampling. Explorer navigation and upper chrome were masked. Full local control and external sharing were separate. **Share across apps** stayed off on the personal desktop. No unattended mic authorization, billing query, transaction, alternative provider or quota reset.
+
+## Acceptance from the release UI
+
+Launcher (`suite5/catalog.png`) · Readiness usage (`suite5/usage.png`) · Modes (`suite5/access.png`) · Full Permission (`suite5/desktop.png`) · Explorer mask (`suite5/masked.png`) · Chrome consent (`suite5/multipreview0.png`) · Third app (`suite5/multipreview2.png`) · Verified result (`suite5/multiresult.png`) · Mic request (`suite5/micrequest.png`)
+
+| Run on this binary | Actual outcome | Requests | Tokens | UI estimate USD | Elapsed |
+|---|---|---:|---:|---:|---:|
+| suite5 A | 95 model IDs. Text, random PNG, non-executing scroll proposal at 2363, 3270, 2455 ms. Only the 328 × 42 bar remained | 3 | 1831 | 0.002531 | 9.104 s |
+| suite5 B · Explorer | Open fixture inspected. One distinct folder decision. New Folder accelerator Ctrl+Shift+N, in-place name and Enter. Unique visible item then independent directory listing of Peony 415, manual.pdf and sample.txt | 3 | 4681 | 0.005845 | 15.3 s in app |
+| suite5 B/C · Full | Chrome Details revealed Title. Filled Maple 473, switched to Python EDIT and entered Maple 473, switched to BlankPad and entered Tulip 902. Orbit verified six actions. External readback matched both unsaved fields | 8 | 12173 | 0.015093 | 29.810 s |
+| suite5 C · Ask | Details verified. After review of Fill the control guard refused continuation. Both editors empty. Partial work flagged. No automatic retry | usage incomplete | — | — | 13.014 s |
+| suite6 A | Fresh launch. Text, vision and scroll at 1736, 2203, 1993 ms | 3 | 1835 | 0.002539 | 6.973 s |
+| suite6 B/D · Ask | Visible cursor (`suite6/cursorFalse0.png`) and verified editor (`suite6/resultFalseFalse.png`). External text matched สวัสดี 928 | 2 | 2162 | 0.002958 | 7.056 s |
+| suite6 C · Full | Revoke (`suite6/resultTrueTrue.png`) about 380 ms into first visual planning wait. Stop result observed about 210 ms from request. Editor still empty and Full cleared four seconds after first readback | uncertain | — | — | 4.092 s to first readback |
+| suite6 C · Ask | New disposable run with Chrome repositioned below the expanded bar. Verified same six actions (`suite6/askresult.png`) and both external text matches. One initial local read, two site action reviews, two switch reviews and two editor reviews in addition to plan, site scope and three image grants | 8 | 12217 | 0.015201 | 28.842 s |
+
+**Accounting.** The UTC-day reservation counter went from 7 to 107 of 108. The 100 additional reservations include probes, interruptions, failed runs and earlier builds. They do not establish billed requests. The 62 calls with complete usage lines across the retained logs total 61,614 tokens and USD 0.080774 in displayed estimates. The other 38 reservations have no complete usage breakdown. No exact invoice, remote cancellation acknowledgment, or all-run cost is available. Catalog metadata is separate. The two successful three-app jobs alone consumed 16 requests, 24,390 tokens and an estimated USD 0.030294 together. The model rates used for these estimates were USD 1 per million input tokens and USD 5 per million output tokens. [OpenAI API](https://openai.com/api/)
+
+**Final binary task counts.** Two successful three-app jobs in three attempts, one successful requested folder creation in one attempt and one successful Thai edit in one attempt. Four verified goals out of five on this binary, plus one deliberately revoked task. Failed earlier builds remain separate. One sample per successful mode cannot establish a speed advantage or a reliable success rate.
+
+The Full run started with zero selected windows. The harness opened Chrome and BlankPad after the grant. Orbit handled two switches with no routine control prompt. There was one plan decision, three separate window-sharing decisions and one disposable-site confirmation. The three applications were Chrome on a local disposable page and two actual external Windows editor fixtures. They do not establish Windows Notepad, general web support or autonomous launch of all three programs. The Explorer trial started in the target directory and does not verify navigation from Home.
+
+## Other iterations and limitations
+
+- Earlier build `90939c5e899309b642eb5decf348c64be1f2ccb257ed2135efa4231a20ae1c25` in trial6 verified Orchid 374 (`trial6/resultTrueFalse.png`) under Full and สวัสดี 928 (`trial6/resultFalseFalse.png`) under Ask with exact independent readback. Respectively 7.755 and 7.678 seconds, two calls each, 2123 and 2120 tokens, estimated USD 0.003031 and 0.003000. Cursor during approach (`trial6/cursorTrue0.png`) · next frame (`trial6/cursorTrue1.png`) · revocation (`trial6/resultTrueTrue.png`). The cursor is a visual indicator. Native shortcuts use a representative anchor. End-to-end drag tracking, all click hotspots and physical intervention still need validation.
+- trial3 rejected a wrong scroll response (`trial3/failure.png`). trial5 stopped on activity. multi1 and multi2 exposed missing or stale switch targets. multi3 matched both external editors before Stop prevented the final report. Pre-fix Explorer attempts included stale foreground and a default New folder left behind in suite1. The shortcut now uses a temporary tagged input receipt. The test used a fresh location for each attempt. No automatic replay. Earlier launch, selection and build failures are excluded from verified tasks.
+- Real model planning is constrained to validated operations. No unrestricted generic button activation, arbitrary executable launch, browser research, generalized shortcut library, complete popup handling or general completion oracle. Per-action observations use foreground window pixels and UIA, one provider call at a time, with local rechecks during inference. Changes and slow or ambiguous targets can stop a task. The visual loop has up to 15 image steps, 48 MiB and 180 seconds. This is sampled interaction, with no native live video or duplex audio.
+- The staged voice path uses local WinMM, voice activity detection, multilingual whisper.cpp and interruptible Windows speech. Prior user-goal context is temporary. The visible mic prompt was declined. No actual voice, echo, silence, speaker or acoustic interruption pass. A trusted listener at `127.0.0.1:8080` and owner attendance are required for this trial.
+
+## Gate decision
+
+| Gate | Status | Evidence and missing work |
+|---|---|---|
+| G0 | PASS locally | Locked offline release build, fmt check, release Clippy all targets with warnings denied, release tests. Baseline 467 + 1 doctest with 7 ignored. Current 473 + 1 doctest with 8 ignored, zero failures. Both localhost cancellation tests separately passed from the ignored set. |
+| G1 | PARTIAL | Actual Setup, bar, access, browser fixture, editor fixtures, Explorer and interruption. Missing native clean Notepad, Display, broader resets and physical takeover. |
+| G2 | PARTIAL | Live model and actual visual actions. Missing full acceptance sequence, wider failure and app coverage. |
+| G3 | PARTIAL | Live samples, cursor, revoke and mic decision. Attended speech and capture/egress tracing blocked. |
+| G4 | BLOCKED | Needs another physical monitor with mixed DPI and a disposable security environment. |
+| G5 | BLOCKED | Earlier gates remain open. No real-work baseline, p50/p95 or 30-minute claim. |
+| G6 | DEFERRED | Local unsigned executable. No distribution, completed security audit, accessibility sign-off or owner release approval. |
+
+## Subsequent local UI check
+
+Concurrent edits to the native launcher and drag implementation continued during acceptance. Do not assume `target/release` is the live-tested file. A separate build under `%LOCALAPPDATA%\OrbitDesktop\build\gui-session-local-check\orbit-desktop.exe` has SHA-256 `a06788e75c452e5302733bfcb1ec7af9c866d467c40e311f5a1f26117d807230`. A duplicate-instance attempt showed an existing-instance warning. A clean startup (`localcheck2/launcher.png`) verified Setup only and exited. No provider call. The subsequent local checks (`local-checks.txt`) recorded 473 passes plus one doctest, 9 ignored, and a separate pass for native bar drag. This supplemental evidence does not transfer the live task results to a different build. Further concurrent UI changes after these snapshots are outside this report.
+
+## Historical reports
+
+The following dated entries are preserved as recorded. Their scope and blocker statements apply to their own revisions.
+
 # Orbit Desktop v3 · Real OpenAI catalog and key selection · 24 December 2026
 
 [Environment](evidence/v3-openai/openai-env.png) · [Manual or saved key](evidence/v3-openai/openai-manual.png) · [Catalog](evidence/v3-openai/openai-catalog.png) · [Refresh](evidence/v3-openai/openai-refresh.png) · [Decline](evidence/v3-openai/openai-declined.png) · [Checks](evidence/v3-openai/checks.txt)

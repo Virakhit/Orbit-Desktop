@@ -17,7 +17,7 @@
 </p>
 
 > [!IMPORTANT]
-> **Use synthetic data only.** Live models and general desktop control remain unverified in this engineering preview. See the [test results](docs/V3_RESULTS.md) and [coverage matrix](docs/V3_MATRIX.md).
+> **Use synthetic data only.** Live OpenAI trials verified a limited set of GUI tasks. General desktop control and real voice remain unverified. See the [test results](docs/V3_RESULTS.md) and [coverage matrix](docs/V3_MATRIX.md).
 >
 > **Stop from any window** &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>End</kbd>
 
@@ -52,17 +52,18 @@ Press **Ctrl+Alt+End** to stop a task from another window. Stopping does not und
 
 Orbit Desktop เป็นผู้ช่วยบน Windows 11 ที่รับคำสั่งภาษาไทยและอังกฤษ ลองนับไฟล์ PDF ที่มองเห็นใน File Explorer ชี้ตำแหน่งปุ่ม หรือพิมพ์ข้อความลงในหน้าต่างทดสอบได้
 
-**ทดลองกับข้อมูลจำลองเท่านั้น** ดู [ผลการทดสอบ](docs/V3_RESULTS.md) และ [สถานะรายข้อ](docs/V3_MATRIX.md) ก่อนใช้งานจริง รุ่นนี้ยังไม่มีการรับรองโมเดลจริงหรือการควบคุมโปรแกรมทั่วไป
+**ทดลองกับข้อมูลจำลองเท่านั้น** ดู [ผลการทดสอบ](docs/V3_RESULTS.md) และ [สถานะรายข้อ](docs/V3_MATRIX.md) ก่อนใช้งานจริง ทดสอบโมเดลจริงกับหน้าต่างที่สร้างเพื่อทดสอบแล้ว การใช้งานทั่วไปยังอยู่ระหว่างพัฒนา
 
 1. เปิด Orbit แล้วเลือก **OpenAI** ที่หน้า **Model setup** เลือก **OPENAI_API_KEY** เพื่อใช้คีย์จาก Windows หรือ **Enter / saved key** เพื่อกรอกเอง ถ้ามีคีย์ที่บันทึกไว้แล้ว ให้เว้นช่องว่างเพื่อใช้คีย์นั้น กด **Fetch Models** เพื่อค้นหาโมเดล แล้วกด **Launch** หากกรอกคีย์ใหม่ ระบบจะบันทึกใน Windows Credential Manager เมื่อกด Fetch Models หรือ Launch ปุ่ม **Forget** ลบเฉพาะคีย์ที่บันทึกไว้ในโปรแกรม
 2. การตรวจโมเดลอาจมีค่าใช้จ่าย กด **Decline** เพื่อไม่ส่งคำขอ หากไม่ต้องการใช้ภาพให้เลือก **Text only** ก่อน Launch เมื่อพร้อมแล้วหน้าตั้งค่าจะหายไป เหลือแถบด้านบน ไมค์ปิดอยู่
 3. เปิดหน้าต่างทดสอบที่ไม่เต็มจอในจอเดียว ให้ช่องที่ต้องการมีโฟกัส แล้วกด **Ctrl+Alt+O** หรือคลิกแถบ พิมพ์คำสั่งแล้วกด Enter เช่น «จอมีความละเอียดเท่าไร» หรือ «มี PDF กี่ไฟล์» ในโฟลเดอร์ทดสอบที่แสดงนามสกุลไฟล์
-4. ตรวจชื่อโปรแกรมและขอบเขตบนการ์ด อนุญาตเฉพาะข้อมูลที่เปิดเผยได้ เลื่อนอ่านรายละเอียดก่อนอนุญาต ลากปิดพื้นที่ลับในภาพตัวอย่าง **Allow** ส่งครั้งเดียว ส่วน **Allow samples** อาจส่งหลายภาพตามขอบเขตเดิม ตำแหน่งข้อมูลอาจเปลี่ยนได้ หากไม่แน่ใจให้กด **Deny**
-5. กดไมค์เพื่อขอใช้ whisper.cpp ที่ 127.0.0.1 พอร์ต 8080 ครั้งละไม่เกิน 20 วินาที กดอีกครั้งเพื่อจบคลิป การถอดเสียงขั้นสุดท้ายจะส่งเข้าระบบสั่งงานอัตโนมัติ หากไม่มีบริการให้พิมพ์แทน การพูดแทรกต้องกดไมค์ก่อน ไม่มีการฟังตลอดเวลา
+4. ตรวจชื่อโปรแกรมและขอบเขตบนการ์ด อนุญาตเฉพาะข้อมูลที่เปิดเผยได้ เลื่อนอ่านรายละเอียดก่อนอนุญาต ลากปิดพื้นที่ลับในภาพตัวอย่าง **This window** ส่งหลายภาพเฉพาะหน้าต่างนี้ ส่วน **Share across apps** อาจส่งภาพหน้าต่างใหม่ที่เข้าถึงระหว่างงานโดยไม่มีหน้ากากเดิม ตำแหน่งข้อมูลอาจเปลี่ยนได้ หากไม่แน่ใจให้กด **Deny**
+5. กดไมค์ครั้งเดียวแล้วอนุญาตเพื่อสนทนาผ่าน whisper.cpp ที่ 127.0.0.1 พอร์ต 8080 ใช้หูฟังและตรวจบริการก่อนเปิด ระบบแบ่งช่วงเสียงและส่งคำพูดที่จบชัดเจนเป็นคำสั่ง ปิดด้วยไมค์หรือ Stop หรือเมื่อเงียบสองนาที ยังไม่ได้ทดสอบเสียงจริง
 6. หยุดด้วย **Stop**, Esc ใน Orbit หรือ **Ctrl+Alt+End** จากหน้าต่างอื่น ตรวจผลที่อาจเกิดไปแล้วก่อนลองใหม่ กด **Done** เพื่อยุบ คลิกขวาที่ไอคอนในถาดระบบเพื่อเปลี่ยนการตั้งค่า จบเซสชัน หรือออก
 7. คลิกไอคอน Orbit บน Taskbar เพื่อเรียกแถบกลับมา คลิกซ้ำเมื่อแถบมีโฟกัสและไม่มีงานค้างเพื่อย่อ หากต้องการปิดโปรแกรม ให้วางเมาส์ค้างบนแถบแล้วคลิก **×** ที่มุมขวาบน
+8. ลากช่องพิมพ์ที่ว่างหรือขอบแถบไปทางซ้ายหรือขวา แถบจะอยู่ด้านบนและจำตำแหน่งจนกว่าจะปิดโปรแกรม ถ้ามีข้อความในช่องพิมพ์ ให้ลากที่ขอบแถบเพื่อย้าย หรือลากบนข้อความเพื่อเลือกข้อความ
 
-เลือก **Access → Add window** ขณะหน้าต่างเป้าหมายอยู่ด้านหน้า ทำซ้ำสำหรับแต่ละหน้าต่าง ตรวจรายการแล้วเลือก **Ask Every Time** (ค่าเริ่มต้น) หรือ **Give Full Permission** เฉพาะเซสชันนี้ กด **Revoke** หรือ **Stop** เพื่อถอนสิทธิ์
+**Access** เริ่มที่ **Ask Every Time** เลือก **Selected Windows** เพื่อจำกัดหน้าต่าง หรือ **Give Full Permission** เพื่อให้ทำงานทั่วไปข้ามแอปในเซสชันนี้ รวมหน้าต่างที่เพิ่งเปิด การส่งภาพและค่าใช้จ่ายขอสิทธิ์แยก ใช้ **Revoke** หรือ **Stop** เพื่อถอนสิทธิ์
 
 ## Using the preview
 
@@ -70,9 +71,9 @@ Launch as a standard user. Choose a provider, model and credential, then **Launc
 
 Use **Fetch Models** to list IDs, then type in the dropdown to filter by name or ID. Refresh replaces the current in-memory list. You can still enter an ID directly. Discovery sends a metadata request only. Launch asks before synthetic inference.
 
-To open a disposable Explorer folder, use an absolute path directly inside the local temporary directory, for example `Count PDFs in folder: C:\Users\Example\AppData\Local\Temp\Demo`. Use a folder you created for testing with visible extensions, a single tab and no private files.
+Open a clean, single-tab Explorer window yourself for folder tests. Keep file extensions visible. Review the image and mask personal locations. Check for partial changes before retrying.
 
-**Access** opens the session scope. Focus a disposable window, choose **Access → Add window**, then **Ask Every Time** to keep it selected. Repeat for up to four windows. After checking the list, choose **Give Full Permission** to authorize routine local actions. The bar shows the grant with **Revoke** and **Stop**. Both cancel work and remove full authority. The tray also offers these actions. Sharing, model usage, microphone and new risks have separate decisions. Work with disposable loopback pages only. A local site can still trigger external effects. A changed app, selection or monitor can invalidate an operation.
+**Access** defaults to **Ask Every Time**. Use **Add window** for a specific list and **Selected Windows** to restrict access. **Give Full Permission** authorizes routine local work across ordinary windows on the active desktop, including new ones for this session. It needs no enrollment. **Revoke** and **Stop** cancel work and clear full authority. Use an isolated desktop. Approve sharing, paid calls, microphone and disposable site access separately. Browser interaction is restricted to disposable loopback pages. Even a local site can have external effects.
 
 ## How approval works
 
@@ -88,11 +89,12 @@ You can also ask Orbit to point to a unique label or type a quoted sentence in a
 
 ## Controls and recovery
 
-**Speech.** Use **Speech language** in the tray to cycle auto, Thai and English. The microphone requests a bounded, staged clip for an owner-managed multilingual whisper.cpp listener on loopback port 8080. Tap again to finish. Partial text never executes. Final text enters the command pipeline after cleanup. The tray can enable Windows speech output. Clicking the microphone during work requests interruption first. There is no wake word, native duplex or video streaming. Use text if the device or local service is unavailable.
+**Speech.** Choose auto, Thai or English in the tray. See [voice input](#voice-input) for local setup and interruption limits.
 
 | Action | Control |
 | --- | --- |
 | Open the bar | Click the bar or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>O</kbd>. |
+| Move the bar | Drag the empty input or the edge of the bar left or right. It stays at the top and remembers its position until you quit. Dragging over a draft selects text. |
 | Stop a task | Click **Stop** or press <kbd>Esc</kbd> inside Orbit. The bar stays open. |
 | Stop from another window | Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>End</kbd>. If that shortcut is busy, check Setup for <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Pause</kbd>. |
 | Exit Orbit | Hover over the bar briefly and click **×** at the upper right, or choose **Exit** in the tray. If work or a draft is pending, choose **Cancel** to stay in Orbit. |
@@ -111,24 +113,24 @@ Right-click the tray icon for **Settings**, **Pause**, **Resume draft**, **End S
 
 | Setup choice | How it works |
 | --- | --- |
-| OpenAI | Fetch Models queries the live [Models API](https://developers.openai.com/api/reference/resources/models/methods/list). Responses API inference is pending a separately approved trial. |
+| OpenAI | Fetch Models queries the live [Models API](https://developers.openai.com/api/reference/resources/models/methods/list). See [live Responses API results](docs/V3_RESULTS.md) for gpt-6.1-terra. |
 | Anthropic | Uses the Messages API with an API key and exact model ID. |
 | Ollama | Connects to the fixed loopback endpoint on port `11434`. Verify the local service and any forwarding. |
 | OpenCode Go | Metadata only. Desktop inference is disabled. |
 
 ## Privacy and cost
 
-- **Screen sharing.** Check the text and image destinations separately. Drag over sensitive areas to mask them. **Allow** approves a single image by default. **Allow samples** requires a mask and separate approval for up to six image steps, 48 MiB of raw data and 180 seconds. Masks stay fixed when content moves. Secret detection can miss information. Stop if sensitive content might appear.
+- **Screen sharing.** Check the text and image destinations separately. Drag over sensitive areas to mask them. Use a single image, **This window** for repeated samples, or **Share across apps** during Full Permission for additional foreground windows reached by verified actions. The latter can include newly opened windows and app names. Masks remain fixed and apply only to the current window. The task allows up to 15 image steps, 48 MiB raw and 180 seconds. Stop before private information appears.
 - **Local storage.** Orbit saves the last connected model, your key source, streaming and text-only preferences, the UTC day and the reserved request count in `%LOCALAPPDATA%\OrbitDesktop`. Orbit keeps no persistent conversation history.
 - **Provider retention.** Each adapter uses a fixed endpoint. Providers, Windows and other apps may retain data. Orbit sends foreground OpenAI Responses requests with storage disabled. This does not guarantee zero retention.
-- **Request limits.** Open the tray menu during setup to adjust the defaults of 6 calls per job, 36 per session and 108 per UTC day. Synthetic checks using the shared tracker count toward these limits. Metadata, external audio and other apps fall outside them.
+- **Request limits.** Open the tray menu during setup to adjust the defaults of 36 calls per session and 108 per UTC day. Each desktop task can make up to 16 model calls, subject to the remaining session and daily allowances. Synthetic checks using the shared tracker count toward these limits. Metadata, external audio and other apps fall outside them.
 - **Billing.** Request limits do not cap spending. Token counts and cost estimates may be unavailable. A pending call may already have incurred charges when you stop it.
 
 ### Voice input
 
-Click the microphone to request permission to record one clip of up to 20 seconds. Run your own multilingual whisper.cpp listener at `127.0.0.1:8080` or use typed commands. Tap the microphone again to finish early. Orbit automatically submits the final transcript as a command after cleanup. Partial transcripts never run.
+With headphones and a trusted multilingual whisper.cpp listener on `127.0.0.1:8080`, enable the microphone and approve the session once. Local voice activity detection splits turns. Only clear final transcripts go to the coordinator. Speech onset can interrupt work or Windows speech. Check any ambiguous draft. Turn the microphone off or press Stop. Silence ends listening after two minutes. Audio may be retained by the local service.
 
-During a task, clicking the microphone requests an interruption first. The tray menu can enable Windows speech output. Orbit has no wake word, continuous listening, full-duplex audio or video streaming.
+This is staged recognition with sampled images. Real speech, echo handling and physical takeover still need attended validation. Use typed input if unavailable.
 
 ## Build and launch
 

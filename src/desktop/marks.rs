@@ -301,6 +301,9 @@ impl Layer {
             )
         }
         .map_err(|_| ERR)?;
+        unsafe {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
         let mut layer = Self {
             hwnd,
             marks,
@@ -840,4 +843,205 @@ fn stop_retires_layer_before_a_stalled_recheck_can_finish() {
     );
     assert_eq!(result, Err("Stop requested"));
     assert!(seen.load(std::sync::atomic::Ordering::Acquire));
+}
+
+// A transparent, non-activating native visual. Never takes the physical mouse.
+pub(super) struct Cursor {
+    hwnd: HWND,
+    scale: i32,
+    x: i32,
+    y: i32,
+    label: String,
+}
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            if DestroyWindow(self.hwnd).is_err() {
+                super::core_live::coordinator().cleanup_failure();
+            }
+        }
+    }
+}
+thread_local! {static LAST_TIP:std::cell::Cell<Option<(i32,i32)>>=const{std::cell::Cell::new(None)};}
+impl Cursor {
+    pub fn approach(w: &Window, p: &Step, stop: &StopToken, activity: u32) -> Fallible<Self> {
+        w.current(stop)?;
+        let (x, y) = match p.operation {
+            Op::Key | Op::Type => {
+                let r = super::native::bounds(w.edit)?;
+                if !w.rect.contains_rect(r) {
+                    return Err(STALE);
+                }
+                let mut info = GUITHREADINFO {
+                    cbSize: size_of::<GUITHREADINFO>() as _,
+                    ..Default::default()
+                };
+                unsafe { GetGUIThreadInfo(0, &mut info) }.map_err(|_| STALE)?;
+                let mut pt = POINT {
+                    x: info.rcCaret.left,
+                    y: info.rcCaret.top,
+                };
+                if info.hwndCaret == handle(w.edit)
+                    && unsafe { ClientToScreen(info.hwndCaret, &mut pt) }.as_bool()
+                    && r.contains(Point { x: pt.x, y: pt.y })
+                {
+                    (pt.x, pt.y)
+                } else {
+                    (r.x + r.width as i32 / 2, r.y + r.height as i32 / 2)
+                }
+            }
+            Op::Switch | Op::OpenApp | Op::NewFolder => {
+                (w.rect.x + w.rect.width as i32 / 2, w.rect.y + 24)
+            }
+            _ => marker_tip(w.rect, p.x, p.y).ok_or(STALE)?,
+        };
+        let label = match p.operation {
+            Op::Type | Op::Fill => "Typing",
+            Op::Key => "Selection",
+            Op::Scroll => "Scroll",
+            Op::Move => "Hover",
+            Op::Switch => "Switch",
+            Op::OpenApp => "Open app",
+            Op::Drag => "Drag",
+            Op::DoubleClick => "Double click",
+            Op::RightClick => "Right click",
+            Op::Focus => "Focus",
+            Op::NewFolder => "New folder",
+            _ => "Click",
+        };
+        let scale = unsafe { GetDpiForWindow(handle(w.root)) } as i32;
+        if !(48..=768).contains(&scale) {
+            return Err(STALE);
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                STYLE,
+                w!("STATIC"),
+                w!("Orbit Agent Cursor"),
+                WS_POPUP,
+                x,
+                y,
+                scale * 2,
+                scale,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .map_err(|_| ERR)?;
+        let mut cursor = Self {
+            hwnd,
+            scale,
+            x,
+            y,
+            label: format!("Orbit  ·  {label}"),
+        };
+        unsafe {
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_COLORKEY).map_err(|_| ERR)?;
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = UpdateWindow(hwnd);
+        }
+        let from = LAST_TIP.get().unwrap_or((x - scale, y + scale / 2));
+        for i in 1..=12 {
+            stop.check()?;
+            if super::native::foreground() != w.root
+                || super::control::interaction()? != activity
+                || super::native::bounds(w.root)? != w.rect
+            {
+                super::core_live::coordinator().takeover();
+                return Err(STALE);
+            }
+            let t = 1. - (1. - f64::from(i) / 12.).powi(3);
+            cursor.x = (from.0 as f64 + (x - from.0) as f64 * t).round() as _;
+            cursor.y = (from.1 as f64 + (y - from.1) as f64 * t).round() as _;
+            cursor.paint(false)?;
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        LAST_TIP.set(Some((x, y)));
+        w.current(stop)?;
+        Ok(cursor)
+    }
+    pub fn pulse(&self) -> Fallible<()> {
+        self.paint(true)
+    }
+    fn paint(&self, active: bool) -> Fallible<()> {
+        let k = |n: i32| n * self.scale / 96;
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                self.x - k(24),
+                self.y - k(24),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            .map_err(|_| ERR)?;
+            let dc = GetDC(Some(self.hwnd));
+            if dc.0.is_null() {
+                return Err(ERR);
+            }
+            let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            let pen = SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCBrushColor(dc, COLORREF(0));
+            FillRect(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: k(192),
+                    bottom: k(96),
+                },
+                HBRUSH(GetStockObject(DC_BRUSH).0),
+            );
+            let ink = COLORREF(0x432211);
+            let blue = if active {
+                COLORREF(0x88f8a4)
+            } else {
+                COLORREF(0xffdc55)
+            };
+            SetDCPenColor(dc, ink);
+            let r = k(if active { 21 } else { 13 });
+            let center = k(24);
+            SetDCBrushColor(dc, blue);
+            let _ = Ellipse(dc, center - r, center - r, center + r, center + r);
+            SetDCBrushColor(dc, ink);
+            let _ = Ellipse(dc, k(17), k(17), k(31), k(31));
+            SetDCBrushColor(dc, COLORREF(0xffffff));
+            let _ = Polygon(
+                dc,
+                &[(24, 24), (32, 54), (38, 43), (51, 40)].map(|(x, y)| POINT { x: k(x), y: k(y) }),
+            );
+            SetDCBrushColor(dc, ink);
+            SetDCPenColor(dc, blue);
+            let _ = RoundRect(dc, k(39), k(48), k(190), k(77), k(18), k(18));
+            SetTextColor(dc, COLORREF(0xffffff));
+            SetBkMode(dc, TRANSPARENT);
+            let mut label: Vec<u16> = self.label.encode_utf16().collect();
+            let mut r = RECT {
+                left: k(40),
+                top: k(48),
+                right: k(188),
+                bottom: k(77),
+            };
+            let font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+            let result = DrawTextW(
+                dc,
+                &mut label,
+                &mut r,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+            );
+            SelectObject(dc, font);
+            SelectObject(dc, brush);
+            SelectObject(dc, pen);
+            let ok = GdiFlush().as_bool();
+            ReleaseDC(Some(self.hwnd), dc);
+            if result == 0 || !ok {
+                return Err(ERR);
+            }
+        }
+        Ok(())
+    }
 }

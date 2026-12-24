@@ -233,3 +233,232 @@ pub(super) fn listen_final(ui: &JobUi, finish: Receiver<()>) -> (Outcome, Option
     };
     (Outcome { text, safe }, None)
 }
+
+/// Voice lives in the coordinator's interactive session, independently of the
+/// shorter task epochs. No transcript callback has access to the input driver.
+pub(super) struct Conversation {
+    stamp: Stamp,
+    stop: StopToken,
+    engine: VoiceEngine,
+    rx: Receiver<AudioEvent>,
+    latest: u64,
+    echo: Option<u64>,
+    said: String,
+}
+pub(super) enum Turn {
+    Interrupt,
+    Draft(String),
+    Final(String),
+    Review(String),
+    Off(&'static str),
+}
+
+pub(super) fn conversation(ui: &JobUi, tx: std::sync::mpsc::Sender<Conversation>) -> Outcome {
+    let core = coordinator();
+    let Ok(s) = core.begin(JobId(ui.number), ui.stop.clone()) else {
+        return Outcome {
+            text: "Audio busy".into(),
+            safe: false,
+        };
+    };
+    let result = (|| -> Fallible<()> {
+        let language = ui
+            .request
+            .origin
+            .as_ref()
+            .map_or(AsrLanguage::Auto, |o| o.language);
+        let prompt=format!("Enable continuous mic and Windows speech until Stop, mic off or 2 min silence?\r\nLocal staged whisper.cpp ({}) · {}. Trust this local service before enabling. It may retain audio. Use headphones. Clear final turns submit automatically. Screen and model calls still require consent.",language.code(),voice::LOCAL);
+        if !matches!(
+            core.request(s, Capability::RemoteAudio, || ui.ask(prompt, None, None))?,
+            Decision::Allow(None)
+        ) {
+            return Err("Microphone off.");
+        }
+        core.admit(
+            core.permit(
+                s,
+                Capability::Microphone,
+                "continuous conversation",
+                "WinMM",
+            )?,
+            Lane::Mic,
+            "WinMM",
+        )?;
+        core.admit(
+            core.permit(
+                s,
+                Capability::RemoteAudio,
+                "local staged turns",
+                voice::LOCAL,
+            )?,
+            Lane::Asr,
+            voice::LOCAL,
+        )?;
+        let stop = core.voice_session(s)?;
+        let token = stop.clone();
+        let (events, rx) = mpsc::sync_channel(64);
+        let engine = VoiceEngine::spawn_bound(
+            NativeMicrophone::bound(stop.clone()),
+            LocalWhisper::new(language),
+            SapiSpeaker,
+            VoiceConfig {
+                min_speech_ms: 280,
+                trailing_silence_ms: 850,
+                ..Default::default()
+            },
+            move |event| {
+                if matches!(
+                    event,
+                    AudioEvent::VoiceActivity {
+                        activity: orbit_desktop::audio::live::VoiceActivity::SpeechStart,
+                        ..
+                    }
+                ) {
+                    coordinator().interrupt_voice_turn(s);
+                }
+                if events.try_send(event).is_err() {
+                    token.request_stop();
+                }
+            },
+            Arc::new(SystemClock::new()),
+            stop.clone(),
+        )
+        .map_err(|_| "Audio unavailable.")?;
+        let expected = audio_stamp(s);
+        let c = Conversation {
+            stamp: s,
+            stop,
+            engine,
+            rx,
+            latest: 0,
+            echo: None,
+            said: String::new(),
+        };
+        c.engine
+            .open_session(expected)
+            .and_then(|_| c.engine.grant_mic(true))
+            .and_then(|_| c.engine.start_listening(expected, ListenMode::Continuous))
+            .map_err(|_| "Cannot start voice session.")?;
+        ui.stop.check()?;
+        tx.send(c).map_err(|_| "Audio session was cancelled.")
+    })();
+    if result.is_err() {
+        core.close_voice(s)
+    }
+    Outcome {
+        safe: core.finish(true, result.is_ok()),
+        text: result.err().unwrap_or_default().into(),
+    }
+}
+fn clear_turn(text: &str) -> bool {
+    let t = text.trim();
+    super::agent::safe_text(t)
+        && t.chars().filter(|c| c.is_alphabetic()).count() >= 2
+        && !["...", "…", "-"].iter().any(|v| t.ends_with(v))
+        && !t.contains(['[', ']', '(', ')'])
+        && !matches!(t.to_lowercase().as_str(), "um" | "uh" | "เอ่อ" | "อืม")
+        && super::command::route(t) != super::command::Intent::Clarify
+}
+impl Conversation {
+    pub fn token(&self) -> StopToken {
+        self.stop.clone()
+    }
+    pub fn say(&mut self, report: &str) {
+        if self.stop.cancelled() {
+            return;
+        }
+        self.said = report
+            .lines()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(480)
+            .collect();
+        let _ = self.engine.speak(
+            audio_stamp(self.stamp),
+            self.said.clone(),
+            Default::default(),
+        );
+    }
+    pub fn poll(&mut self) -> Option<Turn> {
+        use orbit_desktop::audio::live::VoiceActivity;
+        if self.stop.cancelled() {
+            return Some(Turn::Off("Voice authorization ended."));
+        }
+        while let Ok(e) = self.rx.try_recv() {
+            match e {
+                AudioEvent::BargeIn { utterance, .. } => self.echo = Some(utterance),
+                AudioEvent::VoiceActivity {
+                    utterance,
+                    activity: VoiceActivity::SpeechStart,
+                    ..
+                } => {
+                    self.latest = utterance;
+                    return Some(Turn::Interrupt);
+                }
+                AudioEvent::PartialTranscript {
+                    utterance, text, ..
+                } if utterance == self.latest => return Some(Turn::Draft(text)),
+                AudioEvent::FinalTranscript {
+                    stamp,
+                    utterance,
+                    text,
+                } if stamp == audio_stamp(self.stamp)
+                    && utterance == self.latest
+                    && utterance != 0 =>
+                {
+                    self.latest = 0;
+                    let speech = text.trim().trim_end_matches(['.', '!', '。']).to_string();
+                    if super::command::route(&speech) == super::command::Intent::Stop {
+                        return Some(Turn::Final(speech));
+                    }
+                    // Acoustic overlap is ambiguous without echo cancellation.
+                    // Interrupt immediately, but never auto-submit an overlap.
+                    if self.echo == Some(utterance)
+                        || (!self.said.is_empty()
+                            && self.said.to_lowercase().contains(&speech.to_lowercase()))
+                        || !clear_turn(&speech)
+                    {
+                        return Some(Turn::Review(speech));
+                    }
+                    return Some(Turn::Final(speech));
+                }
+                AudioEvent::CleanupResult { result, .. }
+                    if !result.confirmed || result.cause == CleanupCause::IdleTimeout =>
+                {
+                    return Some(Turn::Off(
+                        "Listening ended. Check audio or tap mic to restart.",
+                    ))
+                }
+                AudioEvent::RecognitionUnavailable { .. } => {
+                    return Some(Turn::Off(
+                        "Local whisper.cpp unavailable at 127.0.0.1:8080. Microphone off.",
+                    ))
+                }
+                AudioEvent::MicUnavailable { .. } => {
+                    return Some(Turn::Off("Microphone unavailable."))
+                }
+                AudioEvent::UtteranceDiscarded { .. } => {
+                    return Some(Turn::Draft("Unclear audio. Please repeat.".into()))
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    pub fn shutdown(self) -> bool {
+        coordinator().close_voice(self.stamp);
+        let ok = close(&self.engine, &self.rx, audio_stamp(self.stamp));
+        self.engine.shutdown().is_ok() && ok
+    }
+}
+#[test]
+fn incomplete_or_ambiguous_speech_never_auto_submits() {
+    for s in ["um", "[music]", "...", "open…", "do it", "เอ่อ", "พิมพ์รหัสผ่าน"]
+    {
+        assert!(!clear_turn(s))
+    }
+    assert!(clear_turn("เปิดหน้าต่างใหม่"));
+    assert!(clear_turn("read the display"));
+}

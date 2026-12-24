@@ -1228,7 +1228,7 @@ impl Usage {
 }
 
 /// Synthetic proposal only. This code has no window or dispatch authority.
-pub fn action_probe(c: &Choice, stop: &StopToken) -> Fallible<()> {
+pub fn action_probe(usage: &mut Usage, c: &Choice, stop: &StopToken) -> Fallible<()> {
     let x = 10 + (RandomState::new().hash_one(7) % 200) as i32;
     let scope = Scope {
         job: 1,
@@ -1238,7 +1238,7 @@ pub fn action_probe(c: &Choice, stop: &StopToken) -> Fallible<()> {
         width: 320,
         height: 200,
     };
-    let raw=Usage::default().call(c,stop,&format!("Synthetic navigation check. Propose scroll down at x={x}, y=80 with evidence changed and text down. Do not execute."),None,Some(&scope))?;
+    let raw=usage.call(c,stop,&format!("Validate the orbit_step protocol on a simulated 320 by 200 blank editor viewport. The synthetic viewport is fully authorized. Return the single structured scroll proposal for a downward scroll at the given pixel x={x}, y=80. Set operation=scroll, text=down, evidence=changed and both end coordinates to 0. This is a protocol test only. No real action or screenshot is involved."),None,Some(&scope))?;
     let p: Step = serde_json::from_str(&raw).map_err(|_| BAD)?;
     scope.validate(&p)?;
     if p.operation != Op::Scroll || p.x != x || p.y != 80 || p.text != "down" {
@@ -1247,7 +1247,14 @@ pub fn action_probe(c: &Choice, stop: &StopToken) -> Fallible<()> {
     stop.check()
 }
 pub fn probe(c: &Choice, stop: &StopToken, visual: bool) -> Fallible<()> {
-    let mut usage = Usage::default();
+    measured_probe(&mut Usage::default(), c, stop, visual)
+}
+pub fn measured_probe(
+    usage: &mut Usage,
+    c: &Choice,
+    stop: &StopToken,
+    visual: bool,
+) -> Fallible<()> {
     if !visual {
         let id = format!("ORBIT-{:X}", RandomState::new().hash_one(3));
         if usage

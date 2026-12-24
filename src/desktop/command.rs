@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 pub struct Origin {
     pub window: Option<Window>,
     pub plan: bool,
+    pub context: String,
     pub language: super::voice::AsrLanguage,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,20 @@ pub fn route(goal: &str) -> Intent {
         "โอนเงิน",
         "approve uac",
         "disable antivirus",
+        "powershell",
+        "cmd.exe",
+        "run a script",
+        "terminal command",
+        "command prompt",
+        "credit card",
+        "wire transfer",
+        "bank transfer",
+        "purchase",
+        "elevate privileges",
+        "บัตรเครดิต",
+        "โอนเงินให้",
+        "ชำระเงิน",
+        "ปิดแอนตี้ไวรัส",
     ]
     .iter()
     .any(|s| t.contains(s))
@@ -226,18 +241,12 @@ pub fn literal(goal: &str) -> Option<&str> {
     }
     (safe_text(value) && value.len() <= 512 && !value.contains('\r')).then_some(value)
 }
-/// Direct shortcuts save a planning round trip for high-confidence single
-/// operations. Everything else goes to the provider with no initial authority.
-pub fn needs_plan(intent: Intent, goal: &str) -> bool {
-    let t = goal.trim().to_lowercase();
-    match intent {
-        Intent::Answer => !(t.starts_with("what is ") && t.ends_with('?') && !t.contains("my ")),
-        Intent::Inspect => !t.starts_with("inspect ") && !t.starts_with("อ่าน"),
-        Intent::Act => {
-            literal(goal).is_none() && !t.starts_with("scroll ") && !super::notepad::requested(goal)
-        }
-        _ => false,
-    }
+/// Only local session controls and conservative safety refusals skip intent planning.
+pub fn needs_plan(intent: Intent, _goal: &str) -> bool {
+    matches!(
+        intent,
+        Intent::Answer | Intent::Act | Intent::Inspect | Intent::Guide | Intent::Display
+    )
 }
 pub fn mode(intent: Intent) -> Fallible<Mode> {
     use Intent::*;
@@ -336,7 +345,9 @@ pub fn edit_loop(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
             core.takeover();
             return Err("User activity or expired edit. Check the document.");
         }
+        let cursor = super::marks::Cursor::approach(w, &p, &ui.stop, activity)?;
         core.dispatch(one, &step, &current, || {
+            cursor.pulse()?;
             d.append_verified(&prefix, &p.text, activity)
         })?;
         prefix.push_str(&p.text);

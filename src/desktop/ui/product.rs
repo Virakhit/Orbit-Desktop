@@ -1,6 +1,7 @@
 //! Setup and the command bar are independent HWNDs. No view can send desktop input.
 //! Commands are posted to the owner pump, never handled through reentrant borrows.
 use super::*;
+use crate::desktop::core_audio::{Conversation, Turn};
 use crate::desktop::{
     command::{self, Intent, Origin},
     control::Window,
@@ -10,6 +11,8 @@ use crate::desktop::{
 use orbit_desktop::job::JobId;
 use std::time::Duration;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, ODS_FOCUS, ODS_SELECTED};
+mod drag;
+mod glass;
 mod motion;
 use motion::{Motion, Transition};
 
@@ -19,6 +22,7 @@ const ENV_SOURCE: i32 = 228;
 const VAULT_SOURCE: i32 = 229;
 const ACCESS: i32 = 219;
 const ADD: i32 = 220;
+const SELECTED: i32 = 230;
 const FULL: i32 = 221;
 const ASK: i32 = 222;
 const REVOKE: i32 = 223;
@@ -34,6 +38,7 @@ const CLEAR: i32 = 206;
 const EXIT: i32 = 207;
 
 const READ_ALOUD: i32 = 209;
+const SHARE_DESKTOP: i32 = 231;
 const SAMPLE: i32 = 210;
 const REPOSITION: i32 = 211;
 const HINT: i32 = 212;
@@ -182,12 +187,17 @@ unsafe extern "system" fn hint(
     m: u32,
     k: WPARAM,
     l: LPARAM,
-    _: usize,
-    _: usize,
+    field: usize,
+    configured: usize,
 ) -> LRESULT {
     use windows::Win32::UI::Shell::DefSubclassProc;
-    if m == WM_LBUTTONDOWN {
+    let composer = field == EDIT as usize;
+    if composer && m == WM_LBUTTONDOWN {
         let b = BAR_HWND.get();
+        // Keep native text selection whenever there is a draft.
+        if GetWindowTextLengthW(h) == 0 && drag::begin(b, h, l) {
+            return LRESULT(0);
+        }
         if GetForegroundWindow() != b {
             if !ACTIVE.get() {
                 remember()
@@ -197,6 +207,9 @@ unsafe extern "system" fn hint(
         let _ = SetFocus(Some(h));
     }
     let result = DefSubclassProc(h, m, k, l);
+    if !composer && matches!(m, WM_SETFOCUS | WM_KILLFOCUS) {
+        let _ = InvalidateRect(Some(h), None, true);
+    }
     if matches!(m, WM_PAINT | WM_PRINTCLIENT) && GetWindowTextLengthW(h) == 0 && GetFocus() != h {
         let dc = if m == WM_PAINT {
             GetDC(Some(h))
@@ -208,8 +221,21 @@ unsafe extern "system" fn hint(
         let f = SendMessageW(h, WM_GETFONT, None, None);
         let old = SelectObject(dc, HGDIOBJ(f.0 as _));
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(0x504d4b));
-        let mut placeholder: Vec<_> = "Control computer".encode_utf16().collect();
+        SetTextColor(
+            dc,
+            if composer {
+                COLORREF(0x504d4b)
+            } else {
+                COLORREF(0x836855)
+            },
+        );
+        let cue = match field as i32 {
+            MODEL => "Enter or find a model",
+            KEY if configured != 0 => "Saved key · type to replace",
+            KEY => "Enter API key",
+            _ => "Control computer",
+        };
+        let mut placeholder: Vec<_> = cue.encode_utf16().collect();
         DrawTextW(dc, &mut placeholder, &mut r, DT_SINGLELINE | DT_VCENTER);
         SelectObject(dc, old);
         if m == WM_PAINT {
@@ -220,6 +246,9 @@ unsafe extern "system" fn hint(
 }
 unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT {
     let bar = w == BAR_HWND.get();
+    if bar && drag::handle(w, m, k, l) {
+        return LRESULT(1);
+    }
     match m {
         WM_CLOSE => post(w, EXIT),
         WM_SYSCOMMAND if bar && k.0 as u32 & 0xfff0 == SC_MINIMIZE => {
@@ -250,8 +279,20 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
             post(w, (k.0 & 65535) as _)
         }
         WM_DRAWITEM if l.0 != 0 => {
-            paint_button(&*(l.0 as *const DRAWITEMSTRUCT));
+            let item = &*(l.0 as *const DRAWITEMSTRUCT);
+            if bar {
+                paint_button(item);
+            } else {
+                glass::button(item);
+            }
             return LRESULT(1);
+        }
+        WM_ERASEBKGND if !bar => {
+            glass::background(w, HDC(k.0 as _));
+            return LRESULT(1);
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN if !bar && GetDlgCtrlID(HWND(l.0 as _)) != KEY => {
+            return glass::label(w, HWND(l.0 as _), HDC(k.0 as _));
         }
         WM_ERASEBKGND if bar && COMPACT.get() => {
             let dc = HDC(k.0 as _);
@@ -266,8 +307,8 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
             let n = GetDlgCtrlID(HWND(l.0 as _));
             let bg = if bar && COMPACT.get() {
                 PILL
-            } else if matches!(n, KEY | MODEL) {
-                SOFT
+            } else if !bar && matches!(n, KEY | MODEL) {
+                glass::FIELD
             } else {
                 PAPER
             };
@@ -289,10 +330,8 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
             let h = WindowFromPoint(p);
             let n = GetDlgCtrlID(h);
             if n == EDIT || n == CONTEXT {
-                if !ACTIVE.get()
-                    && candidate().is_none_or(|c| c.root != foreground() || c.pid != owner(c.root))
-                {
-                    remember()
+                if !ACTIVE.get() {
+                    remember();
                 }
                 return LRESULT(MA_NOACTIVATE as _);
             }
@@ -305,10 +344,12 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
                     | MIC
                     | STOP
                     | SAMPLE
+                    | SHARE_DESKTOP
                     | ACCESS
                     | REVOKE
                     | ADD
                     | FULL
+                    | SELECTED
                     | ASK
             ) && IsWindowEnabled(h).as_bool()
             {
@@ -572,6 +613,14 @@ impl Surface {
                 1,
             )?;
             add(
+                SELECTED,
+                w!("BUTTON"),
+                "Selected Windows",
+                button,
+                [136, 248, 160, 32],
+                1,
+            )?;
+            add(
                 FULL,
                 w!("BUTTON"),
                 "Give Full Permission",
@@ -605,14 +654,22 @@ impl Surface {
                 [24, 216, 444, 32],
                 1,
             )?;
-            add(DENY, w!("BUTTON"), "Deny", button, [204, 202, 90, 34], 1)?;
-            add(ALLOW, w!("BUTTON"), "Allow", button, [304, 202, 126, 34], 1)?;
+            add(DENY, w!("BUTTON"), "Deny", button, [310, 202, 74, 34], 1)?;
+            add(ALLOW, w!("BUTTON"), "Allow", button, [390, 202, 86, 34], 1)?;
+            add(
+                SHARE_DESKTOP,
+                w!("BUTTON"),
+                "Share across apps",
+                button,
+                [146, 202, 155, 34],
+                1,
+            )?;
             add(
                 SAMPLE,
                 w!("BUTTON"),
-                "Allow samples",
+                "This window",
                 button,
-                [20, 202, 164, 34],
+                [14, 202, 126, 34],
                 1,
             )?;
             add(CLOSE, w!("BUTTON"), "Done", button, [304, 202, 126, 34], 1)?;
@@ -623,45 +680,57 @@ impl Surface {
                 1,
                 w!("Control computer").as_ptr() as _,
             );
-            let _ =
-                windows::Win32::UI::Shell::SetWindowSubclass(control(w, EDIT), Some(hint), 1, 0);
+            let _ = windows::Win32::UI::Shell::SetWindowSubclass(
+                control(w, EDIT),
+                Some(hint),
+                EDIT as usize,
+                0,
+            );
             send(w, EDIT, 0xc5, 4097, 0);
         } else {
-            add(TITLE, w!("STATIC"), "Model setup", 0, [32, 26, 332, 42], 2)?;
-            add(10, w!("STATIC"), "Provider", 0, [32, 87, 330, 22], 1)?;
+            glass::caption(w);
+            add(
+                glass::BRAND,
+                w!("STATIC"),
+                "O R B I T",
+                0,
+                [44, 18, 140, 19],
+                1,
+            )?;
+            add(TITLE, w!("STATIC"), "Model setup", 0, [42, 36, 260, 45], 2)?;
+            add(10, w!("STATIC"), "Provider", 0, [44, 112, 330, 21], 1)?;
             add(
                 SERVICE,
                 w!("COMBOBOX"),
                 "",
                 tab | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
-                [32, 111, 352, 220],
+                [44, 136, 376, 220],
                 0,
             )?;
-            add(11, w!("STATIC"), "Model ID", 0, [32, 160, 220, 21], 1)?;
+            add(11, w!("STATIC"), "Model ID", 0, [44, 185, 220, 21], 1)?;
             add(
                 MODEL,
                 w!("COMBOBOX"),
                 "",
                 tab | WS_VSCROLL.0 | CBS_DROPDOWN as u32 | CBS_AUTOHSCROLL as u32,
-                [32, 184, 224, 232],
+                [44, 209, 238, 232],
                 0,
             )?;
-            send(w, MODEL, CB_SETDROPPEDWIDTH, 352, 0);
             add(
                 FETCH,
                 w!("BUTTON"),
                 "Fetch Models",
                 button,
-                [264, 182, 120, 30],
+                [292, 209, 128, 38],
                 1,
             )?;
-            add(HINT, w!("STATIC"), "", 0, [32, 225, 355, 29], 1)?;
+            add(HINT, w!("STATIC"), "", 0, [46, 254, 374, 23], 4)?;
             add(
                 12,
                 w!("STATIC"),
                 "API key · Windows Credential Manager",
                 0,
-                [32, 268, 352, 21],
+                [44, 290, 376, 21],
                 1,
             )?;
             add(
@@ -669,7 +738,7 @@ impl Surface {
                 w!("BUTTON"),
                 "OPENAI_API_KEY",
                 tab | WS_GROUP.0 | BS_RADIOBUTTON as u32,
-                [32, 256, 177, 30],
+                [44, 282, 185, 30],
                 1,
             )?;
             add(
@@ -677,7 +746,7 @@ impl Surface {
                 w!("BUTTON"),
                 "Enter / saved key",
                 tab | BS_RADIOBUTTON as u32,
-                [212, 256, 172, 30],
+                [236, 282, 184, 30],
                 1,
             )?;
             add(
@@ -685,15 +754,15 @@ impl Surface {
                 w!("STATIC"),
                 "Using the Windows environment variable.",
                 0,
-                [32, 292, 352, 32],
-                1,
+                [46, 325, 374, 26],
+                4,
             )?;
             add(
                 KEY,
                 w!("EDIT"),
                 "",
-                field | WS_BORDER.0 | ES_PASSWORD as u32,
-                [32, 292, 260, 28],
+                field | ES_PASSWORD as u32,
+                [56, 326, 248, 22],
                 0,
             )?;
             add(
@@ -701,7 +770,7 @@ impl Surface {
                 w!("BUTTON"),
                 "Forget",
                 button,
-                [300, 292, 84, 28],
+                [326, 318, 94, 38],
                 1,
             )?;
             add(
@@ -709,7 +778,7 @@ impl Surface {
                 w!("BUTTON"),
                 "Text only",
                 tab | BS_AUTOCHECKBOX as u32,
-                [32, 331, 130, 27],
+                [44, 370, 150, 28],
                 1,
             )?;
             add(
@@ -717,21 +786,22 @@ impl Surface {
                 w!("BUTTON"),
                 "Check text streaming",
                 tab | BS_AUTOCHECKBOX as u32,
-                [176, 331, 207, 27],
+                [236, 370, 184, 28],
                 1,
             )?;
-            add(STATUS, w!("STATIC"), "", 0, [32, 370, 352, 68], 1)?;
-            add(RUN, w!("BUTTON"), "Launch", button, [32, 448, 352, 44], 1)?;
-            add(DENY, w!("BUTTON"), "Decline", button, [32, 448, 110, 44], 1)?;
+            add(STATUS, w!("STATIC"), "", 0, [78, 415, 336, 78], 4)?;
+            add(RUN, w!("BUTTON"), "Launch", button, [44, 498, 376, 46], 1)?;
+            add(DENY, w!("BUTTON"), "Decline", button, [44, 498, 120, 46], 1)?;
             add(
                 ALLOW,
                 w!("BUTTON"),
                 "Allow checks",
                 button,
-                [154, 448, 230, 44],
+                [174, 498, 246, 46],
                 1,
             )?;
-            add(STOP, w!("BUTTON"), "Cancel", button, [32, 448, 352, 44], 1)?;
+            add(STOP, w!("BUTTON"), "Cancel", button, [44, 498, 376, 46], 1)?;
+            glass::style_selectors(w)?;
             for s in [
                 "OpenAI",
                 "Anthropic",
@@ -763,12 +833,17 @@ impl Surface {
         let mut y = 0;
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y);
         let dpi = if x == 0 { GetDpiForSystem() } else { x } as i32;
-        SCALE.set(dpi);
-        if self.dpi != dpi {
+        let scale = if bar {
+            dpi
+        } else {
+            glass::fit(dpi, info.rcWork)
+        };
+        SCALE.set(scale);
+        if self.dpi != scale {
             let fonts = [
                 font(16, 400),
                 font(14, 600),
-                font(29, 600),
+                font(32, 600),
                 CreateFontW(
                     -px(14),
                     0,
@@ -801,7 +876,10 @@ impl Surface {
                 }
             }
             self.fonts = fonts;
-            self.dpi = dpi;
+            self.dpi = scale;
+            if !bar {
+                glass::prepare();
+            }
         }
         let r = info.rcWork;
         let mut bounds = RECT {
@@ -824,10 +902,15 @@ impl Surface {
         } else {
             r.top + (r.bottom - r.top - b) / 2
         };
+        let left = if bar {
+            drag::place(r, a)
+        } else {
+            r.left + (r.right - r.left - a) / 2
+        };
         let _ = SetWindowPos(
             self.w,
             if bar { Some(HWND_TOPMOST) } else { None },
-            r.left + (r.right - r.left - a + if bar { px(OVERHANG) } else { 0 }) / 2,
+            left,
             top,
             a,
             b,
@@ -897,18 +980,25 @@ impl Surface {
                         }
                         rect[2] = width - rect[0] - 16;
                     }
-                    CONTEXT if height == 340 => rect[3] = 204,
+                    CONTEXT if height == 340 => rect[3] = 166,
                     ADD | FULL | ASK if height == 340 => rect[1] = 290,
                     _ => (),
                 }
-                if height > 300 && matches!(id, ALLOW | DENY | SAMPLE) {
+                if height != 520 && id == DENY {
+                    rect[0] = 218;
+                }
+                if height != 520 && id == ALLOW {
+                    rect[0] = 310;
+                }
+                if height > 300 && matches!(id, ALLOW | DENY | SAMPLE | SHARE_DESKTOP) {
                     rect[1] = 466
                 }
-            } else if height < 500 && matches!(id, RUN | ALLOW | DENY | STOP | STATUS) {
-                rect[1] -= 100
             }
             let [x, y, a, b] = rect.map(px);
             let _ = MoveWindow(p.h, x, y, a, b, true);
+        }
+        if !bar {
+            glass::align_fields(self.w);
         }
         let _ = InvalidateRect(Some(self.w), None, true);
     }
@@ -953,8 +1043,8 @@ impl Config {
             visual: (!self.text_only).then(|| self.choice.clone()),
         }
     }
-    fn check(&self, ui: &JobUi) -> Fallible<()> {
-        self.validate_capabilities(ui)?;
+    fn check(&self, ui: &JobUi, report: &std::sync::mpsc::SyncSender<String>) -> Fallible<()> {
+        self.validate_capabilities(ui, report)?;
         ui.stop.check()?;
         services::LaunchPreferences {
             _legacy_offline: false,
@@ -964,7 +1054,11 @@ impl Config {
         }
         .persist()
     }
-    fn validate_capabilities(&self, ui: &JobUi) -> Fallible<()> {
+    fn validate_capabilities(
+        &self,
+        ui: &JobUi,
+        report: &std::sync::mpsc::SyncSender<String>,
+    ) -> Fallible<()> {
         let core = coordinator();
         let s = core.current()?;
         ui.stop.check()?;
@@ -993,6 +1087,7 @@ impl Config {
             return Err("Metadata available. Go desktop inference requires service clearance.");
         }
         let mut usage = services::Usage::default();
+        let mut timing = String::new();
         for mode in [Mode::TextProbe, Mode::VisualProbe, Mode::StreamProbe] {
             if (mode == Mode::VisualProbe && self.text_only)
                 || (mode == Mode::StreamProbe && !self.stream)
@@ -1005,15 +1100,22 @@ impl Config {
                 _ => "Checking synthetic vision and structured actions…",
             })?;
             admit("synthetic readiness", &dest)?;
+            let before = Instant::now();
             if mode == Mode::StreamProbe {
                 usage.probe_stream(c, &ui.stop)?
             } else {
-                services::probe(c, &ui.stop, mode == Mode::VisualProbe)?
+                services::measured_probe(&mut usage, c, &ui.stop, mode == Mode::VisualProbe)?
             }
+            timing.push_str(&format!("{mode:?} {} ms  ", before.elapsed().as_millis()));
             if mode == Mode::VisualProbe {
                 ui.status("Checking a synthetic scroll proposal · no input")?;
                 admit("synthetic action", &dest)?;
-                services::action_probe(c, &ui.stop)?;
+                let before = Instant::now();
+                services::action_probe(&mut usage, c, &ui.stop)?;
+                timing.push_str(&format!(
+                    "Scroll proposal {} ms  ",
+                    before.elapsed().as_millis()
+                ));
             }
             if core_live::provider::key(c, s) != key {
                 return Err("Credential changed during checks. Please retry.");
@@ -1021,13 +1123,24 @@ impl Config {
             core.record_probe(s, &key, mode)?;
         }
         ui.stop.check()?;
+        let _ = report.send(format!(
+            "Readiness · {} · synthetic checks only\r\n{timing}\r\nInput {} · output {}{}",
+            c.model,
+            usage
+                .input_tokens
+                .map_or_else(|| "unknown".into(), |n| n.to_string()),
+            usage
+                .output_tokens
+                .map_or_else(|| "unknown".into(), |n| n.to_string()),
+            core_live::provider::usage_text(&usage)
+        ));
         c.persist()
     }
 }
 enum Job {
     Discover(Sender<Catalog>),
     Readiness,
-    Voice(Receiver<()>),
+    Voice(Sender<Conversation>),
     Task(String),
     Playback(String),
 }
@@ -1036,7 +1149,7 @@ struct Running {
     rx: Receiver<Message>,
     worker: JoinHandle<Outcome>,
     guidance: Guidance,
-    voice: Option<Sender<()>>,
+    voice: Option<Receiver<Conversation>>,
     utterance: Receiver<String>,
     reply: Option<Sender<Decision>>,
     stopping: Option<Instant>,
@@ -1047,6 +1160,11 @@ struct Running {
     sharing: bool,
 }
 struct App {
+    conversation: Option<Conversation>,
+    voice_cleanup: Option<JoinHandle<bool>>,
+    interrupted: bool,
+    prior_goal: String,
+    result_until: Option<Instant>,
     language: voice::AsrLanguage,
     picking: bool,
     credential: catalog::Key,
@@ -1198,7 +1316,10 @@ impl App {
                 "API key · Windows Credential Manager"
             },
         );
-        show(w, 13, env);
+        show(w, 13, env || service == Service::Ollama);
+        if service == Service::Ollama {
+            text(w, 13, "Local connection · No API key required.");
+        }
         if env {
             text(
                 w,
@@ -1228,7 +1349,8 @@ impl App {
         text(w, HINT, service.endpoint(false));
         text(w, STATUS, status);
         unsafe {
-            self.setup.place(self.display, 416, 520, busy);
+            self.setup
+                .place(self.display, glass::WIDTH, glass::HEIGHT, busy);
         }
     }
     fn select(&mut self, saved: Option<Choice>) {
@@ -1247,20 +1369,17 @@ impl App {
                 "Fetch Models or type an ID. Launch asks before sending test requests."
             }
             _ => {
-                send(
-                    w,
-                    KEY,
-                    EM_SETCUEBANNER,
-                    1,
-                    if service.configured() {
-                        w!("Configured · type to replace")
-                    } else {
-                        w!("Enter API key")
-                    }
-                    .as_ptr() as _,
-                );
+                let configured = service.configured();
+                unsafe {
+                    let _ = windows::Win32::UI::Shell::SetWindowSubclass(
+                        control(w, KEY),
+                        Some(hint),
+                        KEY as usize,
+                        configured as usize,
+                    );
+                }
                 if service == Service::OpenAI {
-                    if service.configured() {
+                    if configured {
                         "Saved key available. Leave blank to reuse it. Fetch or Launch saves a replacement to Windows."
                     } else {
                         "Enter an API key. Fetch or Launch saves it in Windows Credential Manager."
@@ -1336,6 +1455,7 @@ impl App {
         }
         let mut selected = core.windows();
         if add {
+            remember();
             let t = candidate().ok_or(WHY.get())?;
             if !self.restore(&t) {
                 return Err("Refocus the intended window before adding it.");
@@ -1347,7 +1467,7 @@ impl App {
         }
         self.picking = true;
         let b = self.bar.w;
-        let mut summary=String::from("Focus an app, then Access → Add window. Session only.\r\nAllow local reads, switches, navigation and reversible edits. No payments, sends, secrets or admin actions. Sharing, model calls and mic require consent.\r\n");
+        let mut summary=String::from("Give Full Permission · all ordinary desktop windows, including apps opened later this session. Local reads, switches and reversible actions only. Sharing, charges and mic need separate consent. No credentials, sends, payments or elevation.\r\nFor Selected Windows, focus each app and use Add window.\r\n");
         for (i, t) in selected.iter().enumerate() {
             summary.push_str(&format!(
                 "{} · {}   PID {}   window {:X}\r\n",
@@ -1360,14 +1480,16 @@ impl App {
         text(
             b,
             STATUS,
-            if core.full() {
-                "Full Permission · selected windows"
+            if core.desktop_wide() {
+                "Full Permission"
+            } else if core.full() {
+                "Selected Windows"
             } else {
-                "Ask Every Time · selected windows"
+                "Ask Every Time"
             },
         );
         text(b, CONTEXT, &summary);
-        enable(b, FULL, !selected.is_empty());
+        enable(b, SELECTED, !selected.is_empty());
         self.layout(true);
         Ok(())
     }
@@ -1378,7 +1500,15 @@ impl App {
         let full = coordinator().full();
         self.cancel_motion();
         let b = self.bar.w;
-        let busy = self.active.is_some();
+        let live = self.conversation.is_some();
+        let busy = self.active.is_some() || live || self.voice_cleanup.is_some();
+        text(b, MIC, if live { "\u{e71a}" } else { "\u{e720}" });
+        if live && !card && self.active.is_none() {
+            text(b, STATUS, "Listening · local mic on")
+        }
+        if self.voice_cleanup.is_some() {
+            text(b, STATUS, "Closing microphone…")
+        }
         let ask = self.active.as_ref().is_some_and(|p| p.reply.is_some());
         let img = PREVIEW.with_borrow(Option::is_some);
         let (a, h) = if card {
@@ -1401,10 +1531,19 @@ impl App {
         show(b, REVOKE, full);
         show(b, ACCESS, !card && !busy && !full);
 
-        for n in [ADD, FULL, ASK] {
+        for n in [ADD, FULL, ASK, SELECTED] {
             show(b, n, self.picking);
         }
-        show(b, 224, full);
+        text(
+            b,
+            224,
+            if coordinator().desktop_wide() {
+                "Full Permission"
+            } else {
+                "Selected Windows"
+            },
+        );
+        show(b, 224, full && !self.picking);
         show(b, STATUS, card || busy);
         show(b, CONTEXT, card);
         show(b, HINT, img && card);
@@ -1413,10 +1552,23 @@ impl App {
             SAMPLE,
             img && card && ask && get(b, CONTEXT).contains("Sample up to"),
         );
+        show(
+            b,
+            SHARE_DESKTOP,
+            img && card
+                && ask
+                && coordinator().desktop_wide()
+                && get(b, CONTEXT).contains("Share across apps"),
+        );
+        text(b, ALLOW, if img { "Once" } else { "Allow" });
         show(b, ALLOW, card && ask);
         show(b, DENY, card && ask);
-        show(b, CLOSE, card && !ask && !busy && !self.picking);
-        enable(b, MIC, !self.locked);
+        show(
+            b,
+            CLOSE,
+            card && !ask && self.active.is_none() && !self.picking,
+        );
+        enable(b, MIC, !self.locked && self.voice_cleanup.is_none());
         enable(b, EDIT, !self.locked);
         unsafe {
             if !IsWindowVisible(b).as_bool() {
@@ -1427,6 +1579,7 @@ impl App {
     }
     fn result(&mut self, msg: &str) {
         self.picking = false;
+        self.result_until = Some(Instant::now() + Duration::from_secs(14));
         self.last = msg.into();
         text(self.bar.w, STATUS, "Orbit  ·  Result");
         text(self.bar.w, CONTEXT, msg);
@@ -1437,9 +1590,9 @@ impl App {
         job: Job,
         mode: Mode,
         target: Option<Window>,
-        voice: Option<Sender<()>>,
+        voice: Option<Receiver<Conversation>>,
     ) -> Fallible<()> {
-        if self.active.is_some() || self.locked {
+        if self.active.is_some() || self.locked || self.voice_cleanup.is_some() {
             return Err("Waiting for confirmed cleanup.");
         }
         if self.launched && self.credential != catalog::Key::current(self.config.choice.service) {
@@ -1471,6 +1624,11 @@ impl App {
                 previous: None,
                 origin: Some(Origin {
                     window: target.clone(),
+                    context: if matches!(&job, Job::Task(_)) {
+                        self.prior_goal.clone()
+                    } else {
+                        String::new()
+                    },
                     plan: matches!(&job,Job::Task(s) if mode!=Mode::Local&&!config.text_only&&command::needs_plan(command::route(s),s)),
                     language: self.language,
                 }),
@@ -1497,13 +1655,7 @@ impl App {
             let core = coordinator();
             match job {
                 Job::Task(s) => work(ui, s),
-                Job::Voice(end) => {
-                    let (outcome, final_text) = crate::desktop::core_audio::listen_final(&ui, end);
-                    if let Some(s) = final_text {
-                        let _ = speech.try_send(s);
-                    }
-                    outcome
-                }
+                Job::Voice(tx) => crate::desktop::core_audio::conversation(&ui, tx),
                 other => {
                     if let Err(e) = core.begin(JobId(ui.number), ui.stop.clone()) {
                         return Outcome {
@@ -1527,7 +1679,7 @@ impl App {
                             let list = catalog::fetch(Some(config.choice.service), &ui.stop)?;
                             tx.send(list).map_err(|_| "Setup closed")
                         })(),
-                        Job::Readiness => config.check(&ui),
+                        Job::Readiness => config.check(&ui, &speech),
                         Job::Playback(s) => {
                             use windows::Win32::System::Com::*;
                             if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
@@ -1591,12 +1743,21 @@ impl App {
             return Ok(());
         }
         if self.active.is_some() {
-            self.stop();
+            if self.conversation.is_some() {
+                if let Some(p) = self.active.as_mut() {
+                    p.root.request_stop();
+                }
+                self.interrupted = true;
+                self.invalidate();
+            } else {
+                self.stop();
+            }
             self.next = Some(goal);
             return Ok(());
         }
         match intent {
             Intent::Clear => {
+                self.prior_goal.clear();
                 self.last.clear();
                 self.verified.clear();
                 self.recheck = None;
@@ -1624,22 +1785,16 @@ impl App {
             }
             _ => (),
         }
-        let folder = crate::desktop::folder::requested(&goal).is_some();
-        let plan = !folder && !self.config.text_only && command::needs_plan(intent, &goal);
-        let mode = if folder && intent == Intent::Inspect {
-            Mode::Local
-        } else if plan {
+        let plan = !self.config.text_only && command::needs_plan(intent, &goal);
+        let mode = if plan {
             Mode::Navigate
         } else {
             command::mode(intent)?
         };
-        let special = folder
-            || intent == Intent::Display
-            || (intent == Intent::Act && crate::desktop::notepad::requested(&goal));
-        if self.config.text_only && mode != Mode::Answer && !folder {
+        if self.config.text_only && mode != Mode::Answer {
             return Err("Text only. Open Settings to check vision and actions first.");
         }
-        let target = if !special && mode != Mode::Answer && (!plan || candidate().is_some()) {
+        let target = if mode != Mode::Answer && (!plan || candidate().is_some()) {
             let t = candidate().ok_or(WHY.get())?;
             if !self.restore(&t) {
                 return Err("Original target changed. Refocus the intended window.");
@@ -1681,7 +1836,17 @@ impl App {
         }
         text(self.bar.w, CONTEXT, "");
     }
+    fn stop_voice(&mut self) {
+        if let Some(c) = self.conversation.take() {
+            c.token().request_stop();
+            self.speech = false;
+            self.voice_cleanup = Some(std::thread::spawn(move || c.shutdown()));
+        }
+    }
     fn stop(&mut self) {
+        self.stop_voice();
+        self.prior_goal.clear();
+        self.interrupted = false;
         coordinator().stop();
         if self.after == Some(MIC) {
             self.after = None
@@ -1717,6 +1882,7 @@ impl App {
         });
         ACTIVE.set(false);
         if !outcome.safe || !p.guidance.released() {
+            self.stop_voice();
             self.locked = true;
             self.after = None;
             self.next = None;
@@ -1754,6 +1920,7 @@ impl App {
                 self.setup(&format!("{} models · Type to filter or enter an ID. Launch checks capabilities separately.",self.catalog.len()));
                 return Ok(());
             }
+            self.last = p.utterance.try_recv().unwrap_or_default();
             self.launched = true;
             self.cancel_motion();
             if let Some(c) = candidate() {
@@ -1763,6 +1930,21 @@ impl App {
                 let _ = ShowWindow(self.setup.w, SW_HIDE);
             }
             self.layout(false);
+            return Ok(());
+        }
+        if self.interrupted {
+            self.interrupted = false;
+            if t.contains("may have taken effect") {
+                self.next = None;
+                self.stop_voice();
+                self.result(&t);
+                return Ok(());
+            }
+            if let Some(goal) = self.next.take() {
+                return self.submit(goal);
+            }
+            self.layout(false);
+            text(self.bar.w, STATUS, "Interrupted · listening");
             return Ok(());
         }
         if p.stopping.is_some() || p.root.cancelled() {
@@ -1784,13 +1966,14 @@ impl App {
         } else if p.play {
             let last = self.last.clone();
             self.result(if t.is_empty() { &last } else { &t });
-        } else if p.voice.is_some() {
-            if let Ok(ref s) = p.utterance.try_recv() {
-                if command::route(s) == Intent::Clarify {
-                    text(self.bar.w, EDIT, s);
-                    return Err("Check the transcript before continuing.");
-                }
-                return self.submit(s.clone());
+        } else if let Some(voice) = p.voice {
+            if let Ok(c) = voice.try_recv() {
+                self.emergency.bind_voice(c.token());
+                self.conversation = Some(c);
+                self.speech = true;
+                self.layout(false);
+                text(self.bar.w, STATUS, "Listening · staged local speech");
+                return Ok(());
             }
             self.result(&t)
         } else {
@@ -1823,8 +2006,15 @@ impl App {
             } else {
                 t
             };
+            if coordinator().snapshot().1 == core_live::State::Completed && !p.goal.is_empty() {
+                self.prior_goal = p.goal.chars().take(360).collect();
+            }
             self.result(&report);
             if self.speech && coordinator().snapshot().1 == core_live::State::Completed {
+                if let Some(c) = self.conversation.as_mut() {
+                    c.say(&report);
+                    return Ok(());
+                }
                 self.start(Job::Playback(report), Mode::Local, None, None)?;
                 text(self.bar.w, CONTEXT, &self.last);
                 self.layout(true)
@@ -1840,17 +2030,89 @@ impl App {
         {
             return Ok(());
         }
+        if self.voice_cleanup.as_ref().is_some_and(|t| t.is_finished()) {
+            if !self.voice_cleanup.take().unwrap().join().unwrap_or(false) {
+                self.locked = true;
+                self.stop();
+                return Err("Audio cleanup unconfirmed. Work locked.");
+            }
+            if self.active.is_none() {
+                if let Some(n) = self.after.take() {
+                    return self.event(n);
+                }
+            }
+            if self.active.is_none() {
+                self.layout(false);
+            }
+        }
+        if self.launched
+            && self.credential != catalog::Key::current(self.config.choice.service)
+            && (self.conversation.is_some()
+                || coordinator().full()
+                || self.active.as_ref().is_some_and(|p| p.stopping.is_none()))
+        {
+            self.stop();
+            return Err("Credential changed. Access revoked. Open Settings.");
+        }
         if self.emergency.poll(false) {
             self.stop()
+        }
+        if let Some(turn) = self.conversation.as_mut().and_then(Conversation::poll) {
+            let b = self.bar.w;
+            match turn {
+                Turn::Off(reason) => {
+                    self.stop();
+                    text(b, STATUS, reason);
+                    self.result(reason);
+                    return Ok(());
+                }
+                Turn::Interrupt => {
+                    self.next = None;
+                    if self.active.is_some() {
+                        self.interrupted = true;
+                        self.invalidate();
+                    }
+                    text(b, STATUS, "Listening · interrupted");
+                }
+                Turn::Draft(s) => text(b, STATUS, &format!("Listening · {s}")),
+                Turn::Review(s) => {
+                    text(b, EDIT, &s);
+                    text(b, STATUS, "Unclear or overlapping speech · review draft");
+                }
+                Turn::Final(s) => {
+                    if command::route(&s) == Intent::Stop {
+                        self.stop();
+                        return Ok(());
+                    }
+                    if self.active.is_some() {
+                        self.next = Some(s);
+                        self.interrupted = true;
+                    } else {
+                        remember();
+                        return self.submit(s);
+                    }
+                }
+            }
         }
         if self.launched {
             if self.active.is_none() && unsafe { IsIconic(self.bar.w).as_bool() } {
                 return Ok(());
             }
-            unsafe { self.bar.hover() }
+            unsafe {
+                drag::poll(self.bar.w);
+                self.bar.hover();
+            }
         }
         let Some(p) = self.active.as_mut() else {
             if self.launched {
+                if self.result_until.is_some_and(|t| Instant::now() >= t)
+                    && !self.picking
+                    && unsafe { IsWindowVisible(control(self.bar.w, CLOSE)).as_bool() }
+                    && foreground() != id(self.bar.w)
+                {
+                    self.result_until = None;
+                    self.layout(false)
+                }
                 let h = unsafe { GetForegroundWindow() };
                 if !h.0.is_null()
                     && owner(id(h)) != unsafe { GetCurrentProcessId() }
@@ -1923,12 +2185,6 @@ impl App {
         while let Ok(m) = p.rx.try_recv() {
             match m {
                 Message::Status(s) => {
-                    if s.starts_with("Working")
-                        || s.starts_with("Checking editor")
-                        || s.starts_with("Switching")
-                    {
-                        p.sharing = false;
-                    }
                     if p.sharing && !s.starts_with("Sharing") {
                         text(b, STATUS, &format!("Sharing · {s}"))
                     } else {
@@ -1986,12 +2242,14 @@ impl App {
         }
         let response = if n == DENY {
             Decision::Deny
-        } else if n == SAMPLE {
-            if MASKS.with_borrow(Vec::is_empty) {
+        } else if matches!(n, SAMPLE | SHARE_DESKTOP) {
+            if n == SHARE_DESKTOP
+                && (!coordinator().desktop_wide() || !MASKS.with_borrow(Vec::is_empty))
+            {
                 text(
                     self.bar.w,
                     HINT,
-                    "Drag over a private area before enabling samples.",
+                    "Masks apply to this window only. Choose This window.",
                 );
                 return Ok(());
             }
@@ -1999,7 +2257,11 @@ impl App {
                 return Ok(());
             };
             self.active.as_mut().unwrap().sharing = true;
-            Decision::Sample(f)
+            if n == SHARE_DESKTOP {
+                Decision::DesktopSample(f)
+            } else {
+                Decision::Sample(f)
+            }
         } else {
             Decision::Allow(PREVIEW.take())
         };
@@ -2031,8 +2293,12 @@ impl App {
         match n {
             ACCESS => self.access(false)?,
             ADD if self.picking => self.access(true)?,
-            ASK | FULL if self.picking && self.active.is_none() => {
-                coordinator().select_windows(coordinator().windows(), n == FULL)?;
+            ASK | FULL | SELECTED if self.picking && self.active.is_none() => {
+                match n {
+                    FULL => coordinator().grant_desktop()?,
+                    SELECTED => coordinator().select_windows(coordinator().windows(), true)?,
+                    _ => coordinator().select_windows(coordinator().windows(), false)?,
+                }
                 self.layout(false)
             }
             REVOKE if self.launched => {
@@ -2078,6 +2344,11 @@ impl App {
                         return Ok(());
                     }
                 }
+                self.stop_voice();
+                if self.voice_cleanup.is_some() {
+                    self.after = Some(n);
+                    return Ok(());
+                }
                 if self.locked && n != EXIT {
                     return Err("Cleanup unconfirmed. Restart after manual recovery.");
                 }
@@ -2089,6 +2360,7 @@ impl App {
                 coordinator().new_session()?;
                 self.launched = false;
                 self.confirm = false;
+                self.prior_goal.clear();
                 self.last.clear();
                 self.verified.clear();
                 self.recheck = None;
@@ -2133,7 +2405,7 @@ impl App {
                     (SETTINGS, "Settings"),
                     (STOP, "Stop"),
                     (ACCESS, "Computer access…"),
-                    (REVOKE, "Revoke Full Permission"),
+                    (REVOKE, "Revoke access"),
                     (LANGUAGE, &lang),
                     (END, "End Session"),
                     (EXIT, "Exit"),
@@ -2247,9 +2519,10 @@ impl App {
                     _ => 12,
                 };
                 self.setup(&format!(
-                    "Request limits · {} per session, {} per UTC day. 6 per job.",
+                    "Request limits · {} per session, {} per UTC day. Up to {} per job.",
                     self.limit,
-                    self.limit * 3
+                    self.limit * 3,
+                    crate::desktop::session::MAX_TASK_CALLS.min(self.limit)
                 ));
             }
             LIMIT if self.launched && self.active.is_none() => self
@@ -2274,7 +2547,7 @@ impl App {
                     self.result("Review previous effects. Refocus the target before submitting again. Fresh permissions required.");
                 }
             }
-            LANGUAGE if self.active.is_none() => {
+            LANGUAGE if self.active.is_none() && self.conversation.is_none() => {
                 use voice::AsrLanguage::*;
                 self.language = match self.language {
                     Auto => Thai,
@@ -2287,7 +2560,7 @@ impl App {
                 ));
             }
             READ_ALOUD => self.speech = !self.speech,
-            ALLOW | DENY | SAMPLE => self.decide(n)?,
+            ALLOW | DENY | SAMPLE | SHARE_DESKTOP => self.decide(n)?,
             EDIT => {
                 let draft = get(b, EDIT);
                 if !draft.trim().is_empty() {
@@ -2297,16 +2570,15 @@ impl App {
                 }
             }
             MIC => {
-                if let Some(p) = &self.active {
-                    if let Some(f) = &p.voice {
-                        let _ = f.send(());
-                    } else {
-                        self.stop();
-                        self.after = Some(MIC)
-                    }
+                if self.conversation.is_some() {
+                    self.stop_voice();
+                    self.layout(false)
+                } else if self.active.is_some() {
+                    self.stop();
+                    self.after = Some(MIC)
                 } else {
                     let (tx, rx) = channel();
-                    self.start(Job::Voice(rx), Mode::Local, None, Some(tx))?;
+                    self.start(Job::Voice(tx), Mode::Local, None, Some(rx))?;
                 }
             }
             LAST if self.active.is_none() && !self.last.is_empty() => {
@@ -2322,10 +2594,12 @@ impl App {
         Ok(())
     }
 }
-pub(super) unsafe fn run() -> Fallible<bool> {
-    remember();
-    let display = GetForegroundWindow();
-    let instance: HINSTANCE = GetModuleHandleW(None).map_err(|_| "No module")?.into();
+#[cfg(test)]
+unsafe fn register_test_class(instance: HINSTANCE) {
+    static REGISTER: std::sync::Once = std::sync::Once::new();
+    REGISTER.call_once(|| register_class(instance).unwrap());
+}
+unsafe fn register_class(instance: HINSTANCE) -> Fallible<()> {
     let class = WNDCLASSW {
         lpfnWndProc: Some(window),
         hIcon: orbit_icon(instance, false),
@@ -2338,6 +2612,13 @@ pub(super) unsafe fn run() -> Fallible<bool> {
     if RegisterClassW(&class) == 0 {
         return Err("Could not register Orbit windows.");
     }
+    Ok(())
+}
+pub(super) unsafe fn run() -> Fallible<bool> {
+    remember();
+    let display = GetForegroundWindow();
+    let instance: HINSTANCE = GetModuleHandleW(None).map_err(|_| "No module")?.into();
+    register_class(instance)?;
     let setup = Surface::new(instance, false)?;
     let bar = Surface::new(instance, true)?;
     let w = setup.w;
@@ -2380,6 +2661,11 @@ pub(super) unsafe fn run() -> Fallible<bool> {
         .unwrap_or_default();
     send(w, SERVICE, CB_SETCURSEL, index, 0);
     let mut a = App {
+        conversation: None,
+        voice_cleanup: None,
+        interrupted: false,
+        prior_goal: String::new(),
+        result_until: None,
         language: voice::AsrLanguage::Auto,
         picking: false,
         credential: catalog::Key::current(SERVICES[index]),
@@ -2437,7 +2723,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
             a.event(RECALL)
         } else if m.message == EVENT && (m.hwnd == w || m.hwnd == b) {
             let n = m.wParam.0 as i32;
-            if matches!(n, ALLOW | DENY | SAMPLE) && m.lParam.0 != PROMPT.get() {
+            if matches!(n, ALLOW | DENY | SAMPLE | SHARE_DESKTOP) && m.lParam.0 != PROMPT.get() {
                 continue;
             }
             a.event(n)
@@ -2455,6 +2741,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
                 ACCESS
                     | REVOKE
                     | FULL
+                    | SELECTED
                     | ADD
                     | ASK
                     | FETCH
@@ -2466,6 +2753,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
                     | EXIT
                     | MIC
                     | SAMPLE
+                    | SHARE_DESKTOP
             ) {
                 a.event(id)
             } else if !a.launched && !a.confirm {

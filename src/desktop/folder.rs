@@ -1,102 +1,21 @@
 //! Optional read-only Explorer shortcut. Only the user supplies a local path.
 //! No model text, shell command, UNC paths, shortcuts or implicit directories.
-use super::{
-    control::Window,
-    core_live::{coordinator, Capability},
-    native::*,
-    worker::{Decision, JobUi},
-    Fallible,
-};
-use std::{
-    path::{Component, Path},
-    time::Duration,
-};
-use windows::Win32::{
-    System::SystemInformation::GetSystemWindowsDirectoryW,
-    UI::Accessibility::UIA_TabItemControlTypeId,
-};
-const BAD: &str =
-    "Use an absolute path to a disposable folder under the local temporary directory.";
+use super::{control::Window, worker::JobUi, Fallible};
+use std::path::Path;
+use windows::Win32::UI::Accessibility::UIA_TabItemControlTypeId;
 pub fn requested(goal: &str) -> Option<&str> {
     let (head, tail) = goal.split_once(':')?;
     let head = head.to_lowercase();
     (head.contains("pdf") && (head.contains("folder") || head.contains("โฟลเดอร์")))
         .then_some(tail.trim().trim_matches('"'))
 }
-fn check(path: &str) -> Fallible<()> {
-    let root = std::env::temp_dir();
-    let p = Path::new(path);
-    if !p.is_absolute()
-        || path.starts_with('\\')
-        || path.contains(['"', ',', '\n', '\r'])
-        || path[2..].contains(':')
-        || p.parent() != Some(root.as_path())
-        || !matches!(p.components().next_back(), Some(Component::Normal(_)))
-    {
-        return Err(BAD);
-    }
-    let meta = p.symlink_metadata().map_err(|_| BAD)?;
-    use std::os::windows::fs::MetadataExt;
-    if !meta.is_dir()
-        || meta.file_attributes() & 0x400 != 0
-        || p.canonicalize().map_err(|_| BAD)?.parent()
-            != Some(root.canonicalize().map_err(|_| BAD)?.as_path())
-    {
-        return Err(BAD);
+pub fn verify(w: &Window, ui: &JobUi, path: &str) -> Fallible<()> {
+    if address(w, ui)? != Path::new(path) {
+        return Err("Explorer address mismatch.");
     }
     Ok(())
 }
-pub fn open(ui: &JobUi, path: &str) -> Fallible<Window> {
-    let core = coordinator();
-    if core.full() {
-        return Err(
-            "Opening another folder expands scope. Revoke or focus the selected Explorer window.",
-        );
-    }
-    check(path)?;
-    let s = core.current()?;
-    let prompt=format!("Open this disposable folder in Explorer and verify its address locally?\r\n{path}\r\nNo files will be opened.");
-    let decision = core.request(s, Capability::Control, || ui.ask(prompt, None, None))?;
-    if !matches!(decision, Decision::Allow(None)) {
-        return Err("Folder launch declined.");
-    }
-    focused(ui.orbit)?;
-    let activity = super::control::interaction()?;
-    let mut buf = [0u16; 1024];
-    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
-    if n == 0 || n >= buf.len() {
-        return Err(BAD);
-    }
-    let exe = std::path::PathBuf::from(String::from_utf16(&buf[..n]).map_err(|_| BAD)?)
-        .join("explorer.exe");
-    check(path)?;
-    ui.stop.check()?;
-    let mut process = std::process::Command::new(exe)
-        .args(["/n,", path])
-        .spawn()
-        .map_err(|_| "Windows declined Explorer launch.")?;
-    for _ in 0..30 {
-        std::thread::sleep(Duration::from_millis(100));
-        ui.stop.check()?;
-        let _ = process.try_wait();
-        if super::control::interaction()? != activity {
-            return Err("User took over during Explorer launch.");
-        }
-        if foreground() == ui.orbit || foreground().0 == 0 {
-            continue;
-        }
-        if let Ok(w) = Window::bind() {
-            if !w.path.ends_with("\\explorer.exe") {
-                return Err("Unexpected foreground during launch.");
-            }
-            if verify(&w, ui, path).is_ok() {
-                return Ok(w);
-            }
-        }
-    }
-    Err("Explorer address unverified. Focus the unmaximized folder and ask again.")
-}
-pub fn verify(w: &Window, ui: &JobUi, path: &str) -> Fallible<()> {
+pub fn address(w: &Window, ui: &JobUi) -> Fallible<std::path::PathBuf> {
     use windows::{
         core::Interface,
         Win32::{
@@ -120,7 +39,7 @@ pub fn verify(w: &Window, ui: &JobUi, path: &str) -> Fallible<()> {
         if !(1..=128).contains(&count) {
             return Err(CHANGED);
         }
-        let mut matched = false;
+        let mut matched = None;
         for i in 0..count {
             ui.stop.check()?;
             let Ok(browser) = shell
@@ -133,22 +52,122 @@ pub fn verify(w: &Window, ui: &JobUi, path: &str) -> Fallible<()> {
                 continue;
             }
             w.current(&ui.stop)?;
-            if matched {
+            if matched.is_some() {
                 return Err(CHANGED);
             }
             let location = browser.LocationURL().map_err(|_| CHANGED)?.to_string();
             let url = reqwest::Url::parse(&location).map_err(|_| CHANGED)?;
-            if url.scheme() != "file"
-                || url.host_str().is_some()
-                || url.to_file_path().map_err(|_| CHANGED)? != Path::new(path)
-            {
+            if url.scheme() != "file" || url.host_str().is_some() {
                 return Err(CHANGED);
             }
-            matched = true;
+            let dir = url.to_file_path().map_err(|_| CHANGED)?;
+            if !dir.is_absolute() || dir.starts_with(r"\\") || dir.parent().is_none() {
+                return Err(CHANGED);
+            }
+            matched = Some(dir);
         }
-        if !matched {
-            return Err(CHANGED);
+        w.current(&ui.stop)?;
+        matched.ok_or(CHANGED)
+    }
+}
+
+pub fn safe_name(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    !s.is_empty()
+        && s.trim() == s
+        && s.len() <= 100
+        && s.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') || ('ก'..='๙').contains(&c)
+        })
+        && !matches!(lower.as_str(), "aux" | "prn" | "nul" | "con")
+        && !lower.starts_with("com")
+        && !lower.starts_with("lpt")
+}
+
+// Ctrl+Shift+N is the Explorer New Folder accelerator. Only type into the
+// resulting in-place rename edit after checking its identity and selection.
+pub fn create(
+    w: &Window,
+    ui: &JobUi,
+    activity: u32,
+    dir: &Path,
+    name: &str,
+) -> Fallible<(Window, u32)> {
+    use super::control::{class, interaction, send};
+    use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+    const BAD:&str="New folder unconfirmed. A default or partial folder may exist. Inspect Explorer before retrying.";
+    if !w.app_matches("explorer") || !safe_name(name) || address(w, ui)? != dir {
+        return Err(BAD);
+    }
+    let list = w.inventory(&ui.stop, false, 512)?;
+    if !list.complete || list.items.iter().any(|n| n.name.eq_ignore_ascii_case(name)) {
+        return Err(BAD);
+    }
+    let base = super::gui::shortcut(w, ui, activity, &[VK_CONTROL, VK_SHIFT, VK_N])?;
+    let mut typed = false;
+    for _ in 0..40 {
+        ui.stop.check()?;
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        if interaction()? != base {
+            return Err("User activity during new folder creation. Check Explorer.");
+        }
+        let now = Window::bind()?;
+        if now.root != w.root || now.pid != w.pid || now.rect != w.rect || now.layout != w.layout {
+            return Err("Unexpected window after requesting a folder.");
+        }
+        if !typed && now.edit != w.edit && class(now.edit) == "edit" {
+            now.inspect(&ui.stop)?;
+            let original = now.read()?;
+            if !(original.starts_with("New folder") || original.starts_with("โฟลเดอร์ใหม่"))
+                || send(now.edit, 0xb0, 0, 0)? != original.encode_utf16().count() << 16
+                || address(&now, ui)? != dir
+            {
+                return Err("New folder rename selection or address not confirmed.");
+            }
+            for code in name.encode_utf16() {
+                now.current(&ui.stop)?;
+                if interaction()? != base {
+                    return Err("User activity during new folder creation. Check Explorer.");
+                }
+                send(now.edit, WM_CHAR, code.into(), 1)?;
+            }
+            now.current(&ui.stop)?;
+            if now.read()? != name || interaction()? != base {
+                return Err(BAD);
+            }
+            let sent = unsafe {
+                PostMessageW(
+                    Some(super::native::handle(now.edit)),
+                    WM_KEYDOWN,
+                    windows::Win32::Foundation::WPARAM(13),
+                    windows::Win32::Foundation::LPARAM(1),
+                )
+            };
+            sent.map_err(|_| BAD)?;
+            typed = true;
+        } else if typed && class(now.edit) != "edit" && address(&now, ui)? == dir {
+            let after = now.inventory(&ui.stop, false, 512)?;
+            if after.complete
+                && after
+                    .items
+                    .iter()
+                    .filter(|v| v.name == name && !v.offscreen)
+                    .count()
+                    == 1
+                && interaction()? == base
+            {
+                return Ok((now, base));
+            }
         }
     }
-    w.current(&ui.stop)
+    Err(BAD)
+}
+#[test]
+fn no_paths_devices_or_injected_keys() {
+    for s in [
+        "..", "CON", "prn", "a\\b", "C:", "file.lnk", "\n", "a/b", "LPT2", "  ",
+    ] {
+        assert!(!safe_name(s))
+    }
+    assert!(safe_name("ทดสอบ 14"));
 }

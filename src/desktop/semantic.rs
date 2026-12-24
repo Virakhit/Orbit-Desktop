@@ -25,6 +25,7 @@ struct Node {
     bounds: Rect,
     focused: bool,
     selected: bool,
+    local_value: Option<String>,
 }
 impl Node {
     fn center(&self) -> (i32, i32) {
@@ -129,6 +130,12 @@ pub fn observe(w: &Window, stop: &StopToken) -> Fallible<View> {
             bounds.x -= w.rect.x;
             bounds.y -= w.rect.y;
             let name = e.CurrentName().map_err(|_| BAD)?.to_string();
+            if name.to_lowercase().contains("sk-proj-")
+                || name.contains("-----BEGIN PRIVATE KEY")
+                || name.to_lowercase().contains("bearer ")
+            {
+                return Err("Possible credential in visible UI. Sharing blocked.");
+            }
             if !safe_text(&name)
                 || name.contains(['\r', '\n'])
                 || name.len() > 160
@@ -150,6 +157,11 @@ pub fn observe(w: &Window, stop: &StopToken) -> Fallible<View> {
                     bounds,
                     focused,
                     selected,
+                    local_value: if browser && role == "edit" {
+                        Some(read_value(&e)?)
+                    } else {
+                        None
+                    },
                 },
                 e,
             ));
@@ -192,10 +204,13 @@ impl View {
             .iter()
             .filter(|(n, _)| n.name == name && n.center() == (p.x, p.y));
         let pair = choices.next().ok_or(BAD)?;
-        if choices.next().is_some() || self.origin.is_none() {
+        if choices.next().is_some() {
             return Err(BAD);
         }
         Ok(pair)
+    }
+    pub fn has_center(&self, p: &Step) -> bool {
+        self.resolve(p).is_ok()
     }
     pub fn check(&self, p: &Step, goal: &str, preview: &ScreenFrame) -> Fallible<bool> {
         let (n, e) = self.resolve(p)?;
@@ -233,6 +248,20 @@ impl View {
         {
             return Err("Sensitive control. Review manually. No input sent.");
         }
+        if self.origin.is_none() {
+            return match p.operation {
+                Op::Select if matches!(n.role, "item" | "tab") && !n.selected => {
+                    Ok(n.role == "tab")
+                }
+                Op::Invoke
+                    if matches!(n.name.as_str(), "Display" | "จอแสดงผล" | "การแสดงผล")
+                        && super::settings::Target::identify().is_ok() =>
+                {
+                    Ok(true)
+                }
+                _ => Err(BAD),
+            };
+        }
         match p.operation {
             Op::Focus if n.role == "edit" && !n.focused => Ok(true),
             Op::Fill if n.role == "edit" && goal.contains(value) && read_value(e)?.is_empty() => {
@@ -267,6 +296,43 @@ impl View {
             return Err(BAD);
         }
         let (_, e) = fresh.resolve(p)?;
+        let hit = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
+                windows::Win32::Foundation::POINT {
+                    x: w.rect.x + p.x,
+                    y: w.rect.y + p.y,
+                },
+            )
+        };
+        if unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                hit,
+                windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+            )
+        } != handle(w.root)
+        {
+            return Err(BAD);
+        }
+        if self.origin.is_none() && p.operation == Op::Invoke {
+            let target = super::settings::Target::identify()?;
+            let (row, button) = Automation::new()?.read(&target, super::settings::Page::System)?;
+            if !row.area.contains(orbit_desktop::screen::Point {
+                x: w.rect.x + p.x,
+                y: w.rect.y + p.y,
+            }) {
+                return Err(BAD);
+            }
+            let invoke = unsafe {
+                button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            }
+            .map_err(|_| BAD)?;
+            w.current(stop)?;
+            if interaction()? != activity {
+                return Err(BAD);
+            }
+            stop.check()?;
+            return unsafe { invoke.Invoke() }.map_err(|_| EFFECT);
+        }
         let value = p.text.lines().nth(1).unwrap_or("");
         if p.operation == Op::Fill && !read_value(e)?.is_empty() {
             return Err(BAD);
@@ -278,6 +344,14 @@ impl View {
         stop.check()?;
         unsafe {
             match p.operation {
+                Op::Select => e
+                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                        UIA_SelectionItemPatternId,
+                    )
+                    .and_then(|item| {
+                        stop.check().map_err(|_| windows::core::Error::empty())?;
+                        item.Select()
+                    }),
                 Op::Invoke => e
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
                     .and_then(|button| {
@@ -308,7 +382,7 @@ impl View {
             std::thread::sleep(std::time::Duration::from_millis(90));
             let current = Window::bind()?;
             let mut expected_window = w.clone();
-            if matches!(p.operation, Op::Fill | Op::Focus) {
+            if matches!(p.operation, Op::Fill | Op::Focus | Op::Select) || self.origin.is_none() {
                 expected_window.edit = current.edit;
             }
             if current != expected_window || interaction()? != activity {
@@ -320,6 +394,23 @@ impl View {
             }
             let expected = p.text.lines().nth(1).unwrap_or("");
             let ok = match p.operation {
+                Op::Select => {
+                    next.nodes
+                        .iter()
+                        .filter(|(n, _)| {
+                            n.name == p.text
+                                && n.role == self.resolve(p).map(|(v, _)| v.role).unwrap_or("")
+                                && n.selected
+                        })
+                        .count()
+                        == 1
+                }
+                Op::Invoke if self.origin.is_none() => Automation::new()?
+                    .read(
+                        &super::settings::Target::identify()?,
+                        super::settings::Page::Display,
+                    )
+                    .is_ok(),
                 Op::Invoke => next.nodes.iter().any(|(n, _)| n.name == expected),
                 Op::Fill => {
                     (current.edit == w.edit || next.resolve(p)?.0.focused)

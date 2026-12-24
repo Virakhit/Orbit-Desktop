@@ -12,10 +12,14 @@ use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 struct Gate {
     pending: bool,
     job: Option<StopToken>,
+    voice: Option<StopToken>,
 }
 impl Gate {
     fn interrupt(&mut self) {
         self.pending = true;
+        if let Some(v) = self.voice.take() {
+            v.request_stop()
+        }
         if let Some(token) = &self.job {
             token.request_stop();
         }
@@ -92,6 +96,14 @@ impl Emergency {
             .send(Command::Register(alternate, tx))
             .is_ok()
             && rx.recv().unwrap_or(false)
+    }
+    pub fn bind_voice(&self, v: StopToken) {
+        let mut g = self.gate.lock().unwrap();
+        if g.pending {
+            v.request_stop()
+        } else {
+            g.voice = Some(v)
+        }
     }
     pub fn arm(&self, job: StopToken) -> bool {
         let mut g = self.gate.lock().unwrap();

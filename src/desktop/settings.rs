@@ -8,9 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{BOOL, HSTRING, PWSTR},
-    Foundation::Uri,
-    System::Launcher,
+    core::{BOOL, PWSTR},
     Win32::{
         Foundation::*,
         System::{Com::*, SystemInformation::GetSystemWindowsDirectoryW, Threading::*},
@@ -147,42 +145,9 @@ impl Target {
 }
 
 pub fn launch(orbit: WindowId, stop: &StopToken) -> Fallible<Target> {
-    let original = topology()?;
-    focused(orbit)?;
-    if owner(orbit) != unsafe { GetCurrentProcessId() } {
-        return Err("Wrong launcher");
-    }
+    let _ = orbit;
     stop.check()?;
-    let uri = Uri::CreateUri(&HSTRING::from("ms-settings:system"))
-        .map_err(|_| "Settings URI unavailable")?;
-    stop.check()?;
-    let op = Launcher::LaunchUriAsync(&uri).map_err(|_| "Windows declined the Settings launch")?;
-    while op.Status().is_ok_and(|status| status.0 == 0) {
-        if stop.cancelled() {
-            let _ = op.Cancel();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let activated = op.join();
-    stop.check()?;
-    if !activated.unwrap_or(false) {
-        return Err("Windows could not open Settings");
-    }
-    for _ in 0..80 {
-        stop.check()?;
-        if let Ok(t) = Target::identify() {
-            if t.layout != original {
-                return Err(CHANGED);
-            }
-            std::thread::sleep(Duration::from_millis(350));
-            if t.check().is_ok() {
-                return Ok(t);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Err("Settings did not become the focused target. Run again.")
+    Target::identify().map_err(|_| "Focus Settings first. No program or URI launched.")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
