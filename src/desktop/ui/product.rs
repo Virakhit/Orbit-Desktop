@@ -2386,6 +2386,7 @@ impl App {
                 self.layout(false)
             }
             REVOKE if self.launched => {
+                super::super::perf::event("revoke");
                 coordinator().revoke();
                 self.stop();
                 if self.active.is_none() {
@@ -2397,6 +2398,7 @@ impl App {
             }
             RESTORED if self.launched && self.active.is_none() => self.animate(Transition::Show),
             STOP => {
+                super::super::perf::event("stop");
                 if self.confirm {
                     self.confirm = false;
                     self.setup("Checks declined.")

@@ -823,13 +823,23 @@ impl<'a> Driver<'a> {
             ledger: DeliveryLedger::new(),
         }
     }
-    fn dispatch(&self, msg: u32, key: usize, value: isize) -> Fallible<()> {
+    fn before_input(&self) -> Fallible<()> {
         self.window.current(self.stop)?;
         if interaction()? != self.intervention {
             return Err(CHANGED);
         }
-        self.stop.check()?;
+        self.stop.check()
+    }
+    fn dispatch(&self, msg: u32, key: usize, value: isize) -> Fallible<()> {
+        self.before_input()?;
         send(self.window.edit, msg, key, value).map(|_| ())
+    }
+    fn press(&mut self, down: (u32, usize, isize), up: (u32, usize, isize)) -> Fallible<()> {
+        self.before_input()?;
+        // A rejected press has no release. Once sent, even a timeout may
+        // have delivered the press, so keep its release until acknowledged.
+        self.held.push(up);
+        send(self.window.edit, down.0, down.1, down.2).map(|_| ())
     }
     pub fn release(&mut self) -> Fallible<()> {
         while let Some(&(msg, k, v)) = self.held.last() {
@@ -842,6 +852,7 @@ impl<'a> Driver<'a> {
             }
             send(w.edit, msg, k, v)?;
             self.held.pop();
+            super::perf::event("released");
         }
         Ok(())
     }
@@ -866,8 +877,9 @@ impl<'a> Driver<'a> {
             Err(UNKNOWN)
         }
     }
-    pub fn input(&mut self, p: &Step, goal: &str) -> Fallible<()> {
-        self.intervention = interaction()?;
+    pub fn input(&mut self, p: &Step, goal: &str, activity: u32) -> Fallible<()> {
+        // Preserve activity from before cursor motion and final validation.
+        self.intervention = activity;
         self.input_from_baseline(p, goal)
     }
     /// Continue only an exact, previously approved edit, with no global keystrokes.
@@ -915,8 +927,7 @@ impl<'a> Driver<'a> {
             self.stop.check()?;
             w.point(x, y)?;
         }
-        self.held.push((WM_LBUTTONUP, 0, start));
-        self.dispatch(WM_LBUTTONDOWN, 1, start)?;
+        self.press((WM_LBUTTONDOWN, 1, start), (WM_LBUTTONUP, 0, start))?;
         for (x, y) in path {
             self.stop.check()?;
             w.current(self.stop)?;
@@ -1001,14 +1012,12 @@ impl<'a> Driver<'a> {
                     }
                     _ => return Err(LIMITED),
                 };
-                self.held.push((WM_KEYUP, key, 0xc0000001));
-                self.dispatch(WM_KEYDOWN, key, 1)?;
+                self.press((WM_KEYDOWN, key, 1), (WM_KEYUP, key, 0xc0000001))?;
                 self.release()?;
             }
             Op::RightClick => {
                 let a = w.point(p.x, p.y)?;
-                self.held.push((WM_RBUTTONUP, 0, a));
-                self.dispatch(WM_RBUTTONDOWN, 2, a)?;
+                self.press((WM_RBUTTONDOWN, 2, a), (WM_RBUTTONUP, 0, a))?;
                 self.release()?;
             }
             Op::Scroll | Op::Click | Op::DoubleClick | Op::Drag | Op::Move => {
@@ -1025,16 +1034,12 @@ impl<'a> Driver<'a> {
                     a
                 };
                 for i in 0..if p.operation == Op::DoubleClick { 2 } else { 1 } {
-                    self.held.push((WM_LBUTTONUP, 0, b));
-                    self.dispatch(
-                        if i == 0 {
-                            WM_LBUTTONDOWN
-                        } else {
-                            WM_LBUTTONDBLCLK
-                        },
-                        1,
-                        a,
-                    )?;
+                    let down = if i == 0 {
+                        WM_LBUTTONDOWN
+                    } else {
+                        WM_LBUTTONDBLCLK
+                    };
+                    self.press((down, 1, a), (WM_LBUTTONUP, 0, b))?;
                     if a != b {
                         self.dispatch(WM_MOUSEMOVE, 1, b)?
                     }
@@ -1060,6 +1065,7 @@ impl<'a> Driver<'a> {
     pub fn perform(
         &mut self,
         observation: ObservationRevision,
+        activity: u32,
         action: &DesktopAction,
     ) -> DispatchReport {
         if validate_desktop_action(action).is_err() {
@@ -1094,7 +1100,10 @@ impl<'a> Driver<'a> {
         let Ok(before_tick) = interaction() else {
             return DispatchReport::blocked(observation, DispatchBlock::Unknown);
         };
-        self.intervention = before_tick;
+        if before_tick != activity {
+            return DispatchReport::blocked(observation, DispatchBlock::UserActivity);
+        }
+        self.intervention = activity;
         let scroll_before = if matches!(action, DesktopAction::Scroll { .. }) {
             send(w.edit, 0x00CE, 0, 0).ok()
         } else {
@@ -1289,7 +1298,7 @@ impl Drop for Driver<'_> {
 }
 
 #[cfg(test)]
-mod v2_control_tests {
+pub(super) mod v2_control_tests {
     use super::*;
     use orbit_desktop::input::KeyName;
 
@@ -1317,6 +1326,61 @@ mod v2_control_tests {
 
     fn revision(value: u64) -> ObservationRevision {
         ObservationRevision(value)
+    }
+
+    pub(in crate::desktop) unsafe fn check_cancelled_capture(root: HWND, edit: HWND) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+        let mut window = synthetic_window("fixture.exe");
+        window.root = id(root);
+        window.edit = id(edit);
+        window.pid = GetCurrentProcessId();
+        window.born = identity(window.pid).unwrap().1;
+        let stop = StopToken::default();
+        let mut driver = Driver::new(&window, &stop);
+        let stale = interaction().unwrap().wrapping_sub(1);
+        let refused = driver.perform(
+            revision(1),
+            stale,
+            &DesktopAction::TypeText {
+                text: "fixture".into(),
+            },
+        );
+        assert_eq!(refused.block, Some(DispatchBlock::UserActivity));
+        assert!(!refused.dispatched && driver.ledger.is_empty());
+        // Seed a held button locally. The real foreground gate must
+        // never accept this desktop as a live action target.
+        assert!(GetCapture().is_invalid());
+        send(window.edit, WM_LBUTTONDOWN, 1, 0x50005).unwrap();
+        assert_eq!(GetCapture(), edit);
+        driver.held.push((WM_LBUTTONUP, 0, 0x50005));
+        stop.request_stop();
+        assert!(driver.dispatch(WM_MOUSEMOVE, 1, 0x50028).is_err());
+        driver.release().unwrap();
+        assert!(GetCapture().is_invalid());
+        assert!(driver.held.is_empty());
+        driver.release().unwrap();
+        eprintln!(
+            "stale typing refused; cancelled motion refused; EDIT capture held then released"
+        );
+    }
+
+    #[test]
+    fn cancelled_press_never_queues_an_unmatched_release() {
+        let mut window = synthetic_window("fixture.exe");
+        window.edit = WindowId(0);
+        let stop = StopToken::default();
+        stop.request_stop();
+        let mut driver = Driver::new(&window, &stop);
+        for (down, up) in [
+            (WM_LBUTTONDOWN, WM_LBUTTONUP),
+            (WM_LBUTTONDBLCLK, WM_LBUTTONUP),
+            (WM_RBUTTONDOWN, WM_RBUTTONUP),
+            (WM_KEYDOWN, WM_KEYUP),
+        ] {
+            assert!(driver.press((down, 1, 0), (up, 0, 0)).is_err());
+            assert!(driver.held.is_empty());
+            driver.release().unwrap();
+        }
     }
 
     #[test]
@@ -1501,6 +1565,7 @@ mod v2_control_tests {
 
         let invalid = driver.perform(
             revision(1),
+            0,
             &DesktopAction::PressKey {
                 key: KeyName("bad key".into()),
                 modifiers: vec![],
@@ -1512,6 +1577,7 @@ mod v2_control_tests {
 
         let right = driver.perform(
             revision(1),
+            0,
             &DesktopAction::Click {
                 at: Point::new(150, 180),
                 button: MouseButton::Right,
@@ -1523,6 +1589,7 @@ mod v2_control_tests {
 
         let outside = driver.perform(
             revision(1),
+            0,
             &DesktopAction::MovePointer {
                 at: Point::new(50, 50),
             },
@@ -1533,6 +1600,7 @@ mod v2_control_tests {
         stop.request_stop();
         let stopped = driver.perform(
             revision(1),
+            0,
             &DesktopAction::MovePointer {
                 at: Point::new(150, 180),
             },

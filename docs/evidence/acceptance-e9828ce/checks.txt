@@ -1,0 +1,94 @@
+2026-12-24 local | Windows 11 Home 26300.10251 x64 | one 1920x1080 display | 96 DPI
+WinSta0 / Default | input desktop Default | WTS 1 Active | console 1 | protocol 0 | remote session 0 | remote control 0
+parent process Medium S-1-16-8192 | shell, DWM and winlogon session 1
+base e9828ce220ad5605bc83b9ffec0b91a3ef5ea2b6 + uncommitted changes
+SHA-256 source.sha256 b816caba993593e754ed3ee2e3417014f6a525b5e4f98afb5211d54ba55e856b
+SHA-256 release/orbit-desktop.exe 7e7d0b2dc5e786063b0b02881c5c8c9bdfd6d4fc374f6880a267ddd57bd2ed9b
+SHA-256 LocalAppData launch copy 7e7d0b2dc5e786063b0b02881c5c8c9bdfd6d4fc374f6880a267ddd57bd2ed9b
+rustc 1.100.1 (20ddd0171 2026-11-25) | x86_64-pc-windows-msvc
+CARGO_TARGET_DIR target/acceptance-e9828ce, process TEMP and TMP under its tmp subdirectory
+Command exit codes
+0 fmt --all -- --check
+0 test --release --locked --offline --all-features
+0 build --release --locked --offline
+0 clippy --locked --offline --release --all-targets --all-features -- -D warnings
+0 test --locked --offline --all-features
+
+Local foreground-only calibration, owner cue issued
+foreground_samples 0 elapsed_ms 60000 pass False
+
+Production Setup, fresh preferences, no Allow
+release 7e7d0b2dc5e786063b0b02881c5c8c9bdfd6d4fc374f6880a267ddd57bd2ed9b session 1 IL 8192 normal user desktop
+Setup alone, OpenAI Standard default, Fetch visible True
+Terra Medium Standard preflight notice correct, decline nothing sent True
+Terra Medium Fast preflight notice correct, decline nothing sent True
+unsupported Fast rejected before Allow
+exit 0
+
+Red regression extracted before fixing press admission
+cancelled_press_never_queues_an_unmatched_release
+assertion failed: driver.held.is_empty()
+
+debug | regular suites followed by doctest
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 126 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+release-final | regular suites followed by doctest
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 126 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+Selected regression names
+test desktop::control::v2_control_tests::cancelled_press_never_queues_an_unmatched_release ... ok
+test desktop::core_live::tests::cleanup_release_failure_locks_queue_even_after_stop ... ok
+test desktop::core_live::tests::stale_observation_or_epoch_loses_authority ... ok
+test desktop::core_live::tests::hook_token_fences_work_before_takeover_is_published ... ok
+test desktop::core_live::tests::takeover_during_call_preserves_uncertainty_and_prevents_retry ... ok
+test desktop::gui::receipt::hardware_and_foreign_injection_always_interrupt ... ok
+test cancel_before_send_during_stream_and_callback_rejection_drop_late_results ... ok
+
+Selected ignored release checks, byte-matched test copy in LocalAppData, serial, disposable cwd
+test binary 654235ebeab63e0aa7ebd5bb4dddf61e2b872b868fc4386854098500bacd0533
+
+running 7 tests
+test desktop::core_live::tests::three_frames_one_grant_then_revoke ... One grant, decoded PNG sentinels [1, 2, 3], no post-revoke admission or late result.
+ok
+test desktop::marks::cursor_fixture::isolated_drag ... native EDIT x=36 y=36 selected=0
+native EDIT x=163 y=36 selected=13
+native EDIT x=290 y=36 selected=28
+stale typing refused; cancelled motion refused; EDIT capture held then released
+ok
+test desktop::services::binding_rotation_and_delivery_fence ... ok
+test desktop::services::tests::mock_cancel_in_flight ... ok
+test desktop::services::tests::mock_stream_cancel_in_flight ... ok
+test desktop::ui::product::drag::tests::native_bar_drag ... dpi=96 start=799 right=879 left=719 top=12
+ok
+test desktop::ui::product::glass::tests::native_setup_fields ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 132 filtered out; finished in 1.30s
+
+Three serial repeats
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 132 filtered out; finished in 1.29s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 132 filtered out; finished in 1.28s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 132 filtered out; finished in 1.28s

@@ -73,6 +73,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
     let c = &r.choice;
     let key = binding::key(c, stamp);
     let mut usage = Usage::desktop_task();
+    super::perf::epoch(stamp.epoch);
     let _takeover = if matches!(r.mode, Mode::Navigate | Mode::Inspect | Mode::Guide) {
         Some(super::gui::receipt::Guard::start(&ui.stop)?)
     } else {
@@ -381,6 +382,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                                         core.gate(current, &binding::key(c, current), r.mode)?;
                                         core.capture(current, &core_native::desktop(&w, token)?)?;
                                         token.check()?;
+                                        super::perf::event("image ready");
                                         ready.store(true, Ordering::Release);
                                         Ok(())
                                     })
@@ -449,6 +451,7 @@ pub(super) fn capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen:
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
                 .ok()
                 .map_err(|_| "Capture COM unavailable")?;
+            super::perf::admitted(super::perf::Admission::Capture);
             let result = core_native::observe_window(w, token);
             unsafe { CoUninitialize() };
             result
@@ -1204,7 +1207,7 @@ pub(super) fn visual(
                     if p.operation == Op::Drag {
                         driver.drag(&p, activity, &cursor)
                     } else {
-                        core_native::input(driver, stamp, &p, goal)
+                        core_native::input(driver, stamp, &p, goal, activity)
                     }
                 });
                 if !(0..3).any(|_| driver.release().is_ok()) {
@@ -1521,7 +1524,7 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         return Err("User activity. Action cancelled.");
     }
     core.dispatch(grant, &step, &current, || {
-        core_native::input(d, stamp, &p, authority)
+        core_native::input(d, stamp, &p, authority, activity)
     })?;
     w.current(stop)?;
     if w.read()? != p.text {

@@ -21,7 +21,7 @@ const FAILED: &str =
 // Hooks never suppress input. Approval UI suspends only the job watcher.
 pub(super) mod receipt {
     use super::*;
-    use std::{cell::Cell, sync::mpsc, thread};
+    use std::{cell::Cell, sync::mpsc, thread, time::Instant};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     thread_local! {static FOREIGN:Cell<bool>=const{Cell::new(false)};
         static OURS:Cell<usize>=const{Cell::new(0)};
@@ -38,6 +38,8 @@ pub(super) mod receipt {
         // Job owner only. Approval responses are expected interactions.
         static OWNER:std::cell::RefCell<Option<Arc<AtomicBool>>>=const{std::cell::RefCell::new(None)};
         static ENTER_HELD:Cell<bool>=const{Cell::new(false)};
+        // First intervention only. Publish after unhooking, never lock in a callback.
+        static CUTOFF:Cell<Option<(&'static str,Instant,Instant)>>=const{Cell::new(None)};
     }
     pub struct Approval(Option<Arc<AtomicBool>>);
     impl Drop for Approval {
@@ -57,13 +59,17 @@ pub(super) mod receipt {
     fn own(injected: bool, extra: usize, tag: usize) -> bool {
         injected && tag != 0 && extra == tag
     }
-    fn foreign() {
+    fn foreign(origin: &'static str) {
         WATCH.with_borrow(|watch| {
             if let Some((token, paused)) = watch {
                 if paused.load(Ordering::Acquire) {
                     return;
                 }
+                let entered = Instant::now();
                 token.request_stop();
+                if !FOREIGN.get() {
+                    CUTOFF.set(Some((origin, entered, Instant::now())));
+                }
             }
             FOREIGN.set(true)
         })
@@ -82,6 +88,7 @@ pub(super) mod receipt {
             let paused = Arc::new(AtomicBool::new(false));
             let tag = tag(interaction()?);
             let monitor = Monitor::watch(tag, Some((stop.clone(), paused.clone())))?;
+            super::super::perf::event("watch armed");
             OWNER.replace(Some(paused));
             TAG.set(tag);
             Ok(Self(Some(monitor)))
@@ -96,6 +103,7 @@ pub(super) mod receipt {
                 if !matches!(monitor.join.take().unwrap().join(), Ok((false, _))) {
                     super::super::core_live::coordinator().takeover();
                 }
+                super::super::perf::event("watch retired");
             }
         }
     }
@@ -108,11 +116,16 @@ pub(super) mod receipt {
         let stop = StopToken::default();
         let paused = Arc::new(AtomicBool::new(true));
         WATCH.replace(Some((stop.clone(), paused.clone())));
-        foreign();
+        foreign("test");
         assert!(!stop.cancelled());
+        assert!(CUTOFF.get().is_none());
         paused.store(false, Ordering::Release);
-        foreign();
+        foreign("test");
         assert!(stop.cancelled());
+        let (kind, start, end) = CUTOFF.take().unwrap();
+        assert_eq!(kind, "test");
+        assert!(start <= end);
+        FOREIGN.set(false);
         WATCH.take();
     }
     unsafe extern "system" fn key(n: i32, k: WPARAM, l: LPARAM) -> LRESULT {
@@ -126,7 +139,11 @@ pub(super) mod receipt {
                     && e.flags.contains(LLKHF_UP)
                     && ENTER_HELD.replace(false))
                 {
-                    foreign()
+                    foreign(if e.flags.contains(LLKHF_INJECTED) {
+                        "foreign injected keyboard"
+                    } else {
+                        "unflagged keyboard"
+                    })
                 }
             }
         }
@@ -135,7 +152,12 @@ pub(super) mod receipt {
     unsafe extern "system" fn mouse(n: i32, k: WPARAM, l: LPARAM) -> LRESULT {
         if n >= 0 {
             // Current Orbit pointer operations are HWND messages, never global injection.
-            foreign()
+            let e = &*(l.0 as *const MSLLHOOKSTRUCT);
+            foreign(if e.flags & LLMHF_INJECTED != 0 {
+                "foreign injected pointer"
+            } else {
+                "unflagged pointer"
+            })
         }
         CallNextHookEx(None, n, k, l)
     }
@@ -170,6 +192,10 @@ pub(super) mod receipt {
                 let _ = PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE);
                 let _ = UnhookWindowsHookEx(pointer);
                 let _ = UnhookWindowsHookEx(keyboard);
+                if let Some((origin, enter, stop)) = CUTOFF.take() {
+                    super::super::perf::event_at(origin, enter);
+                    super::super::perf::event_at("hook gate closed", stop);
+                }
                 (FOREIGN.get(), OURS.get())
             });
             let guard = Self {

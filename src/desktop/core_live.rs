@@ -221,6 +221,7 @@ impl Inner {
             return;
         }
         a.token.request_stop();
+        super::perf::event("gate closed");
         a.pending = None;
         a.correction = None;
         self.events.clear();
@@ -858,6 +859,8 @@ impl SessionCoordinator {
         token.check()?;
         {
             let _time = super::perf::span("action");
+            super::perf::admitted(super::perf::Admission::Dispatch);
+            token.check()?;
             action()?;
         }
         self.phase(p.stamp, State::Verifying)

@@ -48,6 +48,29 @@ fn approve(c: &SessionCoordinator, s: Stamp) -> Grant {
     c.approve(&p).unwrap()
 }
 #[test]
+fn hook_token_fences_work_before_takeover_is_published() {
+    let (c, s) = setup();
+    let grant = approve(&c, s);
+    let intent = c.token(s).unwrap();
+    let worker = intent.child();
+    // The callback sets the shared token before the watcher joins.
+    intent.request_stop();
+    assert!(worker.cancelled());
+    assert!(c.capture(s, &target()).is_err());
+    assert!(c
+        .dispatch(grant, &proposal(s), &target(), || panic!())
+        .is_err());
+    assert!(c.verified(s).is_err());
+    c.takeover();
+    assert!(c.finish(true, false));
+    assert_eq!(c.snapshot().1, State::UserTakeover);
+
+    let (c, s) = setup();
+    c.review(&proposal(s)).unwrap();
+    c.token(s).unwrap().request_stop();
+    assert!(c.approve(&proposal(s)).is_err());
+}
+#[test]
 fn reused_handle_and_substituted_action_never_dispatch() {
     let (c, s) = setup();
     let mut reused = target();

@@ -1,16 +1,66 @@
 //! One GUI job at a time. Bounded, volatile, timing-only data.
 //! Nested durations overlap. Never pass user strings, pixels or provider bodies.
 use super::services::Choice;
-use std::{collections::BTreeMap, sync::Mutex, time::Instant};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::Instant,
+};
 struct Task {
     id: u64,
     start: Instant,
     step: u32,
     group: String,
     calls: Vec<String>,
+    events: BTreeMap<&'static str, (u128, u128, u32)>,
+    before: [u64; 3],
     stages: BTreeMap<(u32, &'static str), (u128, u32)>,
 }
 static ACTIVE: Mutex<Option<Task>> = Mutex::new(None);
+// Process totals let adjacent tasks reveal idle admissions. Only active
+// jobs retain timings. No target, key codes, payload or position is recorded.
+static COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+pub enum Admission {
+    Capture,
+    Send,
+    Dispatch,
+}
+fn counts() -> [u64; 3] {
+    COUNTS.each_ref().map(|c| c.load(Ordering::Relaxed))
+}
+pub fn admitted(kind: Admission) {
+    let name = match kind {
+        Admission::Capture => "capture",
+        Admission::Send => "send",
+        Admission::Dispatch => "dispatch",
+    };
+    COUNTS[kind as usize].fetch_add(1, Ordering::Relaxed);
+    event(name);
+}
+pub fn event(name: &'static str) {
+    event_at(name, Instant::now());
+}
+pub fn event_at(name: &'static str, at: Instant) {
+    if let Ok(mut slot) = ACTIVE.lock() {
+        if let Some(t) = slot.as_mut() {
+            let us = at.saturating_duration_since(t.start).as_micros();
+            let entry = t.events.entry(name).or_insert((us, us, 0));
+            entry.0 = entry.0.min(us);
+            entry.1 = entry.1.max(us);
+            entry.2 += 1;
+        }
+    }
+}
+pub fn epoch(epoch: u64) {
+    if let Ok(mut slot) = ACTIVE.lock() {
+        if let Some(t) = slot.as_mut() {
+            t.group.push_str(&format!(" · epoch {epoch}"));
+        }
+    }
+}
 pub fn begin(id: u64, start: Instant, c: &Choice) {
     let model = if c.service == super::services::Service::OpenAI
         && orbit_desktop::provider::documented_openai_model(&c.model).is_some()
@@ -32,6 +82,8 @@ pub fn begin(id: u64, start: Instant, c: &Choice) {
             ),
             stages: Default::default(),
             calls: vec![],
+            events: BTreeMap::new(),
+            before: counts(),
         })
     }
 }
@@ -70,7 +122,7 @@ impl Drop for Span {
         }
     }
 }
-pub fn usage(u: &super::services::Usage) {
+pub fn usage(u: &super::services::Usage, cached: Option<u64>) {
     if let Ok(mut slot) = ACTIVE.lock() {
         if let Some(t) = slot.as_mut().filter(|t| t.calls.len() < 16) {
             let tier = u.tiers.last().copied().unwrap_or("unknown");
@@ -78,9 +130,10 @@ pub fn usage(u: &super::services::Usage) {
             let cost = u
                 .estimated_cost_micros
                 .map_or("unknown".into(), |n| format!("{n} µUSD"));
+            let show = |v: Option<u64>| v.map_or_else(|| "?".into(), |n| n.to_string());
             t.calls.push(format!(
-                "step {} · call {} · {tier} · cumulative {count} tokens · {cost}",
-                t.step, u.calls
+                "step {} · call {} · {tier} · cumulative {count} tokens · {cost} · in {} out {} · call cached {}",
+                t.step, u.calls, show(u.input_tokens), show(u.output_tokens), show(cached)
             ));
         }
     }
@@ -107,13 +160,19 @@ pub fn finish() -> String {
         .map(|(n, v)| format!("{n} {:.1}", *v as f64 / 1000.))
         .collect::<Vec<_>>()
         .join(" · ");
+    let events = t
+        .events
+        .iter()
+        .map(|(name, (first, last, n))| format!("{name} {first}/{last}/{n}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
     format!(
-        "Job {} · {} · ms (nested) · total {} · auto {}\r\n{detail}{breakdown}\r\n{}",
+        "Job {} · {} · ms (nested) · total {} · auto {}\r\n{detail}\r\nEvents (first/last us/count) {events}\r\nCapture/send/dispatch {:?} → {:?}{breakdown}\r\n{}",
         t.id,
         t.group,
         elapsed / 1000,
         auto / 1000,
-        t.calls.join("\r\n")
+        t.before,counts(),t.calls.join("\r\n")
     )
 }
 

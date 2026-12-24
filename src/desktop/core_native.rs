@@ -102,17 +102,24 @@ pub(super) fn confirmed(s: Stamp, r: DispatchReport) -> bool {
         && r.block.is_none()
 }
 
-pub(super) fn input(d: &mut Driver<'_>, s: Stamp, p: &Step, goal: &str) -> Fallible<()> {
+pub(super) fn input(
+    d: &mut Driver<'_>,
+    s: Stamp,
+    p: &Step,
+    goal: &str,
+    activity: u32,
+) -> Fallible<()> {
     // Keep the original goal check. Driver::perform knows the typed action,
     // but has no access to the user's literal command.
     if p.operation != Op::Type {
-        return d.input(p, goal);
+        return d.input(p, goal, activity);
     }
     if !goal.replace("\r\n", "\n").contains(&p.text) || p.text.contains('\r') {
         return Err("Text must match your command verbatim.");
     }
     let report = d.perform(
         ObservationRevision(s.observation),
+        activity,
         &DesktopAction::TypeText {
             text: p.text.clone(),
         },

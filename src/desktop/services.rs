@@ -636,6 +636,8 @@ fn request_with_limit(
         let run = async {
             stop.check().map_err(|_| ProviderError::Cancelled)?;
             let headers = super::perf::span("headers");
+            super::perf::admitted(super::perf::Admission::Send);
+            stop.check().map_err(|_| ProviderError::Cancelled)?;
             let mut resp = req.send().await.map_err(send_error)?;
             drop(headers);
             ensure_success_status(resp.status().as_u16())?;
@@ -681,6 +683,8 @@ fn request_stream_with_limit(
         let run = async {
             stop.check().map_err(|_| ProviderError::Cancelled)?;
             let headers = super::perf::span("headers");
+            super::perf::admitted(super::perf::Admission::Send);
+            stop.check().map_err(|_| ProviderError::Cancelled)?;
             let mut resp = req.send().await.map_err(send_error)?;
             drop(headers);
             ensure_success_status(resp.status().as_u16())?;
@@ -977,7 +981,7 @@ impl Usage {
     ) -> Fallible<()> {
         if c.service != Service::OpenAI {
             self.record_usage(usage);
-            super::perf::usage(self);
+            super::perf::usage(self, cache.0);
             return Ok(());
         }
         let served = match actual {
@@ -1020,7 +1024,7 @@ impl Usage {
             };
         }
         self.pricing = reserved;
-        super::perf::usage(self);
+        super::perf::usage(self, cache.0);
         match (c.fast,served){
             (true,"default")=>Err("Fast requested, Standard (default) served. Check charges. Choose Standard explicitly to continue."),
             (true,"priority"|"fast")|(false,"default")=>Ok(()),

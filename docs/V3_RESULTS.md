@@ -1,4 +1,41 @@
-# Orbit Desktop · Windows release acceptance · 24 December 2026
+# Orbit Desktop · Windows acceptance · 24 December 2026
+
+**Hold release.** The candidate fixes two input safety defects. Physical takeover is still unproven. The current data cannot establish a faster completed workflow. [Requirement decisions](V3_MATRIX.md) · [Reproduction and limits](evidence/acceptance-e9828ce/README.md) · [Test results](evidence/acceptance-e9828ce/checks.txt)
+
+## Candidate and safety decision
+
+- Started from clean `e9828ce220ad5605bc83b9ffec0b91a3ef5ea2b6`. All 89 build inputs matched the earlier manifest before edits. [Current hashes](evidence/acceptance-e9828ce/source.sha256) include ten changed source files. Fresh target, locked offline x64 MSVC release, SHA-256 `7e7d0b2dc5e786063b0b02881c5c8c9bdfd6d4fc374f6880a267ddd57bd2ed9b`. The final Launcher's LocalAppData copy matched byte for byte.
+- **Attended check BLOCKED.** Session 1 was the active console, on `WinSta0\Default` with Medium integrity. The 60 s independent check received zero foreground samples after the cue. It could not attribute mouse or keyboard input to a person. Neither the prior miss nor this check establishes a hook failure. Human intervention to admission cutoff (target ≤100 ms), visible feedback and cleanup remain separately unmeasured.
+- **Fixed.** A cancelled press could leave a release queued for a button or key that Orbit never pressed. The driver now checks the target, original activity timestamp and stop token before queuing cleanup. An uncertain send still requires release. The editor driver also preserves the reviewed activity timestamp through cursor movement and typing. New tests reject stale typing, pending approval, capture and dispatch after cancellation.
+- **Isolated Windows.** Native EDIT selection lengths were 0 → 13 → 28. The marker hotspot followed the fixture path and the overlay window was destroyed. A separate press on that EDIT took Win32 mouse capture. Cancellation rejected more motion and production cleanup cleared capture. This fixture uses targeted messages. Real drag, Stop during drag, physical interruption, live click-through, activation and screen exclusion remain BLOCKED. Only one 96 DPI display was present.
+- **Real Setup.** OpenAI Standard default and Fetch Models visible. Selected `gpt-6.1-terra` at default (Medium) effort, reviewed Standard and Fast disclosures including 2× for Fast, declined both and observed “Nothing sent”. Unsupported Fast was rejected before approval. No fresh spending approval or change to the sharing-off instruction was received. No paid requests, screen grant, Full Permission or Command Bar run on this build.
+- **MOCK ONLY for cross-app transport.** One grant produced three independently decoded test frames on loopback. Revocation blocked later admission and a late result. Buffered and streaming cancellation passed. No live third application, new window, scope transition, in-flight image Stop or Revoke, idle audit or charge disclosure was verified here.
+
+## Performance and accuracy
+
+| Task | Earlier observation, different build and conditions | Standard Medium | Served Fast Medium |
+|---|---|---|---|
+| Editor | 7.056 s, different text | BLOCKED | BLOCKED |
+| Explorer | 15.3 s, different folder | BLOCKED | BLOCKED |
+| Local browser and two editors | 29.810 s, six verified actions, eight calls | BLOCKED | BLOCKED |
+
+The safety prerequisite for alternating cold and warm runs was unmet. Zero attempts, successes, partial results, task failures, interruptions, verified actions or model calls on this build. Test spend USD 0. Completion rate, accuracy, end-to-end and approval-excluded time, visible response, first delta, stage times, served tier, tokens, cache and cost per success are unavailable. No median, range or p95 can be calculated. A repaint request cannot establish first visible feedback.
+
+For context only, [03ebd19 planning](evidence/acceptance-03ebd19/commands.csv) yielded warm Medium medians of 2.570 s Standard (2.306–3.104) and 1.544 s served Fast (1.288–2.110), nine plans each. Both groups stopped before execution. There is no basis for a 15–20 s six-action claim or a new Fast recommendation.
+
+| Gate | Status | Evidence and remaining blocker |
+|---|---|---|
+| G0 | PASS locally | Locked build, formatting, release Clippy with warnings denied. Debug and release each passed 484 tests plus one doctest. Seven selected opt-in checks passed together, then passed on three repeats. Six other ignored tests remain outside this run. |
+| G1 | PARTIAL | Setup and isolated native controls. Real cursor actions, physical interruption, Notepad, browser and Display workflows open. |
+| G2 | BLOCKED | No new paid authorization or approved screen scope. Real model readiness and verified tasks outstanding. |
+| G3 | PARTIAL | Local rejection and cleanup plus mock cancellation. Physical timing, live sharing and concurrent voice/screen unverified. |
+| G4 | BLOCKED | One display, no mixed DPI or hot-plug trial. Protected handoff, independent input trace and storage review outstanding. |
+| G5 | BLOCKED | Safety and live task gates unmet. No matched latency, accuracy or sustained owner workflows. |
+| G6 | DEFERRED | Unsigned development build. Packaging and owner release decision pending. |
+
+---
+
+## Historical Windows acceptance at 03ebd19
 
 **Release withheld at `03ebd19`.** Served Fast reduced the time to get the first text plan in these samples. No evidence establishes a faster completed desktop workflow or a 15–20 s six-action run. The owner kept screen sharing off. Physical intervention did not produce a confirmed takeover. [Requirement decisions](V3_MATRIX.md) supersede earlier reports for this candidate.
 

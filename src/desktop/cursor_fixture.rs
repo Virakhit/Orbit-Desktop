@@ -51,7 +51,7 @@ fn path_uses_physical_pixels_and_never_moves_after_cancel() {
     assert_ne!(sent.last(), Some(&(290, 3)));
 }
 #[test]
-#[ignore = "Creates an isolated non-input desktop with one disposable EDIT and a layered cursor"]
+#[ignore = "Requires standard integrity. Creates an isolated non-input desktop with one disposable EDIT and a layered cursor"]
 fn isolated_drag() {
     crate::desktop::interactive::isolated(|| unsafe {
         let root = CreateWindowExW(
@@ -167,6 +167,7 @@ fn isolated_drag() {
         drop(sprite);
         assert!(!IsWindow(Some(hwnd)).as_bool());
         assert!(super::super::core_native::overlay_cleared());
+        super::super::control::v2_control_tests::check_cancelled_capture(root, edit);
         DestroyWindow(root).unwrap();
         let _ = DeleteObject(font.into());
 
