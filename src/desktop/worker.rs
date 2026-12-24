@@ -29,6 +29,7 @@ pub enum Message {
     },
 }
 pub enum Decision {
+    Sample(ScreenFrame),
     Allow(Option<ScreenFrame>),
     Deny,
 }
@@ -43,9 +44,11 @@ pub struct JobUi {
 impl JobUi {
     pub(super) fn pace(&self) -> Fallible<()> {
         let delay = super::ui::action_speed().delay_ms();
-        self.status(&format!(
-            "Rechecking approved action after {delay} ms delay"
-        ))?;
+        if self.request.origin.is_none() {
+            self.status(&format!(
+                "Rechecking approved action after {delay} ms delay"
+            ))?;
+        }
         for _ in 0..delay / 10 {
             self.stop.check()?;
             std::thread::sleep(Duration::from_millis(10));
@@ -122,6 +125,7 @@ type Engine =
     Runtime<Planner, Capture, Windows, Disabled, Disabled, OverlayState, PermissionLedger, Windows>;
 
 struct Flow<'a> {
+    goal: String,
     ui: &'a JobUi,
     rt: Engine,
     job: JobId,
@@ -269,7 +273,7 @@ impl Flow<'_> {
         let request = ModelRequest {
             job_id: self.job,
             selection: scope.destination.clone(),
-            prompt: COMMAND.into(),
+            prompt: self.goal.clone(),
             images: vec![encode(&image)?],
         };
         self.rt.consent(&scope, true)?;
@@ -567,7 +571,11 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     {
         check_local_intent(&command)?;
     }
-    if !matches!(req.mode, Mode::Local | Mode::Navigate) || !(display_intent(intent) || follow) {
+    if !matches!(req.mode, Mode::Local | Mode::Navigate)
+        || !(display_intent(intent) || follow)
+        || (req.origin.is_some()
+            && super::command::route(&command) != super::command::Intent::Display)
+    {
         return super::session::run(ui, &command, req);
     }
     let displays = layout()?;
@@ -614,13 +622,14 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     let mut rt = Runtime::with_first_id(ports, JobId(ui.number));
     let job = rt
         .submit(UserRequest {
-            text: command,
+            text: command.clone(),
             source: CommandSource::Text,
         })
         .map_err(|_| "Submission failed")?;
     rt.start_cancellable(ui.stop.clone())
         .map_err(|_| "Cannot start job")?;
     let mut flow = Flow {
+        goal: command,
         ui,
         rt,
         job,
@@ -718,6 +727,7 @@ mod tests {
                 out,
 
                 request: Request {
+                    origin: None,
                     mode: Mode::Local,
                     choice: Default::default(),
                     ready: Default::default(),

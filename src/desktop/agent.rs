@@ -150,10 +150,10 @@ impl Scope {
         }
         match effect {
             Effect::Draw if self.mode != Mode::Guide => {
-                Err("Choose Guide to annotate. No input sent.")
+                Err("Please request guidance explicitly. No input sent.")
             }
             Effect::Input if self.mode != Mode::Navigate => {
-                Err("No UI control authority. Choose Navigate explicitly.")
+                Err("Read-only request. No control permission.")
             }
             _ => Ok(effect),
         }

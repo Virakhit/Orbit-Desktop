@@ -239,6 +239,7 @@ fn editor_fixture() {
                 stop: stop.clone(),
                 out,
                 request: Request {
+                    origin: None,
                     mode: Mode::Local,
                     choice: Default::default(),
                     ready: Default::default(),
@@ -396,6 +397,7 @@ fn editor_fixture() {
             stop: StopToken::default(),
             out,
             request: Request {
+                origin: None,
                 mode: Mode::Navigate,
                 choice: choice.clone(),
                 ready: super::session::Ready {
@@ -508,6 +510,7 @@ fn external_fixture() {
             stop: StopToken::default(),
             out,
             request: Request {
+                origin: None,
                 mode: Mode::Local,
                 choice: Default::default(),
                 ready: Default::default(),

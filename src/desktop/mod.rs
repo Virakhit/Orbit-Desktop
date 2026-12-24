@@ -1,4 +1,6 @@
 mod agent;
+mod budget;
+mod command;
 mod control;
 mod emergency;
 #[cfg(test)]

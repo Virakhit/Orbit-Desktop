@@ -507,7 +507,7 @@ pub(super) fn show_many(
     frame: &ScreenFrame,
     stop: &StopToken,
 ) -> Fallible<()> {
-    display(window, steps, frame, stop, Duration::from_secs(8))
+    display(window, steps, frame, stop, Duration::from_secs(8), None)
 }
 
 fn action_cue(scope: &super::agent::Scope, p: &Step) -> Fallible<Step> {
@@ -551,21 +551,60 @@ pub(super) fn preview_action(
     if !enabled {
         return stop.check();
     }
-    display(window, &[cue], frame, stop, Duration::from_millis(400))
+    display(
+        window,
+        &[cue],
+        frame,
+        stop,
+        Duration::from_millis(400),
+        None,
+    )
 }
 
+/// A local UIA guide is bound to a unique visible label and its exact
+/// rectangle. Check those facts throughout display. Independent animations
+/// elsewhere in the window have no bearing on this non-interactive marker.
+/// Pixel-derived marks and all action previews still require an exact frame.
+pub(super) fn show_label(
+    window: &Window,
+    step: &Step,
+    frame: &ScreenFrame,
+    stop: &StopToken,
+    name: &str,
+    rect: Rect,
+) -> Fallible<()> {
+    display(
+        window,
+        std::slice::from_ref(step),
+        frame,
+        stop,
+        Duration::from_secs(8),
+        Some((name, rect)),
+    )
+}
 fn display(
     window: &Window,
     steps: &[Step],
     frame: &ScreenFrame,
     stop: &StopToken,
     duration: Duration,
+    label: Option<(&str, Rect)>,
 ) -> Fallible<()> {
     stop.check()?;
+    let matches_source = |token: &StopToken| -> Fallible<bool> {
+        let Some((name, rect)) = label else {
+            return Ok(&window.capture(token)? == frame);
+        };
+        use windows::Win32::UI::Accessibility::{UIA_ButtonControlTypeId, UIA_TextControlTypeId};
+        let mut items = window.items(token, UIA_TextControlTypeId)?;
+        items.extend(window.items(token, UIA_ButtonControlTypeId)?);
+        let mut hits = items.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        Ok(hits.next().is_some_and(|(_, r)| *r == rect) && hits.next().is_none())
+    };
     let p = steps.first().ok_or(ERR)?;
     if (p.target != window.name() && p.target != format!("window-{}-{}", p.job, window.root.0))
         || (frame.width, frame.height) != (window.rect.width, window.rect.height)
-        || &window.capture(stop)? != frame
+        || !matches_source(stop)?
     {
         return Err(STALE);
     }
@@ -607,7 +646,7 @@ fn display(
                         token.check()?;
                         std::thread::sleep(Duration::from_millis(10));
                     }
-                    if &window.capture(token)? != frame {
+                    if !matches_source(token)? {
                         return Err(STALE);
                     }
                 }

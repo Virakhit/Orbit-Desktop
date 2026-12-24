@@ -22,6 +22,7 @@ pub struct Ready {
 }
 #[derive(Clone)]
 pub struct Request {
+    pub origin: Option<super::command::Origin>,
     pub mode: Mode,
     pub choice: Choice,
     pub ready: Ready,
@@ -53,7 +54,7 @@ fn allowed(ui: &JobUi, s: String) -> Fallible<()> {
     if matches!(ui.ask(s, None, None)?, Decision::Allow(None)) {
         Ok(())
     } else {
-        Err("Declined. No further work. Try Local or text only.")
+        Err("Declined. No further work.")
     }
 }
 fn consent(ui: &JobUi, cap: Capability, s: String) -> Fallible<()> {
@@ -169,9 +170,33 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             })?
         }
         _ => {
-            let fresh = matches!(r.mode, Mode::Local | Mode::Navigate) && notepad::requested(goal);
+            let act = super::command::route(goal) == super::command::Intent::Act;
+            let fresh = matches!(r.mode, Mode::Local | Mode::Navigate)
+                && notepad::requested(goal)
+                && (r.origin.is_none() || act);
             let w = if fresh {
                 notepad::launch(ui)?
+            } else if let Some(origin) = &r.origin {
+                let candidate = origin
+                    .window
+                    .as_ref()
+                    .ok_or("Focus the intended app, recall Orbit and try again.")?;
+                // A cross-thread activation can briefly focus the root before its child.
+                // Never adopt a different control or send input during this transition.
+                for _ in 0..12 {
+                    ui.stop.check()?;
+                    if foreground() != candidate.root || candidate.current(&ui.stop).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                candidate.current(&ui.stop)?;
+                if candidate.path.ends_with("\\notepad.exe")
+                    && matches!(r.mode, Mode::Local | Mode::Navigate)
+                {
+                    return Err("Existing Notepad excluded. Request a new blank Notepad in a clean profile.");
+                }
+                candidate.clone()
             } else {
                 ui.status(
                 "Select the target now · switch to it in 15 seconds. No capture until approved.",
@@ -195,7 +220,12 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             };
             ui.tell(Message::Target(w.name()))?;
             let identity = core_native::desktop(&w, &ui.stop)?;
-            consent(ui,Capability::LocalCapture,format!("Job {} · {:?} · local observation only\r\n{}\r\nRead UI controls and capture this window in RAM with rechecks for the command above? Do not approve private or security prompts.",ui.number,r.mode,w.name()))?;
+            let purpose = if r.origin.is_some() {
+                goal.to_owned()
+            } else {
+                format!("{:?}", r.mode)
+            };
+            consent(ui,Capability::LocalCapture,format!("Job {} · local observation only\r\n{}\r\nRead this window in memory for this task?\r\n{purpose}",ui.number,w.name()))?;
             if core_native::desktop(&w, &ui.stop)? != identity {
                 return Err("Target changed during approval.");
             }
@@ -206,7 +236,13 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             }
             let mut driver = Driver::new(&w, &ui.stop);
             let result = if r.mode == Mode::Local {
-                local(ui, &mut driver, goal)
+                if r.origin.is_some() && !act && super::command::literal(goal).is_some() {
+                    Err("Please clarify whether you want an edit. No input sent.")
+                } else if r.origin.is_some() && super::command::literal(goal).is_some() {
+                    super::command::edit_loop(ui, &mut driver, goal)
+                } else {
+                    local(ui, &mut driver, goal)
+                }
             } else {
                 visual(
                     ui,
@@ -265,7 +301,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
         safe: true,
     })
 }
-fn capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen::ScreenFrame> {
+pub(super) fn capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen::ScreenFrame> {
     let core = coordinator();
     let s = core.current()?;
     let t = core_native::desktop(w, &ui.stop)?;
@@ -288,6 +324,48 @@ fn capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen::ScreenFram
     Ok(frame)
 }
 
+// Cross-process PrintWindow can include a transient partial child repaint.
+// A bounded wait for an exact re-read never replaces the approved image,
+// resends a request or replays a dispatch. Reject focus or input changes.
+fn still_current(
+    w: &Window,
+    ui: &JobUi,
+    expected: &orbit_desktop::screen::ScreenFrame,
+) -> Fallible<bool> {
+    let activity = super::control::interaction()?;
+    for delay in [0, 4, 8, 16, 22] {
+        for _ in 0..delay {
+            ui.stop.check()?;
+            if foreground() != w.root {
+                return Err("Window lost focus. Review the target.");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let now = capture(w, ui)?;
+        if super::control::interaction()? != activity {
+            return Err("User activity during frame validation.");
+        }
+        if now == *expected {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn settled_capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen::ScreenFrame> {
+    let mut previous = capture(w, ui)?;
+    for _ in 0..4 {
+        ui.stop.check()?;
+        std::thread::sleep(Duration::from_millis(100));
+        let next = capture(w, ui)?;
+        if previous == next {
+            return Ok(next);
+        }
+        previous = next;
+    }
+    Err("The window is still changing. Wait for it to settle.")
+}
+
 pub(super) fn visual(
     ui: &JobUi,
     driver: &mut Driver,
@@ -304,13 +382,28 @@ pub(super) fn visual(
     let _fixture = FixtureSession::attach(ui, w)?;
     let identity = core_native::desktop(w, &ui.stop)?;
     let mut last = "No prior step".to_owned();
-    let mut executed = vec![];
+    let mut executed: Vec<(Op, i32, i32, i32, i32)> = vec![];
+    let mut scroll_scope: Option<(i32, i32, String, Instant, u8)> = None;
+    let mut sampling = None;
+    let mut bytes = 0usize;
+    let destination = binding::destination(&r.choice);
+    let mut pending_activity = None;
     for rev in 1..=6 {
         if start.elapsed() > Duration::from_secs(180) {
             return Err("Time budget reached. Inspect any partial work.");
         }
         ui.status("Capturing approved window locally…")?;
-        let frame = capture(w, ui)?;
+        if pending_activity.is_some_and(|a| super::control::interaction() != Ok(a)) {
+            core.takeover();
+            return Err("User activity. Sampling stopped.");
+        }
+        let editor = w.editor_state(&ui.stop)?;
+        let frame = settled_capture(w, ui)?;
+        let unchanged = || -> Fallible<bool> {
+            Ok(w.editor_state(&ui.stop)? == editor
+                && still_current(w, ui, &frame)?
+                && w.editor_state(&ui.stop)? == editor)
+        };
         let stamp = core.observed(core.current()?, &identity)?;
         let scope = Scope {
             job: ui.number,
@@ -320,21 +413,44 @@ pub(super) fn visual(
             height: frame.height as _,
             mode: r.mode,
         };
-        let prompt=format!("{:?} · job {} · send command and this {}×{} PNG once ({rev}/6). May cost money. No secret scan. Review or mask first. Provider may retain.\r\n{}\r\n{}",r.mode,ui.number,frame.width,frame.height,w.name(),binding::destination(&r.choice));
-        let Decision::Allow(Some(preview)) =
-            core.request(stamp, Capability::RemoteImage, || {
+        if pending_activity.is_some_and(|a| super::control::interaction() != Ok(a)) {
+            core.takeover();
+            return Err("User activity. Sampling stopped.");
+        }
+        let preview = if let Some(grant) = &sampling {
+            core.sample(grant, stamp, &destination, &identity, &frame)?
+        } else {
+            let prompt=format!("Send command and this {}×{} image once? Sample up to 6 frames with a mask · 48 MiB raw · 180 s. Charges and retention possible. Check for secrets.\r\n{}\r\n{}",frame.width,frame.height,w.name(),destination);
+            match core.request(stamp, Capability::RemoteImage, || {
                 ui.ask(prompt, Some(frame.clone()), None)
-            })?
-        else {
-            return Err("Image denied. Choose text only or Local.");
+            })? {
+                Decision::Allow(Some(p)) => p,
+                Decision::Sample(p) if r.origin.is_some() => {
+                    sampling = Some(core.continuous(stamp, &destination, &frame, &p, true)?);
+                    p
+                }
+                _ => return Err("Image declined. Nothing further sent."),
+            }
         };
+        bytes = bytes.saturating_add(preview.bytes.len());
+        if bytes > 48 * 1024 * 1024 {
+            return Err("Image budget reached. No further requests.");
+        }
         validate_preview(&frame, &preview)?;
-        if capture(w, ui)? != frame {
+        if !unchanged()? {
             return Err("Target changed before send. Discarded frame.");
         }
         ui.status("Sending reviewed PNG and command to the selected destination…")?;
         let text=format!("Mode {:?}. Task: {goal}\nImage {} by {}. Last step: {last}. Already dispatched: {executed:?}. Do not repeat.",r.mode,frame.width,frame.height);
         let input_before = super::control::interaction()?;
+        if pending_activity.is_some_and(|a| a != input_before) {
+            core.takeover();
+            return Err("User activity. Sampling stopped.");
+        }
+        if sampling.is_some() {
+            ui.status(&format!("Sharing · {rev}/6 · {}", r.choice.model))?;
+            pending_activity = Some(input_before);
+        }
         let raw = propose(&text, &preview, &scope)?;
         ui.stop.check()?;
         if input_before != super::control::interaction()? {
@@ -343,17 +459,27 @@ pub(super) fn visual(
         }
         let p: Step = serde_json::from_str(&raw).map_err(|_| "Malformed step. No dispatch.")?;
         let effect = scope.validate(&p)?;
-        if start.elapsed() > Duration::from_secs(180) || capture(w, ui)? != frame {
+        if start.elapsed() > Duration::from_secs(180) || !unchanged()? {
             return Err("Expired observation. No dispatch.");
         }
         match effect {
             Effect::Read if p.operation == Op::Wait => {
                 core.phase(stamp, State::Waiting)?;
                 ui.status("Waiting · no input")?;
-                std::thread::sleep(Duration::from_millis(450));
+                for _ in 0..(8 + rev * 2) {
+                    ui.stop.check()?;
+                    w.current(&ui.stop)?;
+                    std::thread::sleep(Duration::from_millis(45));
+                }
                 last = "Waited".into()
             }
             Effect::Read => {
+                if !executed.is_empty()
+                    && p.operation == Op::Answer
+                    && executed.iter().all(|(op, _, _, _, _)| *op == Op::Scroll)
+                {
+                    return Ok(format!("Verified scroll movement · {} UI steps dispatched\r\nModel interpretation · check against the window\r\n{}",executed.len(),p.text));
+                }
                 return Ok(format!(
                     "{} · {} UI steps dispatched\r\n{}",
                     if p.operation == Op::Ask {
@@ -363,7 +489,7 @@ pub(super) fn visual(
                     },
                     executed.len(),
                     p.text
-                ))
+                ));
             }
             Effect::Draw => {
                 ui.status("Annotation · Stop clears it")?;
@@ -377,7 +503,16 @@ pub(super) fn visual(
             }
             Effect::Input => {
                 let signature = (p.operation, p.x, p.y, p.end_x, p.end_y);
-                if executed.contains(&signature) {
+                // A real model can propose the full literal edit. Use the same
+                // bound executor as offline planning, including the exact-text card.
+                if r.origin.is_some() && p.operation == Op::Type {
+                    if super::command::literal(goal) != Some(p.text.as_str()) {
+                        return Err("The proposed text differs from your instruction. No edit.");
+                    }
+                    return super::command::edit_loop(ui, driver, goal);
+                }
+                let scroll = p.operation == Op::Scroll && r.origin.is_some();
+                if !scroll && executed.contains(&signature) {
                     return Err("Duplicate step refused. Verify the earlier effect manually.");
                 }
                 let step = StepProposal {
@@ -386,7 +521,19 @@ pub(super) fn visual(
                     action: Action::Desktop(p.clone()),
                 };
                 core.review(&step)?;
-                allowed(ui,format!("One navigation or editor operation in {}. No send/save.\r\n{:?} ({},{}) to ({},{}) · exact parameter below\r\n{}",w.name(),p.operation,p.x,p.y,p.end_x,p.end_y,p.text))?;
+                let reuse = scroll
+                    && scroll_scope.as_ref().is_some_and(|(x, y, d, at, left)| {
+                        (*x, *y) == (p.x, p.y)
+                            && d == &p.text
+                            && at.elapsed() < Duration::from_secs(30)
+                            && *left > 0
+                    });
+                if scroll && !reuse {
+                    allowed(ui,format!("Scroll {} at ({}, {}) in this window only?\r\n{}\r\nUp to 3 pages at this point in 30 seconds. Stop cancels.",p.text,p.x,p.y,w.name()))?;
+                    scroll_scope = Some((p.x, p.y, p.text.clone(), Instant::now(), 3));
+                } else if !reuse {
+                    allowed(ui,format!("One navigation or editor operation in {}. No send/save.\r\n{:?} ({},{}) to ({},{}) · exact parameter below\r\n{}",w.name(),p.operation,p.x,p.y,p.end_x,p.end_y,p.text))?;
+                }
                 let activity = super::control::interaction()?;
                 let grant = core.approve(&step)?;
                 ui.pace()?;
@@ -396,13 +543,34 @@ pub(super) fn visual(
                 ) {
                     marks::preview_action(w, &scope, &p, &frame, &ui.stop)?;
                 }
-                if start.elapsed() > Duration::from_secs(180) || capture(w, ui)? != frame {
+                if start.elapsed() > Duration::from_secs(180) || !unchanged()? {
                     return Err("Changed after review. No action.");
                 }
                 let current = core_native::desktop(w, &ui.stop)?;
                 if super::control::interaction()? != activity {
                     core.takeover();
                     return Err("User activity. Action cancelled.");
+                }
+                if scroll {
+                    let (_, _, _, at, left) =
+                        scroll_scope.as_mut().ok_or("Missing scroll approval.")?;
+                    if *left == 0 || at.elapsed() >= Duration::from_secs(30) {
+                        return Err("Scroll permission expired.");
+                    }
+                    *left -= 1;
+                    core.dispatch(grant, &step, &current, || {
+                        driver.scroll_verified(&p, activity)
+                    })?;
+                    w.current(&ui.stop)?;
+                    core.verified(stamp)?;
+                    last = format!(
+                        "Verified scroll {} by UI Automation or editor line position",
+                        p.text
+                    );
+                    ui.status(&last)?;
+                    pending_activity = Some(activity);
+                    executed.push(signature);
+                    continue;
                 }
                 core.dispatch(grant, &step, &current, || {
                     core_native::input(driver, stamp, &p, goal)
@@ -463,6 +631,19 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         evidence: "exact_text".into(),
     };
     if t.contains("pdf") && w.path.ends_with("\\explorer.exe") {
+        if ui.request.origin.is_some() {
+            let list = w.inventory(stop, false, 512)?;
+            let n = list
+                .count_extension("pdf")
+                .ok_or("Incomplete folder listing. Narrow the folder view.")?;
+            if list.items.is_empty() || list.items.iter().any(|i| !i.name.contains('.')) {
+                return Err("Show file extensions and select a files-only folder.");
+            }
+            if list != w.inventory(stop, false, 512)? {
+                return Err("Folder changed. Count unconfirmed.");
+            }
+            return Ok(format!("Verified {n} PDF names among {} UI Automation items. Hidden or virtualized entries may be absent.", list.items.len()));
+        }
         let rows = w.items(stop, UIA_ListItemControlTypeId)?;
         let count = count_pdf(rows.iter().map(|(name, _)| name.as_str()))?;
         if rows != w.items(stop, UIA_ListItemControlTypeId)? {
@@ -491,13 +672,56 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         }
         return Ok(result.clone());
     }
-    let frame = capture(w, ui)?;
-    let stamp = core.observed(core.current()?, &identity)?;
-    if ["point", "ชี้", "highlight", "วง", "mark"]
-        .iter()
-        .any(|s| t.contains(s))
+    if ui.request.origin.is_some() && super::command::route(goal) == super::command::Intent::Inspect
     {
-        let name = goal.split_whitespace().last().ok_or("Which label?")?;
+        let collect = || -> Fallible<_> {
+            let mut rows = w.items(stop, UIA_TextControlTypeId)?;
+            rows.extend(w.items(stop, UIA_ButtonControlTypeId)?);
+            Ok(rows)
+        };
+        let rows = collect()?;
+        if rows != collect()? {
+            return Err("Window content changed during readback.");
+        }
+        let mut names = Vec::new();
+        for (name, _) in rows {
+            if safe_text(&name) && name.chars().count() <= 100 && !names.contains(&name) {
+                names.push(name);
+            }
+            if names.len() == 12 {
+                break;
+            }
+        }
+        if names.is_empty() {
+            return Err(
+                "No visible UI Automation labels. Check the window or use a vision provider.",
+            );
+        }
+        return Ok(format!(
+            "Verified visible labels · UI Automation (up to 12)\r\n{}",
+            names.join(" · ")
+        ));
+    }
+    let frame = settled_capture(w, ui)?;
+    let stamp = core.observed(core.current()?, &identity)?;
+    if [
+        "point",
+        "ชี้",
+        "highlight",
+        "วง",
+        "mark",
+        "circle",
+        "guide",
+        "ตรงไหน",
+    ]
+    .iter()
+    .any(|s| t.contains(s))
+    {
+        let name = goal
+            .split_once(['"', '“'])
+            .and_then(|(_, s)| s.strip_suffix(['"', '”']))
+            .or_else(|| goal.split_whitespace().last())
+            .ok_or("Which label?")?;
         let mut rows = w.items(stop, UIA_TextControlTypeId)?;
         rows.extend(w.items(stop, UIA_ButtonControlTypeId)?);
         let matches = rows
@@ -507,7 +731,7 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         let [(_, r)] = matches.as_slice() else {
             return Err("Specify one unique visible label as the last word.");
         };
-        p.operation = if t.contains("วง") {
+        p.operation = if t.contains("วง") || t.contains("circle") {
             Op::Circle
         } else if t.contains("highlight") {
             Op::Highlight
@@ -528,7 +752,7 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
             height: frame.height as _,
         }
         .validate(&p)?;
-        if frame != capture(w, ui)? {
+        if !still_current(w, ui, &frame)? {
             return Err("Content moved. No annotation.");
         }
         ui.status("Pointing · Stop clears the outline")?;
@@ -537,19 +761,33 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
             Lane::Observation,
             "local",
         )?;
-        marks::show(w, &p, &frame, stop)?;
+        marks::show_label(w, &p, &frame, stop, name, *r)?;
         return Ok("Outline cleared. Underlying document unchanged.".into());
     }
     let coord = t.contains("coordinate") || t.contains("ประสาน");
+    if ui.request.origin.is_some()
+        && (!coord || super::command::route(goal) != super::command::Intent::Act)
+    {
+        return Err("Please quote the exact text for a blank editor, or choose a vision provider in Settings for other tasks.");
+    }
+    let mut reviewed_labels = None;
     if coord {
         let labels = w.items(stop, UIA_TextControlTypeId)?;
         if !labels.iter().any(|x| x.0 == "Orbit arithmetic fixture") {
             return Err("Coordination is limited to the synthetic arithmetic fixture.");
         }
-        p.text = labels
+        let answers = labels
             .iter()
-            .find_map(|x| parse_sum(&x.0))
-            .ok_or("No readable arithmetic question.")?;
+            .filter_map(|x| parse_sum(&x.0))
+            .collect::<Vec<_>>();
+        let [answer] = answers.as_slice() else {
+            return Err("Expected one visible addition question. No answer entered.");
+        };
+        if labels.iter().any(|x| x.0 == "เสร็จ") {
+            return Err("This task already has a completion marker. No answer entered.");
+        }
+        p.text = answer.clone();
+        reviewed_labels = Some(labels);
     } else if ["type", "พิมพ์", "write", "notepad"]
         .iter()
         .any(|x| t.contains(x))
@@ -560,7 +798,9 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
             .filter(|s| safe_text(s) && s.len() <= 512)
             .ok_or("Use Type: followed by the exact text, up to 512 bytes.")?;
     } else {
-        return Err("Clarify the task. Use Ask for text, Inspect for screen questions, Guide to point or Navigate for editor actions.");
+        return Err(
+            "Please describe a window, visible label, or the exact text for an empty editor.",
+        );
     }
     w.blank(stop)?;
     let step = StepProposal {
@@ -569,12 +809,22 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         action: Action::Desktop(p.clone()),
     };
     core.review(&step)?;
-    allowed(ui,format!("Confirm this is a NEW blank document, not restored. Type only here, no save or submit.\r\n{}\r\n{}",w.name(),p.text))?;
+    let purpose = if coord {
+        "Enter this answer in the blank field and wait up to 4.5 s for confirmation? No submit."
+    } else {
+        "Confirm this is a NEW blank document, not restored. Type only here, no save or submit."
+    };
+    allowed(ui, format!("{purpose}\r\n{}\r\n{}", w.name(), p.text))?;
     let activity = super::control::interaction()?;
     let grant = core.approve(&step)?;
     ui.pace()?;
-    if frame != capture(w, ui)? {
+    if !still_current(w, ui, &frame)? {
         return Err("Changed before typing. No input.");
+    }
+    if let Some(labels) = reviewed_labels {
+        if w.items(stop, UIA_TextControlTypeId)? != labels {
+            return Err("The question changed. Nothing entered.");
+        }
     }
     let authority = if coord { &p.text } else { goal };
     let current = core_native::desktop(w, stop)?;
@@ -692,6 +942,7 @@ mod tests {
     #[test]
     fn readiness_bound_to_destination() {
         let mut r = Request {
+            origin: None,
             mode: Mode::Inspect,
             choice: Choice::default(),
             ready: Ready::default(),

@@ -1,0 +1,1831 @@
+//! Setup and the command bar are independent HWNDs. No view can send desktop input.
+//! Commands are posted to the owner pump, never handled through reentrant borrows.
+use super::*;
+use crate::desktop::{
+    command::{self, Intent, Origin},
+    control::Window,
+    core_live::{self, Capability, Lane},
+    services,
+};
+use orbit_desktop::job::JobId;
+use std::time::Duration;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, ODS_FOCUS, ODS_SELECTED};
+
+const SETTINGS: i32 = 200;
+const DIAGNOSTICS: i32 = 201;
+const FORGET: i32 = 202;
+const TEXT_ONLY: i32 = 203;
+const STREAM: i32 = 204;
+const LAST: i32 = 205;
+const CLEAR: i32 = 206;
+const EXIT: i32 = 207;
+
+const READ_ALOUD: i32 = 209;
+const SAMPLE: i32 = 210;
+const REPOSITION: i32 = 211;
+const HINT: i32 = 212;
+const LIMIT: i32 = 213;
+const RESUME: i32 = 215;
+const TITLE: i32 = 214;
+const ACCENT: COLORREF = COLORREF(0x715123);
+const PAPER: COLORREF = COLORREF(0xffffff);
+const INK: COLORREF = COLORREF(0x382619);
+const SOFT: COLORREF = COLORREF(0xf8f4ee);
+thread_local! {
+    static WHY:Cell<&'static str>=const{Cell::new("Focus a supported window, then press Ctrl+Alt+O.")};
+    static CANDIDATE:RefCell<Option<Window>>=const{RefCell::new(None)};
+    static PRESS:Cell<Option<(i32,isize)>>=const{Cell::new(None)};
+    static BAR_HWND:Cell<HWND>=Cell::new(HWND::default());
+}
+fn remember() {
+    let w = foreground();
+    if w.0 != 0 && owner(w) != unsafe { GetCurrentProcessId() } {
+        let bound = Window::bind();
+        if let Err(e) = bound.as_ref() {
+            WHY.set(e);
+            if candidate().is_some_and(|prior| prior.root == w && prior.pid == owner(w)) {
+                return;
+            }
+        }
+        CANDIDATE.replace(bound.ok());
+    }
+}
+fn candidate() -> Option<Window> {
+    CANDIDATE.with_borrow(Clone::clone)
+}
+fn control(w: HWND, n: i32) -> HWND {
+    unsafe { GetDlgItem(Some(w), n).unwrap_or_default() }
+}
+fn send(w: HWND, n: i32, m: u32, k: usize, l: isize) -> isize {
+    unsafe { SendMessageW(control(w, n), m, Some(WPARAM(k)), Some(LPARAM(l))).0 }
+}
+fn text(w: HWND, n: i32, s: &str) {
+    unsafe {
+        let _ = SetWindowTextW(control(w, n), PCWSTR(wide(s).as_ptr()));
+    }
+}
+fn get(w: HWND, n: i32) -> String {
+    let h = control(w, n);
+    let mut buf = vec![0; 8194];
+    let k = unsafe { GetWindowTextW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..k as usize])
+}
+fn show(w: HWND, n: i32, on: bool) {
+    unsafe {
+        let _ = ShowWindow(control(w, n), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    }
+}
+fn enable(w: HWND, n: i32, on: bool) {
+    unsafe {
+        let _ = EnableWindow(control(w, n), on);
+    }
+}
+fn checked(w: HWND, n: i32) -> bool {
+    send(w, n, BM_GETCHECK, 0, 0) == 1
+}
+unsafe fn post(w: HWND, n: i32) {
+    let _ = PostMessageW(Some(w), EVENT, WPARAM(n as _), LPARAM(PROMPT.get()));
+}
+
+unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
+    let h = d.hwndItem;
+    let dc = d.hDC;
+    let n = d.CtlID as i32;
+    let primary = matches!(n, RUN | ALLOW);
+    let bg = if d.itemState.0 & ODS_SELECTED.0 != 0 {
+        COLORREF(0xf0e4db)
+    } else if n == STOP {
+        COLORREF(0xf2eafe)
+    } else if primary {
+        ACCENT
+    } else {
+        SOFT
+    };
+    let mut r = d.rcItem;
+    let brush = CreateSolidBrush(bg);
+    let old = SelectObject(dc, brush.into());
+    let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    let _ = RoundRect(dc, 0, 0, r.right + 1, r.bottom + 1, px(16), px(16));
+    SelectObject(dc, pen);
+    SelectObject(dc, old);
+    let _ = DeleteObject(brush.into());
+    let mut buf = [0; 80];
+    let len = GetWindowTextW(h, &mut buf);
+    let f = SendMessageW(h, WM_GETFONT, None, None);
+    let old = SelectObject(dc, HGDIOBJ(f.0 as _));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(
+        dc,
+        if n == STOP {
+            COLORREF(0x3237ad)
+        } else if primary && !(d.itemState.0 & ODS_SELECTED.0 != 0) {
+            PAPER
+        } else {
+            INK
+        },
+    );
+    DrawTextW(
+        dc,
+        &mut buf[..len as usize],
+        &mut r,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    SelectObject(dc, old);
+    if d.itemState.0 & ODS_FOCUS.0 != 0 {
+        let _ = DrawFocusRect(dc, &r);
+    }
+}
+unsafe extern "system" fn hint(
+    h: HWND,
+    m: u32,
+    k: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    if m == WM_LBUTTONDOWN {
+        let b = BAR_HWND.get();
+        if GetForegroundWindow() != b {
+            if !ACTIVE.get() {
+                remember()
+            }
+            let _ = SetForegroundWindow(b);
+        }
+        let _ = SetFocus(Some(h));
+    }
+    let result = DefSubclassProc(h, m, k, l);
+    if matches!(m, WM_PAINT | WM_PRINTCLIENT) && GetWindowTextLengthW(h) == 0 && GetFocus() != h {
+        let dc = if m == WM_PAINT {
+            GetDC(Some(h))
+        } else {
+            HDC(k.0 as _)
+        };
+        let mut r = RECT::default();
+        let _ = GetClientRect(h, &mut r);
+        let f = SendMessageW(h, WM_GETFONT, None, None);
+        let old = SelectObject(dc, HGDIOBJ(f.0 as _));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0x786658));
+        let mut placeholder: Vec<_> = "Control computer…".encode_utf16().collect();
+        DrawTextW(dc, &mut placeholder, &mut r, DT_SINGLELINE | DT_VCENTER);
+        SelectObject(dc, old);
+        if m == WM_PAINT {
+            ReleaseDC(Some(h), dc);
+        }
+    }
+    result
+}
+unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT {
+    let bar = w == BAR_HWND.get();
+    match m {
+        WM_CLOSE => post(w, EXIT),
+        WM_CONTEXTMENU if bar && HWND(k.0 as _) == w => post(w, PREFS),
+        WM_COMMAND if k.0 >> 16 == 0 || (k.0 >> 16 == 1 && k.0 & 65535 == SERVICE as usize) => {
+            post(w, (k.0 & 65535) as _)
+        }
+        WM_DRAWITEM if l.0 != 0 => {
+            paint_button(&*(l.0 as *const DRAWITEMSTRUCT));
+            return LRESULT(1);
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
+            let dc = HDC(k.0 as _);
+            let n = GetDlgCtrlID(HWND(l.0 as _));
+            let bg = if matches!(n, KEY | MODEL) {
+                SOFT
+            } else {
+                PAPER
+            };
+            SetTextColor(
+                dc,
+                if matches!(n, TITLE | HINT | STATUS) {
+                    ACCENT
+                } else {
+                    INK
+                },
+            );
+            SetBkColor(dc, bg);
+            SetDCBrushColor(dc, bg);
+            return LRESULT(GetStockObject(DC_BRUSH).0 as _);
+        }
+        WM_MOUSEACTIVATE if bar => {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let h = WindowFromPoint(p);
+            let n = GetDlgCtrlID(h);
+            if n == EDIT || n == CONTEXT {
+                if !ACTIVE.get()
+                    && candidate().is_none_or(|c| c.root != foreground() || c.pid != owner(c.root))
+                {
+                    remember()
+                }
+                return LRESULT(MA_NOACTIVATE as _);
+            }
+            if matches!(n, ALLOW | DENY | CLOSE | MIC | STOP | SAMPLE)
+                && IsWindowEnabled(h).as_bool()
+            {
+                if n == MIC && !ACTIVE.get() {
+                    remember()
+                }
+                if (l.0 >> 16) as u32 == WM_LBUTTONDOWN {
+                    PRESS.set(Some((n, PROMPT.get())));
+                    SetCapture(w);
+                }
+                return LRESULT(MA_NOACTIVATEANDEAT as _);
+            }
+            return LRESULT(MA_NOACTIVATE as _);
+        }
+        WM_LBUTTONUP if bar && PRESS.get().is_some() => {
+            let (n, stamp) = PRESS.take().unwrap();
+            let _ = ReleaseCapture();
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok()
+                && WindowFromPoint(pt) == control(w, n)
+                && stamp == PROMPT.get()
+            {
+                post(w, n)
+            }
+        }
+        WM_CAPTURECHANGED if bar => {
+            PRESS.set(None);
+        }
+        WM_ACTIVATE if bar && k.0 & 65535 != 0 && l.0 != 0 && !ACTIVE.get() => {
+            if candidate().is_some_and(|c| c.root.0 != l.0 as u64) {
+                WHY.set("Focus changed before Orbit activated.");
+                CANDIDATE.replace(None);
+            }
+        }
+        WM_DPICHANGED | WM_DISPLAYCHANGE => post(w, REPOSITION),
+        TRAY if l.0 as u32 == WM_LBUTTONUP => post(w, RECALL),
+        TRAY if l.0 as u32 == WM_RBUTTONUP => post(w, PREFS),
+        WM_LBUTTONDOWN | WM_LBUTTONUP if bar && PREVIEW.with_borrow(Option::is_some) => {
+            let x = l.0 as i16 as i32 - px(24);
+            let y = (l.0 >> 16) as i16 as i32 - px(250);
+            PREVIEW.with_borrow_mut(|v| {
+                let f = v.as_mut().unwrap();
+                let size = preview_size(f);
+                if m == WM_LBUTTONDOWN {
+                    MASK.set(
+                        ((0..size.0).contains(&x) && (0..size.1).contains(&y)).then_some((x, y)),
+                    );
+                    if MASK.get().is_some() {
+                        SetCapture(w);
+                    }
+                } else if let Some(a) = MASK.take() {
+                    let _ = ReleaseCapture();
+                    let mask =
+                        mask_preview(f, size, a, (x.clamp(0, size.0 - 1), y.clamp(0, size.1 - 1)));
+                    MASKS.with_borrow_mut(|m| {
+                        if m.len() < 128 {
+                            m.push(mask)
+                        }
+                    });
+                    PAINTED.set(false);
+                    let _ = InvalidateRect(Some(w), None, true);
+                }
+            });
+        }
+        WM_PAINT if bar => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(w, &mut ps);
+            PREVIEW.with_borrow(|v| {
+                if let Some(f) = v {
+                    let (a, b) = preview_size(f);
+                    let info = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER {
+                            biSize: size_of::<BITMAPINFOHEADER>() as _,
+                            biWidth: f.width as _,
+                            biHeight: -(f.height as i32),
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    if StretchDIBits(
+                        dc,
+                        px(24),
+                        px(250),
+                        a,
+                        b,
+                        0,
+                        0,
+                        f.width as _,
+                        f.height as _,
+                        Some(f.bytes.as_ptr().cast()),
+                        &info,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    ) > 0
+                    {
+                        PAINTED.set(true);
+                    }
+                }
+            });
+            let _ = EndPaint(w, &ps);
+        }
+        _ => return DefWindowProcW(w, m, k, l),
+    }
+    LRESULT(0)
+}
+
+struct Part {
+    h: HWND,
+    rect: [i32; 4],
+    font: usize,
+}
+struct Surface {
+    w: HWND,
+    parts: Vec<Part>,
+    fonts: [HFONT; 4],
+    dpi: i32,
+}
+impl Surface {
+    unsafe fn new(instance: HINSTANCE, bar: bool) -> Fallible<Self> {
+        let (name, style, ex) = if bar {
+            (
+                w!("Orbit · Command Bar"),
+                WS_POPUP,
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            )
+        } else {
+            (
+                w!("Orbit · Model Setup"),
+                WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                WINDOW_EX_STYLE(0),
+            )
+        };
+        let w = CreateWindowExW(
+            ex,
+            w!("OrbitProduct"),
+            name,
+            style | WS_CLIPCHILDREN,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|_| "Could not create Orbit window.")?;
+        let mut parts = vec![];
+        let mut add = |id: i32,
+                       c: PCWSTR,
+                       label: &str,
+                       style: u32,
+                       rect: [i32; 4],
+                       font: usize|
+         -> Fallible<()> {
+            let h = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                c,
+                PCWSTR(wide(label).as_ptr()),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+                0,
+                0,
+                10,
+                10,
+                Some(w),
+                Some(HMENU(id as _)),
+                Some(instance),
+                None,
+            )
+            .map_err(|_| "Could not create control.")?;
+            parts.push(Part { h, rect, font });
+            Ok(())
+        };
+        let tab = WS_TABSTOP.0;
+        let button = tab | BS_OWNERDRAW as u32;
+        let field = tab | ES_AUTOHSCROLL as u32;
+        if bar {
+            BAR_HWND.set(w);
+            add(EDIT, w!("EDIT"), "", field, [20, 10, 258, 24], 0)?;
+            add(MIC, w!("BUTTON"), "\u{e720}", button, [284, 5, 37, 32], 3)?;
+            add(STOP, w!("BUTTON"), "Stop", button, [290, 5, 58, 32], 1)?;
+            add(STATUS, w!("STATIC"), "", 0, [20, 44, 320, 22], 1)?;
+            add(
+                CONTEXT,
+                w!("EDIT"),
+                "",
+                tab | WS_VSCROLL.0 | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+                [20, 72, 410, 116],
+                0,
+            )?;
+            add(
+                HINT,
+                w!("STATIC"),
+                "Drag over private areas to mask them. Check the preview.",
+                0,
+                [24, 216, 444, 32],
+                1,
+            )?;
+            add(DENY, w!("BUTTON"), "Deny", button, [204, 202, 90, 34], 1)?;
+            add(ALLOW, w!("BUTTON"), "Allow", button, [304, 202, 126, 34], 1)?;
+            add(
+                SAMPLE,
+                w!("BUTTON"),
+                "Allow samples",
+                button,
+                [20, 202, 164, 34],
+                1,
+            )?;
+            add(CLOSE, w!("BUTTON"), "Done", button, [304, 202, 126, 34], 1)?;
+            send(
+                w,
+                EDIT,
+                EM_SETCUEBANNER,
+                1,
+                w!("Control computer…").as_ptr() as _,
+            );
+            let _ =
+                windows::Win32::UI::Shell::SetWindowSubclass(control(w, EDIT), Some(hint), 1, 0);
+            send(w, EDIT, 0xc5, 4097, 0);
+        } else {
+            add(TITLE, w!("STATIC"), "Model setup", 0, [32, 26, 332, 42], 2)?;
+            add(10, w!("STATIC"), "Provider", 0, [32, 87, 330, 22], 1)?;
+            add(
+                SERVICE,
+                w!("COMBOBOX"),
+                "",
+                tab | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
+                [32, 111, 352, 220],
+                0,
+            )?;
+            add(11, w!("STATIC"), "Model ID", 0, [32, 160, 220, 21], 1)?;
+            add(
+                MODEL,
+                w!("EDIT"),
+                "",
+                field | WS_BORDER.0,
+                [32, 184, 352, 29],
+                0,
+            )?;
+            add(HINT, w!("STATIC"), "", 0, [32, 225, 355, 43], 1)?;
+            add(
+                12,
+                w!("STATIC"),
+                "API key · Windows Credential Manager",
+                0,
+                [32, 268, 352, 21],
+                1,
+            )?;
+            add(
+                KEY,
+                w!("EDIT"),
+                "",
+                field | WS_BORDER.0 | ES_PASSWORD as u32,
+                [32, 292, 260, 28],
+                0,
+            )?;
+            add(
+                FORGET,
+                w!("BUTTON"),
+                "Forget",
+                button,
+                [300, 292, 84, 28],
+                1,
+            )?;
+            add(
+                TEXT_ONLY,
+                w!("BUTTON"),
+                "Text only",
+                tab | BS_AUTOCHECKBOX as u32,
+                [32, 331, 130, 27],
+                1,
+            )?;
+            add(
+                STREAM,
+                w!("BUTTON"),
+                "Check text streaming",
+                tab | BS_AUTOCHECKBOX as u32,
+                [176, 331, 207, 27],
+                1,
+            )?;
+            add(STATUS, w!("STATIC"), "", 0, [32, 370, 352, 68], 1)?;
+            add(RUN, w!("BUTTON"), "Launch", button, [32, 448, 352, 44], 1)?;
+            add(DENY, w!("BUTTON"), "Decline", button, [32, 448, 110, 44], 1)?;
+            add(
+                ALLOW,
+                w!("BUTTON"),
+                "Allow checks",
+                button,
+                [154, 448, 230, 44],
+                1,
+            )?;
+            add(STOP, w!("BUTTON"), "Cancel", button, [32, 448, 352, 44], 1)?;
+            for s in [
+                "Offline demo · deterministic",
+                "OpenAI",
+                "Anthropic",
+                "Ollama · local",
+                "OpenCode Go · metadata only",
+            ] {
+                send(w, SERVICE, CB_ADDSTRING, 0, wide(s).as_ptr() as _);
+            }
+        }
+        Ok(Self {
+            w,
+            parts,
+            fonts: [HFONT::default(); 4],
+            dpi: 0,
+        })
+    }
+    unsafe fn place(&mut self, display: HWND, width: i32, height: i32) {
+        let bar = self.w == BAR_HWND.get();
+        let mon = MonitorFromWindow(display, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as _,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return;
+        }
+        let mut x = 0;
+        let mut y = 0;
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        let dpi = if x == 0 { GetDpiForSystem() } else { x } as i32;
+        SCALE.set(dpi);
+        if self.dpi != dpi {
+            let fonts = [
+                font(16, 400),
+                font(14, 600),
+                font(29, 600),
+                CreateFontW(
+                    -px(17),
+                    0,
+                    0,
+                    0,
+                    400,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY,
+                    0,
+                    w!("Segoe Fluent Icons"),
+                ),
+            ];
+            for part in &self.parts {
+                SendMessageW(
+                    part.h,
+                    WM_SETFONT,
+                    Some(WPARAM(fonts[part.font].0 as _)),
+                    Some(LPARAM(1)),
+                );
+            }
+            for f in self.fonts {
+                if !f.0.is_null() {
+                    let _ = DeleteObject(f.into());
+                }
+            }
+            self.fonts = fonts;
+            self.dpi = dpi;
+        }
+        let r = info.rcWork;
+        let mut bounds = RECT {
+            right: px(width),
+            bottom: px(height),
+            ..Default::default()
+        };
+        if !bar {
+            let _ = AdjustWindowRectExForDpi(
+                &mut bounds,
+                WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                false,
+                WINDOW_EX_STYLE(0),
+                dpi as _,
+            );
+        }
+        let (a, b) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        let top = if bar {
+            r.top + px(16)
+        } else {
+            r.top + (r.bottom - r.top - b) / 2
+        };
+        let _ = SetWindowPos(
+            self.w,
+            if bar { Some(HWND_TOPMOST) } else { None },
+            r.left + (r.right - r.left - a) / 2,
+            top,
+            a,
+            b,
+            SWP_NOACTIVATE
+                | if bar {
+                    SET_WINDOW_POS_FLAGS(0)
+                } else {
+                    SWP_NOZORDER
+                },
+        );
+        if bar {
+            let radius = px(if height == 42 { 42 } else { 28 });
+            let region = CreateRoundRectRgn(0, 0, a + 1, b + 1, radius, radius);
+            if SetWindowRgn(self.w, Some(region), true) == 0 {
+                let _ = DeleteObject(region.into());
+            }
+        }
+        for p in &self.parts {
+            let id = GetDlgCtrlID(p.h);
+            let mut rect = p.rect;
+            if bar {
+                if id == EDIT && height > 42 {
+                    rect[2] = 210
+                }
+                if id == MIC && height > 42 {
+                    rect[0] = 239
+                }
+                if id == STATUS {
+                    rect[2] = width - 36
+                }
+                if height > 300 && matches!(id, ALLOW | DENY | SAMPLE) {
+                    rect[1] = 466
+                }
+            } else if height < 500 && matches!(id, RUN | ALLOW | DENY | STOP | STATUS) {
+                rect[1] -= 100
+            }
+            let [x, y, a, b] = rect.map(px);
+            let _ = MoveWindow(p.h, x, y, a, b, true);
+        }
+        let _ = InvalidateRect(Some(self.w), None, true);
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.w);
+            for f in self.fonts {
+                let _ = DeleteObject(f.into());
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Config {
+    choice: Choice,
+    offline: bool,
+    text_only: bool,
+    stream: bool,
+}
+impl Config {
+    fn read(w: HWND) -> Self {
+        let index = send(w, SERVICE, CB_GETCURSEL, 0, 0) as usize;
+        Self {
+            offline: index == 0,
+            choice: Choice {
+                service: SERVICES[index.saturating_sub(1).min(3)],
+                model: get(w, MODEL).trim().to_string(),
+            },
+            text_only: checked(w, TEXT_ONLY),
+            stream: checked(w, STREAM),
+        }
+    }
+    fn ready(&self) -> Ready {
+        Ready {
+            text: (!self.offline).then(|| self.choice.clone()),
+            visual: (!self.offline && !self.text_only).then(|| self.choice.clone()),
+        }
+    }
+    fn check(&self, ui: &JobUi) -> Fallible<()> {
+        self.validate_capabilities(ui)?;
+        ui.stop.check()?;
+        services::LaunchPreferences {
+            offline: self.offline,
+            text_only: self.text_only,
+            stream: self.stream,
+        }
+        .persist()
+    }
+    fn validate_capabilities(&self, ui: &JobUi) -> Fallible<()> {
+        let core = coordinator();
+        let s = core.current()?;
+        ui.stop.check()?;
+        if self.offline {
+            return command::offline_ready(&self.choice.model);
+        }
+        let c = &self.choice;
+        let key = core_live::provider::key(c, s);
+        let dest = core_live::provider::destination(c);
+        let admit = |why: &str, to: &str| -> Fallible<()> {
+            ui.stop.check()?;
+            if core_live::provider::key(c, s) != key {
+                return Err("Configuration changed. Launch again.");
+            }
+            core.admit(
+                core.permit(s, Capability::Text, why, to)?,
+                Lane::Provider,
+                to,
+            )
+        };
+        ui.status("Checking the selected model…")?;
+        admit("metadata", c.service.endpoint(true))?;
+        services::metadata(c, &ui.stop)?;
+        core.record_probe(s, &key, Mode::Connection)?;
+        if c.service == Service::Go {
+            return Err("Metadata available. Go desktop inference requires service clearance.");
+        }
+        let mut usage = services::Usage::default();
+        for mode in [Mode::TextProbe, Mode::VisualProbe, Mode::StreamProbe] {
+            if (mode == Mode::VisualProbe && self.text_only)
+                || (mode == Mode::StreamProbe && !self.stream)
+            {
+                continue;
+            }
+            ui.status(match mode {
+                Mode::TextProbe => "Checking text…",
+                Mode::StreamProbe => "Checking streaming…",
+                _ => "Checking synthetic vision and structured actions…",
+            })?;
+            admit("synthetic readiness", &dest)?;
+            if mode == Mode::StreamProbe {
+                usage.probe_stream(c, &ui.stop)?
+            } else {
+                services::probe(c, &ui.stop, mode == Mode::VisualProbe)?
+            }
+            core.record_probe(s, &key, mode)?;
+        }
+        ui.stop.check()?;
+        c.persist()
+    }
+}
+enum Job {
+    Readiness,
+    Voice(Receiver<()>),
+    Task(String),
+    Playback(String),
+}
+struct Running {
+    root: StopToken,
+    rx: Receiver<Message>,
+    worker: JoinHandle<Outcome>,
+    guidance: Guidance,
+    voice: Option<Sender<()>>,
+    utterance: Receiver<String>,
+    reply: Option<Sender<Decision>>,
+    stopping: Option<Instant>,
+    play: bool,
+    target: Option<Window>,
+    goal: String,
+    stream: String,
+    sharing: bool,
+}
+struct App {
+    setup: Surface,
+    bar: Surface,
+    display: HWND,
+    config: Config,
+    launched: bool,
+    locked: bool,
+    emergency: crate::desktop::emergency::Emergency,
+    active: Option<Running>,
+    seq: u64,
+    after: Option<i32>,
+    next: Option<String>,
+    last: String,
+    verified: String,
+    recheck: Option<(String, Option<Window>)>,
+    speech: bool,
+    paused: Option<String>,
+    limit: u32,
+    recall: bool,
+    stop_key: &'static str,
+    done: bool,
+    diag: bool,
+    confirm: bool,
+}
+impl App {
+    fn setup(&mut self, status: &str) {
+        let w = self.setup.w;
+        let cfg = Config::read(w);
+        let remote = !cfg.offline;
+        let vault = remote && cfg.choice.service != Service::Ollama;
+        let busy = self.active.is_some();
+        let enabled = !self.confirm && !busy && !self.locked;
+        for n in [KEY, FORGET, 12] {
+            show(w, n, vault)
+        }
+        for n in [TEXT_ONLY, STREAM] {
+            show(w, n, remote && cfg.choice.service != Service::Go)
+        }
+        for n in [SERVICE, MODEL, KEY, FORGET, TEXT_ONLY, STREAM] {
+            enable(w, n, enabled)
+        }
+        show(w, RUN, !busy && !self.confirm);
+        enable(w, RUN, enabled);
+        show(w, ALLOW, self.confirm);
+        show(w, DENY, self.confirm);
+        show(w, STOP, busy);
+        text(
+            w,
+            HINT,
+            if remote {
+                cfg.choice.service.endpoint(false)
+            } else {
+                "On this PC only · no API key or network.\r\nLimited editing, guidance and UI inspection."
+            },
+        );
+        text(w, STATUS, status);
+        unsafe {
+            self.setup
+                .place(self.display, 416, if remote { 520 } else { 420 });
+        }
+    }
+    fn select(&mut self, saved: Option<Choice>) {
+        let w = self.setup.w;
+        text(w, KEY, "");
+        let i = send(w, SERVICE, CB_GETCURSEL, 0, 0) as usize;
+        let model = saved
+            .map(|c| c.model)
+            .unwrap_or_else(|| ["offline-v1", "gpt-6-luna", "", "", ""][i].into());
+        text(w, MODEL, &model);
+        let note = match i {
+            0 => "Ready for an offline session. Microphone off.",
+            3 => "Local endpoints can forward data. Launch asks before synthetic checks.",
+            4 => "Catalog only. Desktop inference unavailable.",
+            _ => {
+                let configured = SERVICES[i - 1].configured();
+                text(
+                    w,
+                    12,
+                    if configured {
+                        "API key · configured · type to replace"
+                    } else {
+                        "API key · Windows Credential Manager"
+                    },
+                );
+                send(
+                    w,
+                    KEY,
+                    EM_SETCUEBANNER,
+                    1,
+                    if configured {
+                        w!("Configured · type to replace")
+                    } else {
+                        w!("Enter API key")
+                    }
+                    .as_ptr() as _,
+                );
+                "Launch saves any new key to Windows and asks before potentially billable checks."
+            }
+        };
+        self.setup(note);
+    }
+    fn launch(&mut self, approved: bool) -> Fallible<()> {
+        if self.active.is_some() || self.launched || self.locked || self.confirm != approved {
+            return Ok(());
+        }
+        let w = self.setup.w;
+        self.confirm = false;
+        let cfg = Config::read(w);
+        let c = &cfg.choice;
+        if !cfg.offline {
+            if !c.valid() {
+                return Err("Enter a supported model ID for this provider.");
+            }
+            if c.service != Service::Ollama {
+                let key = get(w, KEY);
+                text(w, KEY, "");
+                if !key.is_empty() {
+                    c.service.store(key)?;
+                }
+                if !c.service.configured() {
+                    return Err("Enter an API key and launch again.");
+                }
+            }
+            if !approved {
+                self.confirm = true;
+                let calls = 1 + u8::from(!cfg.text_only) + u8::from(cfg.stream);
+                let notice=format!("Allow metadata + {calls} synthetic checks? May cost money. No screen/audio. Task calls · {} per session, {} per UTC day.",self.limit,self.limit*3);
+                self.setup(if c.service == Service::Go {
+                    "Allow one catalog request? No inference."
+                } else {
+                    &notice
+                });
+                return Ok(());
+            }
+        }
+        coordinator().new_session()?;
+        if !cfg.offline {
+            crate::desktop::budget::begin(self.limit)?;
+        }
+        self.config = cfg;
+        self.start(Job::Readiness, Mode::Connection, None, None)?;
+        self.setup("Checking model…");
+        Ok(())
+    }
+    fn layout(&mut self, card: bool) {
+        let b = self.bar.w;
+        let busy = self.active.is_some();
+        let ask = self.active.as_ref().is_some_and(|p| p.reply.is_some());
+        let img = PREVIEW.with_borrow(Option::is_some);
+        let (a, h) = if card {
+            if img {
+                (492, 520)
+            } else {
+                (450, 252)
+            }
+        } else if busy {
+            (360, 74)
+        } else {
+            (334, 42)
+        };
+        unsafe { self.bar.place(self.display, a, h) }
+        show(b, STOP, busy);
+        show(b, STATUS, card || busy);
+        show(b, CONTEXT, card);
+        show(b, HINT, img && card);
+        show(
+            b,
+            SAMPLE,
+            img && card && ask && get(b, CONTEXT).contains("Sample up to"),
+        );
+        show(b, ALLOW, card && ask);
+        show(b, DENY, card && ask);
+        show(b, CLOSE, card && !ask && !busy);
+        enable(b, MIC, !self.locked);
+        enable(b, EDIT, !self.locked);
+        unsafe {
+            let _ = ShowWindow(b, SW_SHOWNOACTIVATE);
+        }
+    }
+    fn result(&mut self, msg: &str) {
+        self.last = msg.into();
+        text(self.bar.w, STATUS, "Orbit  ·  Result");
+        text(self.bar.w, CONTEXT, msg);
+        self.layout(true);
+    }
+    fn start(
+        &mut self,
+        job: Job,
+        mode: Mode,
+        target: Option<Window>,
+        voice: Option<Sender<()>>,
+    ) -> Fallible<()> {
+        if self.active.is_some() || self.locked {
+            return Err("Waiting for confirmed cleanup.");
+        }
+        let root = StopToken::default();
+        if !self.emergency.arm(root.clone()) {
+            return Err("Pending Stop. Try again.");
+        }
+        self.seq += 1;
+        let (out, rx) = channel();
+        let config = self.config.clone();
+        let orbit = id(if self.launched {
+            self.bar.w
+        } else {
+            self.setup.w
+        });
+        let ui = JobUi {
+            orbit,
+            stop: root.clone(),
+            number: self.seq,
+            out,
+            request: Request {
+                mode,
+                choice: config.choice.clone(),
+                ready: config.ready(),
+                previous: None,
+                origin: Some(Origin {
+                    window: target.clone(),
+                }),
+            },
+        };
+        let guidance = Guidance::new(orbit, Appearance::default());
+        let bridge = guidance.clone();
+        let play = matches!(job, Job::Playback(_));
+        let goal = if let Job::Task(ref s) = job {
+            s.clone()
+        } else {
+            String::new()
+        };
+        let (speech, utterance) = sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            bridge.install();
+            let core = coordinator();
+            match job {
+                Job::Task(s) => work(ui, s),
+                Job::Voice(end) => {
+                    let (outcome, final_text) = crate::desktop::core_audio::listen_final(&ui, end);
+                    if let Some(s) = final_text {
+                        let _ = speech.try_send(s);
+                    }
+                    outcome
+                }
+                other => {
+                    if let Err(e) = core.begin(JobId(ui.number), ui.stop.clone()) {
+                        return Outcome {
+                            text: e.into(),
+                            safe: core.snapshot().0.is_none(),
+                        };
+                    }
+                    let res = match other {
+                        Job::Readiness => config.check(&ui),
+                        Job::Playback(s) => {
+                            use windows::Win32::System::Com::*;
+                            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+                                Err("Speech unavailable.")
+                            } else {
+                                let r = voice::speak(&s, &ui.stop);
+                                unsafe { CoUninitialize() };
+                                r
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    let safe = core.finish(res != Err("Playback cleanup unconfirmed"), res.is_ok());
+                    Outcome {
+                        text: res.err().unwrap_or_default().into(),
+                        safe,
+                    }
+                }
+            }
+        });
+        self.active = Some(Running {
+            root,
+            rx,
+            worker,
+            guidance,
+            voice,
+            utterance,
+            reply: None,
+            stopping: None,
+            play,
+            target,
+            goal,
+            stream: String::new(),
+            sharing: false,
+        });
+        ACTIVE.set(true);
+        if self.launched {
+            text(
+                self.bar.w,
+                STATUS,
+                if play {
+                    "Speaking · microphone interrupts"
+                } else {
+                    "Understanding…"
+                },
+            );
+            self.layout(false);
+        }
+        Ok(())
+    }
+    fn submit(&mut self, raw: String) -> Fallible<()> {
+        let s = raw.replace("\r\n", "\n");
+        let mut goal = s.trim_start().to_owned();
+        let mut intent = command::route(&goal);
+        if intent == Intent::Correct {
+            goal = command::correction(&goal).unwrap_or("").to_owned();
+            intent = command::route(&goal);
+        }
+        if intent == Intent::Stop {
+            self.stop();
+            return Ok(());
+        }
+        if self.active.is_some() {
+            self.stop();
+            self.next = Some(goal);
+            return Ok(());
+        }
+        match intent {
+            Intent::Clear => {
+                self.last.clear();
+                self.verified.clear();
+                self.recheck = None;
+                self.layout(false);
+                return Ok(());
+            }
+            Intent::Recheck => {
+                let (read, source) = self
+                    .recheck
+                    .as_ref()
+                    .ok_or("Which window or value should I check?")?;
+                if source.is_some() && source != &candidate() {
+                    return Err("Target changed. Specify the new task and window.");
+                }
+                goal = read.clone();
+                intent = command::route(&goal);
+            }
+            Intent::Recall => {
+                let v = self.verified.clone();
+                if v.is_empty() {
+                    return Err("No verified result in this session.");
+                }
+                self.result(&v);
+                return Ok(());
+            }
+            _ => (),
+        }
+        let mode = command::mode(intent, self.config.offline)?;
+        let special = intent == Intent::Display
+            || (intent == Intent::Act && crate::desktop::notepad::requested(&goal));
+        if !self.config.offline && self.config.text_only && mode != Mode::Answer {
+            return Err("Text only. Open Settings to check vision and actions first.");
+        }
+        let target = if !special && mode != Mode::Answer {
+            let t = candidate().ok_or(WHY.get())?;
+            if !self.restore(&t) {
+                return Err("Original target changed. Refocus the intended window.");
+            }
+            Some(t)
+        } else {
+            None
+        };
+        self.start(Job::Task(goal), mode, target, None)
+    }
+    fn restore(&self, t: &Window) -> bool {
+        if foreground() == id(self.bar.w) || foreground() == id(self.setup.w) {
+            unsafe {
+                let _ = SetForegroundWindow(handle(t.root));
+            }
+        }
+        // Activation crosses input queues. Never reactivate a second time.
+        for _ in 0..10 {
+            if t.current(&StopToken::default()).is_ok() {
+                return true;
+            }
+            if foreground().0 != 0
+                && ![id(self.bar.w), id(self.setup.w), t.root].contains(&foreground())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        false
+    }
+    fn invalidate(&mut self) {
+        PROMPT.set(PROMPT.get().wrapping_add(1));
+        PREVIEW.replace(None);
+        PAINTED.set(false);
+        MASK.set(None);
+        MASKS.with_borrow_mut(Vec::clear);
+        if let Some(p) = &mut self.active {
+            p.reply = None;
+        }
+        text(self.bar.w, CONTEXT, "");
+    }
+    fn stop(&mut self) {
+        if self.after == Some(MIC) {
+            self.after = None
+        }
+        self.next = None;
+        self.paused = None;
+        if let Some(p) = &mut self.active {
+            p.root.request_stop();
+            coordinator().stop();
+            p.stopping.get_or_insert_with(Instant::now);
+            self.invalidate();
+            if self.launched {
+                self.layout(false);
+                text(self.bar.w, STATUS, "Stopping · waiting for cleanup…")
+            } else {
+                self.setup("Cancelling…")
+            }
+        } else if self.launched {
+            text(self.bar.w, CONTEXT, "");
+            self.layout(false)
+        }
+    }
+
+    fn finish(&mut self) -> Fallible<()> {
+        if self.emergency.poll(true) {
+            self.stop()
+        }
+        self.invalidate();
+        let p = self.active.take().unwrap();
+        let outcome = p.worker.join().unwrap_or(Outcome {
+            text: "Worker failed.".into(),
+            safe: false,
+        });
+        ACTIVE.set(false);
+        if !outcome.safe || !p.guidance.released() {
+            self.locked = true;
+            self.after = None;
+            self.next = None;
+            return Err("Cleanup unconfirmed. Work locked. Check devices and partial effects.");
+        }
+        let t = outcome.text;
+        if let Some(action) = self.after.take() {
+            return self.event(action);
+        }
+        if !self.launched {
+            if p.root.cancelled() {
+                self.setup("Checks cancelled.");
+                return Ok(());
+            }
+            if !t.is_empty() {
+                self.setup(&t);
+                return Ok(());
+            }
+            self.launched = true;
+            if let Some(c) = candidate() {
+                self.restore(&c);
+            }
+            unsafe {
+                let _ = ShowWindow(self.setup.w, SW_HIDE);
+            }
+            self.layout(false);
+            return Ok(());
+        }
+        if p.stopping.is_some() || p.root.cancelled() {
+            if let Some(s) = self.next.take() {
+                if t.contains("may have taken effect") || t.contains("partial edit") {
+                    text(self.bar.w, EDIT, &s);
+                    return Err("Earlier edit uncertain. Check the document before resubmitting.");
+                }
+                return self.submit(s);
+            }
+            let status = if self.paused.is_some() {
+                "Paused · Resume restores the draft only."
+            } else {
+                "Stopped · cleanup confirmed."
+            };
+            self.result(&format!(
+                "{status} Check earlier edits or sends. They may remain.\r\n{t}"
+            ));
+        } else if p.play {
+            let last = self.last.clone();
+            self.result(if t.is_empty() { &last } else { &t });
+        } else if p.voice.is_some() {
+            if let Ok(ref s) = p.utterance.try_recv() {
+                if command::route(s) == Intent::Clarify {
+                    text(self.bar.w, EDIT, s);
+                    return Err("Check the transcript before continuing.");
+                }
+                return self.submit(s.clone());
+            }
+            self.result(&t)
+        } else {
+            let verified = matches!(
+                command::route(&p.goal),
+                Intent::Inspect | Intent::Display | Intent::Act
+            ) && coordinator().snapshot().1 == core_live::State::Completed
+                && (t.starts_with("Verified ")
+                    || (t.starts_with("Primary monitor (only active display)")
+                        && t.contains("Verified in Settings"))
+                    || t.starts_with("Answer and completion verified")
+                    || t.starts_with("Visible fixture")
+                    || t.starts_with("Editor read-back"));
+            if verified {
+                self.verified = t
+                    .split_once("\r\nModel interpretation")
+                    .map_or_else(|| t.clone(), |(proof, _)| proof.to_owned());
+                self.recheck = match command::route(&p.goal) {
+                    Intent::Inspect => Some((p.goal.clone(), p.target.clone())),
+                    Intent::Display => Some((p.goal.clone(), None)),
+                    _ => None,
+                };
+            }
+            let report = if command::route(&p.goal) == Intent::Answer
+                && coordinator().snapshot().1 == core_live::State::Completed
+            {
+                format!("Model interpretation\r\n{t}")
+            } else {
+                t
+            };
+            self.result(&report);
+            if self.speech && coordinator().snapshot().1 == core_live::State::Completed {
+                self.start(Job::Playback(report), Mode::Local, None, None)?;
+                text(self.bar.w, CONTEXT, &self.last);
+                self.layout(true)
+            }
+        }
+        Ok(())
+    }
+    fn tick(&mut self) -> Fallible<()> {
+        if self.emergency.poll(false) {
+            self.stop()
+        }
+        let Some(p) = self.active.as_mut() else {
+            if self.launched {
+                let h = unsafe { GetForegroundWindow() };
+                if !h.0.is_null()
+                    && owner(id(h)) != unsafe { GetCurrentProcessId() }
+                    && (h != self.display
+                        || candidate().is_none() && unsafe { GetTickCount64() } % 300 < 36)
+                {
+                    let moved = self.display != h;
+                    self.display = h;
+                    remember();
+                    if !moved {
+                        return Ok(());
+                    }
+                    if !unsafe { IsWindowVisible(control(self.bar.w, CLOSE)) }.as_bool() {
+                        self.layout(false)
+                    }
+                }
+            }
+            return Ok(());
+        };
+        if p.worker.is_finished() {
+            return self.finish();
+        }
+        if let Some(time) = p.stopping {
+            if time.elapsed() > Duration::from_secs(2) {
+                text(
+                    if self.launched {
+                        self.bar.w
+                    } else {
+                        self.setup.w
+                    },
+                    STATUS,
+                    "Stopping · cleanup unconfirmed. Work locked.",
+                )
+            }
+            return Ok(());
+        }
+        let b = self.bar.w;
+        let (stamp, _) = coordinator().snapshot();
+        while let Some(e) = coordinator().poll() {
+            if Some(e.stamp) != stamp || e.stamp.job.0 != self.seq {
+                continue;
+            }
+            match e.event {
+                core_live::Event::PartialTranscript(t) => {
+                    text(b, STATUS, &format!("Listening · {t}"))
+                }
+                core_live::Event::TextDelta(t) => {
+                    if p.stream.len() + t.len() <= 8192 {
+                        p.stream.push_str(&t)
+                    }
+                    text(
+                        b,
+                        STATUS,
+                        &p.stream
+                            .chars()
+                            .rev()
+                            .take(42)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<String>(),
+                    );
+                }
+                _ => (),
+            }
+        }
+        while let Ok(m) = p.rx.try_recv() {
+            match m {
+                Message::Status(s) => {
+                    if p.sharing && !s.starts_with("Sharing") {
+                        text(b, STATUS, &format!("Sharing · {s}"))
+                    } else {
+                        text(if self.launched { b } else { self.setup.w }, STATUS, &s)
+                    }
+                }
+                Message::Target(_) | Message::Verified(_) => (),
+                Message::Ask {
+                    prompt,
+                    preview,
+                    reply,
+                } => {
+                    PROMPT.set(PROMPT.get().wrapping_add(1));
+                    PAINTED.set(false);
+                    PREVIEW.replace(preview);
+                    p.reply = Some(reply);
+                    if p.target.is_none() && foreground() != id(b) {
+                        p.target = Window::bind().ok();
+                    }
+                    text(
+                        b,
+                        STATUS,
+                        if p.sharing {
+                            "Sharing · Permission required"
+                        } else {
+                            "Permission required"
+                        },
+                    );
+                    text(b, CONTEXT, &prompt);
+                    self.layout(true);
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn decide(&mut self, n: i32) -> Fallible<()> {
+        if self.active.as_ref().is_none_or(|p| p.reply.is_none()) {
+            return Ok(());
+        }
+        if n != DENY {
+            if MASK.get().is_some() || PREVIEW.with_borrow(Option::is_some) && !PAINTED.get() {
+                return Ok(());
+            }
+            if let Some(t) = self.active.as_ref().and_then(|p| p.target.as_ref()) {
+                if !self.restore(t) {
+                    self.stop();
+                    return Ok(());
+                }
+            }
+        }
+        let response = if n == DENY {
+            Decision::Deny
+        } else if n == SAMPLE {
+            if MASKS.with_borrow(Vec::is_empty) {
+                text(
+                    self.bar.w,
+                    HINT,
+                    "Drag over a private area before enabling samples.",
+                );
+                return Ok(());
+            }
+            let Some(f) = PREVIEW.take() else {
+                return Ok(());
+            };
+            self.active.as_mut().unwrap().sharing = true;
+            Decision::Sample(f)
+        } else {
+            Decision::Allow(PREVIEW.take())
+        };
+        let reply = self.active.as_mut().unwrap().reply.take().unwrap();
+        self.invalidate();
+        text(
+            self.bar.w,
+            STATUS,
+            if self.active.as_ref().is_some_and(|p| p.sharing) {
+                "Sharing · checking permission"
+            } else {
+                "Checking permission…"
+            },
+        );
+        self.layout(false);
+        let _ = reply.send(response);
+        Ok(())
+    }
+    fn event(&mut self, n: i32) -> Fallible<()> {
+        let w = self.setup.w;
+        let b = self.bar.w;
+        match n {
+            STOP => {
+                if self.confirm {
+                    self.confirm = false;
+                    self.setup("Checks declined.")
+                } else {
+                    self.stop()
+                }
+            }
+            EXIT | SETTINGS | END | DIAGNOSTICS => {
+                if self.active.is_some() || !get(b, EDIT).is_empty() {
+                    let ok = unsafe {
+                        MessageBoxW(
+                            Some(if self.launched { b } else { w }),
+                            w!("Stop work and discard drafts? Prior edits and sends may remain."),
+                            w!("Orbit"),
+                            MB_OKCANCEL | MB_DEFBUTTON2,
+                        )
+                    };
+                    if ok != IDOK {
+                        return Ok(());
+                    }
+                    text(b, EDIT, "");
+                    if self.active.is_some() {
+                        self.after = Some(n);
+                        self.stop();
+                        return Ok(());
+                    }
+                }
+                if self.locked && n != EXIT {
+                    return Err("Cleanup unconfirmed. Restart after manual recovery.");
+                }
+                if n == EXIT || n == DIAGNOSTICS {
+                    self.done = true;
+                    self.diag = n == DIAGNOSTICS;
+                    return Ok(());
+                }
+                coordinator().new_session()?;
+                self.launched = false;
+                self.confirm = false;
+                self.last.clear();
+                self.verified.clear();
+                self.recheck = None;
+                self.speech = false;
+                self.paused = None;
+                CANDIDATE.replace(None);
+                self.invalidate();
+                text(w, KEY, "");
+                unsafe {
+                    let _ = ShowWindow(b, SW_HIDE);
+                }
+                self.setup("Session ended. Launch to start again.");
+                unsafe {
+                    let _ = ShowWindow(w, SW_SHOWNORMAL);
+                    let _ = SetForegroundWindow(w);
+                }
+            }
+            PREFS => unsafe {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let menu = CreatePopupMenu().map_err(|_| "Menu unavailable.")?;
+                let usage = format!(
+                    "Request limits · {} per session / {} per UTC day",
+                    self.limit,
+                    self.limit * 3
+                );
+                let pace = format!("Action speed · {} ms", action_speed().delay_ms());
+                for (cmd, label) in [
+                    (RECALL, "Open Command Bar    Ctrl+Alt+O"),
+                    (LAST, "Last result"),
+                    (PAUSE, "Pause task"),
+                    (RESUME, "Resume draft"),
+                    (SPEED, &pace),
+                    (LIMIT, &usage),
+                    (CLEAR, "Clear context"),
+                    (READ_ALOUD, "Read results aloud · Windows voice"),
+                    (SETTINGS, "Settings"),
+                    (STOP, "Stop"),
+                    (END, "End Session"),
+                    (DIAGNOSTICS, "Advanced · Diagnostics"),
+                    (EXIT, "Exit"),
+                ] {
+                    let flags = if cmd == READ_ALOUD && self.speech {
+                        MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    let _ = AppendMenuW(menu, flags, cmd as _, PCWSTR(wide(label).as_ptr()));
+                }
+                let h = if self.launched { b } else { w };
+                let _ = SetForegroundWindow(h);
+                let which = TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                    pt.x,
+                    pt.y,
+                    None,
+                    h,
+                    None,
+                )
+                .0;
+                let _ = DestroyMenu(menu);
+                if which != 0 {
+                    post(h, which)
+                }
+            },
+            RECALL => unsafe {
+                if self.launched {
+                    if self.active.is_none() {
+                        remember();
+                        if let Some(t) = candidate() {
+                            self.display = handle(t.root)
+                        }
+                        self.layout(false);
+                    }
+                    let _ = SetForegroundWindow(b);
+                    let _ = SetFocus(Some(control(b, EDIT)));
+                } else {
+                    let _ = ShowWindow(w, SW_RESTORE);
+                    let _ = SetForegroundWindow(w);
+                }
+            },
+            REPOSITION => {
+                if self.active.is_some() {
+                    self.stop()
+                }
+                if self.launched {
+                    self.layout(false)
+                } else {
+                    self.setup("Display changed. Check setup.")
+                }
+            }
+            SERVICE if !self.launched && !self.confirm && self.active.is_none() => {
+                self.select(None)
+            }
+            FORGET if !self.launched && !self.confirm && self.active.is_none() => {
+                if unsafe {
+                    MessageBoxW(
+                        Some(w),
+                        w!("Remove this provider's stored key?"),
+                        w!("Orbit"),
+                        MB_OKCANCEL | MB_DEFBUTTON2,
+                    )
+                } == IDOK
+                {
+                    Config::read(w).choice.service.store(String::new())?;
+                    self.select(None);
+                }
+            }
+            RUN if !self.launched => self.launch(false)?,
+            ALLOW if !self.launched => self.launch(true)?,
+            DENY if !self.launched => {
+                self.confirm = false;
+                self.setup("Checks declined. Nothing sent.")
+            }
+            LIMIT if !self.launched && !self.confirm && self.active.is_none() => {
+                self.limit = match self.limit {
+                    12 => 36,
+                    36 => 72,
+                    _ => 12,
+                };
+                self.setup(&format!(
+                    "Request limits · {} per session, {} per UTC day. 6 per job.",
+                    self.limit,
+                    self.limit * 3
+                ));
+            }
+            LIMIT if self.launched && self.active.is_none() => self
+                .result("Open Settings, then use the tray to change request limits before Launch."),
+            _ if !self.launched || self.locked => (),
+            SPEED if self.active.is_none() => {
+                let speed = cycle_speed();
+                self.result(&format!("Action speed · {speed}. Model unchanged."));
+            }
+            PAUSE if self.active.is_some() => {
+                let draft = self
+                    .active
+                    .as_ref()
+                    .map(|p| p.goal.clone())
+                    .filter(|s| !s.is_empty());
+                self.stop();
+                self.paused = draft;
+            }
+            RESUME if self.active.is_none() => {
+                if let Some(s) = self.paused.take() {
+                    text(b, EDIT, &s);
+                    self.result("Review previous effects. Refocus the target before submitting again. Fresh permissions required.");
+                }
+            }
+            READ_ALOUD => self.speech = !self.speech,
+            ALLOW | DENY | SAMPLE => self.decide(n)?,
+            EDIT => {
+                let draft = get(b, EDIT);
+                if !draft.trim().is_empty() {
+                    text(b, EDIT, "");
+                    self.paused = None;
+                    self.submit(draft)?
+                }
+            }
+            MIC => {
+                if let Some(p) = &self.active {
+                    if let Some(f) = &p.voice {
+                        let _ = f.send(());
+                    } else {
+                        self.stop();
+                        self.after = Some(MIC)
+                    }
+                } else {
+                    let (tx, rx) = channel();
+                    self.start(Job::Voice(rx), Mode::Local, None, Some(tx))?;
+                }
+            }
+            LAST if self.active.is_none() && !self.last.is_empty() => {
+                self.result(&self.last.clone())
+            }
+            CLEAR if self.active.is_none() => self.submit("clear context".into())?,
+            CLOSE if self.active.is_none() => {
+                text(b, CONTEXT, "");
+                self.layout(false);
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
+pub(super) unsafe fn run() -> Fallible<bool> {
+    remember();
+    let display = GetForegroundWindow();
+    let instance: HINSTANCE = GetModuleHandleW(None).map_err(|_| "No module")?.into();
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(window),
+        lpszClassName: w!("OrbitProduct"),
+        hInstance: instance,
+        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+        hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
+        ..Default::default()
+    };
+    if RegisterClassW(&class) == 0 {
+        return Err("Could not register Orbit windows.");
+    }
+    let setup = Surface::new(instance, false)?;
+    let bar = Surface::new(instance, true)?;
+    let w = setup.w;
+    let b = bar.w;
+    let emergency = crate::desktop::emergency::Emergency::new();
+    let stop_key = if emergency.register(false) {
+        "Ctrl+Alt+End"
+    } else if emergency.register(true) {
+        "Ctrl+Alt+Pause"
+    } else {
+        return Err("Both Stop shortcuts are in use. Free Ctrl+Alt+End and restart.");
+    };
+    let recall =
+        RegisterHotKey(Some(w), RECALL, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4f).is_ok();
+    let mut tray = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as _,
+        hWnd: w,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: TRAY,
+        hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+        ..Default::default()
+    };
+    for (a, b) in tray.szTip.iter_mut().zip(wide(&format!(
+        "Orbit · Stop {stop_key} · right-click for settings"
+    ))) {
+        *a = b
+    }
+    if !Shell_NotifyIconW(NIM_ADD, &tray).as_bool() {
+        return Err("Tray unavailable. Restart Explorer and try again.");
+    }
+    let options = services::LaunchPreferences::load();
+    let saved = if options.offline {
+        None
+    } else {
+        Choice::load()
+    };
+    send(w, TEXT_ONLY, BM_SETCHECK, options.text_only as usize, 0);
+    send(w, STREAM, BM_SETCHECK, options.stream as usize, 0);
+    let index = saved
+        .as_ref()
+        .and_then(|c| SERVICES.iter().position(|s| s == &c.service))
+        .map_or(0, |i| i + 1);
+    send(w, SERVICE, CB_SETCURSEL, index, 0);
+    let mut a = App {
+        setup,
+        bar,
+        display,
+        config: Config::read(w),
+        launched: false,
+        locked: false,
+        emergency,
+        active: None,
+        seq: 0,
+        after: None,
+        next: None,
+        last: String::new(),
+        verified: String::new(),
+        recheck: None,
+        speech: false,
+        paused: None,
+        limit: 36,
+        recall,
+        stop_key,
+        done: false,
+        diag: false,
+        confirm: false,
+    };
+    a.select(saved);
+    if !a.recall || a.stop_key != "Ctrl+Alt+End" {
+        text(
+            w,
+            STATUS,
+            &format!(
+                "Use the tray to recall Orbit. Emergency Stop · {}",
+                a.stop_key
+            ),
+        );
+    }
+    let _ = ShowWindow(w, SW_SHOWNORMAL);
+    let _ = SetFocus(Some(control(w, SERVICE)));
+    if SetTimer(Some(w), 1, 30, None) == 0 {
+        return Err("Timer unavailable.");
+    }
+    let mut m = MSG::default();
+    while !a.done && GetMessageW(&mut m, None, 0, 0).0 > 0 {
+        let parent = if a.launched { b } else { w };
+        let res = if m.message == WM_TIMER && m.hwnd == w {
+            a.tick()
+        } else if m.message == WM_HOTKEY {
+            a.event(RECALL)
+        } else if m.message == EVENT && (m.hwnd == w || m.hwnd == b) {
+            let n = m.wParam.0 as i32;
+            if matches!(n, ALLOW | DENY | SAMPLE) && m.lParam.0 != PROMPT.get() {
+                continue;
+            }
+            a.event(n)
+        } else if m.message == WM_KEYDOWN && m.wParam.0 == 27 {
+            a.event(STOP)
+        } else if m.message == WM_KEYDOWN && m.wParam.0 == 13 && m.lParam.0 & (1 << 30) == 0 {
+            let id = GetDlgCtrlID(m.hwnd);
+            if m.hwnd == control(b, EDIT) {
+                a.event(EDIT)
+            } else if matches!(id, RUN | DENY | ALLOW | STOP | CLOSE | MIC | SAMPLE) {
+                a.event(id)
+            } else if !a.launched && !a.confirm {
+                a.event(RUN)
+            } else {
+                Ok(())
+            }
+        } else {
+            if !IsDialogMessageW(parent, &m).as_bool() {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            Ok(())
+        };
+        if let Err(e) = res {
+            if a.launched {
+                a.result(e)
+            } else {
+                a.setup(e)
+            }
+        }
+    }
+    let _ = KillTimer(Some(w), 1);
+    let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
+    let _ = UnregisterHotKey(Some(w), RECALL);
+    Ok(a.diag)
+}

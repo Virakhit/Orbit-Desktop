@@ -257,7 +257,26 @@ impl SessionCoordinator {
         let token = {
             let i = self.lock();
             let a = i.check(s)?;
-            Self::validate(a, &g.permit, Lane::Provider, destination)?;
+            // Only a Sharing object can span observations. A generic
+            // Permission is always bound to one exact revision.
+            let issued = g.permit.stamp;
+            if issued.observation > s.observation
+                || (Stamp {
+                    observation: s.observation,
+                    ..issued
+                }) != s
+            {
+                return Err(STALE);
+            }
+            let renewed = Permission {
+                stamp: s,
+                capability: g.permit.capability,
+                purpose: g.permit.purpose.clone(),
+                destination: g.permit.destination.clone(),
+                target: g.permit.target.clone(),
+                issued: g.permit.issued,
+            };
+            Self::validate(a, &renewed, Lane::Provider, destination)?;
             if a.target.as_ref() != Some(current) {
                 return Err(STALE);
             }

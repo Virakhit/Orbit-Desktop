@@ -16,7 +16,7 @@ use windows::{
     core::PWSTR,
     Win32::{
         Foundation::*,
-        Graphics::Gdi::ScreenToClient,
+        Graphics::Gdi::{ClientToScreen, ScreenToClient},
         System::Threading::*,
         UI::{Accessibility::*, HiDpi::*, WindowsAndMessaging::*},
     },
@@ -156,8 +156,19 @@ impl Window {
     }
     pub fn current(&self, stop: &StopToken) -> Fallible<()> {
         stop.check()?;
-        if Self::bind()? != *self {
-            return Err(CHANGED);
+        let now = Self::bind()?;
+        if now != *self {
+            return Err(if self.root != now.root {
+                "Foreground window changed. No further input."
+            } else if self.edit != now.edit {
+                "Focused control changed. Check the target."
+            } else if self.rect != now.rect {
+                "Window moved or resized. Check the target."
+            } else if self.layout != now.layout {
+                "Display layout changed. Check the target."
+            } else {
+                "Process identity, monitor or DPI changed. Re-select the target."
+            });
         }
         stop.check()
     }
@@ -182,6 +193,51 @@ impl Window {
         let frame = Capture(stop.clone())
             .observe(&CaptureTarget::Window(self.root))?
             .frame;
+        self.preview_frame(frame, stop)
+    }
+
+    /// Exclude the OS caret from both the original preview and comparisons.
+    /// Only an ordinary focused EDIT can supply this tiny region. A changed
+    /// caret location changes the mask. Text edits always use full readback.
+    pub(super) fn preview_frame(
+        &self,
+        mut frame: ScreenFrame,
+        stop: &StopToken,
+    ) -> Fallible<ScreenFrame> {
+        self.current(stop)?;
+        if class(self.edit) == "edit" {
+            let mut info = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as _,
+                ..Default::default()
+            };
+            unsafe { GetGUIThreadInfo(0, &mut info) }.map_err(|_| CHANGED)?;
+            if id(info.hwndCaret) == self.edit {
+                let r = info.rcCaret;
+                let width = r.right.saturating_sub(r.left);
+                let height = r.bottom.saturating_sub(r.top);
+                // GUITHREADINFO includes IME padding (16 by 16 for a
+                // one-pixel caret on the Thai/English 96 DPI test host).
+                if (0..=24).contains(&width) && (1..=96).contains(&height) {
+                    let mut pt = POINT {
+                        x: r.left,
+                        y: r.top,
+                    };
+                    if !unsafe { ClientToScreen(info.hwndCaret, &mut pt) }.as_bool() {
+                        return Err(CHANGED);
+                    }
+                    let x = pt.x.saturating_sub(self.rect.x);
+                    let y = pt.y.saturating_sub(self.rect.y);
+                    if x >= 0 && y >= 0 && x < frame.width as i32 && y < frame.height as i32 {
+                        let right = (x + 3).min(frame.width as i32);
+                        let bottom = (y + height + 2).min(frame.height as i32);
+                        for row in y..bottom {
+                            let start = (row as usize * frame.width as usize + x as usize) * 4;
+                            frame.bytes[start..start + (right - x) as usize * 4].fill(0)
+                        }
+                    }
+                }
+            }
+        }
         self.current(stop)?;
         Ok(frame)
     }
@@ -475,6 +531,23 @@ impl Window {
         }
         Ok(())
     }
+    /// Independent freshness guard for a small, focused multiline document.
+    /// Never copied into a prompt or persisted. Some Win32 applications return
+    /// cached pixels for a child EDIT even though the document has changed.
+    pub(super) fn editor_state(
+        &self,
+        stop: &StopToken,
+    ) -> Fallible<Option<(String, usize, usize)>> {
+        self.inspect(stop)?;
+        if self.eligible().is_err() {
+            return Ok(None);
+        }
+        let text = self.read()?;
+        let line = send(self.edit, 0xce, 0, 0)?; // EM_GETFIRSTVISIBLELINE
+        let selection = send(self.edit, 0xb0, 0, 0)?; // EM_GETSEL
+        self.current(stop)?;
+        Ok(Some((text, line, selection)))
+    }
     pub fn read(&self) -> Fallible<String> {
         let mut buf = [0u16; 4098];
         let n = send(self.edit, WM_GETTEXT, buf.len(), buf.as_mut_ptr() as _)?;
@@ -617,9 +690,55 @@ impl<'a> Driver<'a> {
         }
         Ok(())
     }
+    pub(super) fn scroll_verified(&mut self, p: &Step, activity: u32) -> Fallible<()> {
+        let w = self.window;
+        w.inspect(self.stop)?;
+        if p.operation != Op::Scroll || interaction()? != activity {
+            return Err(CHANGED);
+        }
+        if w.eligible().is_err() {
+            return w.scroll(self.stop, p, activity);
+        }
+        w.point(p.x, p.y)?;
+        const FIRST_VISIBLE_LINE: u32 = 0xCE;
+        let before = send(w.edit, FIRST_VISIBLE_LINE, 0, 0)?;
+        self.intervention = activity;
+        self.input_from_baseline(p, "")?;
+        let after = send(w.edit, FIRST_VISIBLE_LINE, 0, 0)?;
+        if (p.text == "down" && after > before) || (p.text == "up" && after < before) {
+            Ok(())
+        } else {
+            Err(UNKNOWN)
+        }
+    }
     pub fn input(&mut self, p: &Step, goal: &str) -> Fallible<()> {
         self.intervention = interaction()?;
         self.input_from_baseline(p, goal)
+    }
+    /// Continue only an exact, previously approved edit, with no global keystrokes.
+    pub(super) fn append_verified(&self, prefix: &str, chunk: &str, activity: u32) -> Fallible<()> {
+        let w = self.window;
+        w.inspect(self.stop)?;
+        w.eligible()?;
+        if interaction()? != activity || self.intervention != activity || w.read()? != prefix {
+            return Err("Editor changed before dispatch. Inspect any partial text.");
+        }
+        let mut expected = prefix.to_owned();
+        for ch in chunk.chars() {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                self.dispatch(WM_CHAR, if *unit == 10 { 13 } else { *unit } as _, 1)?;
+            }
+            expected.push(ch);
+            self.stop.check()?;
+            if w.read()? != expected {
+                return Err("Text changed while typing. No retry. Check partial edits.");
+            }
+        }
+        w.current(self.stop)
+    }
+    pub(super) fn begin_edit(&mut self) -> Fallible<u32> {
+        self.intervention = interaction()?;
+        Ok(self.intervention)
     }
     fn input_from_baseline(&mut self, p: &Step, goal: &str) -> Fallible<()> {
         let w = self.window;
@@ -634,24 +753,7 @@ impl<'a> Driver<'a> {
                     return Err("Text must match your command verbatim.");
                 }
                 w.blank(self.stop)?;
-                // A read-back barrier between characters keeps the OS queue
-                // bounded to one dispatch and catches edits in the same control.
-                let mut prefix = String::new();
-                for ch in p.text.chars() {
-                    for unit in ch.encode_utf16(&mut [0; 2]) {
-                        self.dispatch(WM_CHAR, if *unit == 10 { 13 } else { *unit } as _, 1)?;
-                    }
-                    prefix.push(ch);
-                    self.stop.check()?;
-                    if w.read()? != prefix {
-                        return Err("Text changed while typing. No retry. Check partial edits.");
-                    }
-                    self.stop.check()?;
-                }
-                w.current(self.stop)?;
-                if w.read()? != p.text {
-                    return Err("Exact text mismatch. Partial edit possible, no retry.");
-                }
+                self.append_verified("", &p.text, self.intervention)?;
             }
             Op::Key => {
                 let key = match p.text.as_str() {
