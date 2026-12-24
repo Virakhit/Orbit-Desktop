@@ -1,5 +1,45 @@
 # Orbit Desktop · Windows acceptance · 24 December 2026
 
+**Hold release.** Orbit can read and revalidate a constrained on-screen reference in real Windows controls. End-to-end entry by the model, physical takeover and a whole-task Fast advantage remain unproven. [Requirements](V3_MATRIX.md) · [Reproduction and limits](evidence/acceptance-e3cd645/README.md) · [Results](evidence/acceptance-e3cd645/checks.txt)
+
+## Candidate
+
+Clean master `e3cd6454dc42019d1bd767e39a560656055e38ca` plus uncommitted edits. [91 input hashes](evidence/acceptance-e3cd645/source.sha256). Locked offline release, x64 MSVC, SHA-256 `f65208e56f23804126925019831785ad0ca6e3c9e703ba2bb458d39b5f6bae49`. A byte-matched copy ran in Windows session 1 at Medium integrity with disposable preferences. Final evidence below excludes preliminary builds.
+
+## What actually ran
+
+- **Physical input BLOCKED.** The owner used a stream. The host reported an active console session and matching Default desktop. Two local probes confirmed foreground focus in 2,907 and 5,239 samples. Neither received the required click. The second also observed zero session input-clock changes, pointer movement, keyboard messages or raw device events, with no observer error. The earlier zero-focus issue was resolved. Stream forwarding and human timing remain uncertain. No inference about Orbit hook failure is justified. Physical cutoff against 100 ms, cleanup time and cursor retirement time are unavailable.
+- **Real release EXE.** Setup showed OpenAI Standard by default and Fetch Models. Selected `gpt-6.1-terra` at default Medium and checked the Standard and Fast notices, including 2× cost for Fast. Both declines returned “Nothing sent”. An unsupported Fast selection was refused before approval. The owner authorized disposable-only sharing and paid calls after calibration. QA retained a USD 5 working ceiling. Calibration did not pass. No paid readiness, Command Bar task, Full grant or remote screen sharing ran.
+- **Real local controls, separate test executable.** A new random reference appeared on a loopback Chrome page. The production reader matched the independent fixture value and matched again with a newly opened native editor in front. When the page changed, the reader rejected the old source. Independent editor readback stayed empty. The harness prepared windows and inspected results. It did not perform the transfer.
+- **Implementation.** The new path requires an explicit transfer command, separate cross-app permission, a single strictly formatted visible reference, matching model and local reads, an approved blank destination and exact-value consent. It rejects changed controls, jobs, observations, grants and mismatches. Literal typing remains guarded. Existing Notepad session state ruled out the clean-profile route on this host. The second supported route is a named single-control offline editor.
+- **Isolated and mock.** Isolated EDIT selection lengths were 0 → 13 → 28, with checked hotspot and teardown. A locally seeded press held mouse capture. After cancellation, further motion was refused and release cleared capture. Loopback decoded three frames under one grant and refused later work after revocation. These checks do not establish human interruption or live image behavior.
+
+## Acceptance and performance
+
+| Trial | Current result | Missing evidence |
+|---|---|---|
+| A and B · editor and Explorer | BLOCKED | Command Bar action and independent result for each |
+| C · new reference | PARTIAL locally, live BLOCKED | Real model extraction, approved switch, confirmed write and exact nonempty readback |
+| D · browser and two editors | BLOCKED | One live grant and six verified actions, including a new target |
+| E · cursor, drag and takeover | BLOCKED | Live target alignment, move, clicks, scroll, selection, physical interruption and separate Stop during drag |
+| F · Stop and Revoke | BLOCKED | Distinct in-flight image trials, idle and post-revoke traffic, late-result suppression and charge disclosure |
+
+Six live trial groups were blocked before submission. Standard Medium and served Fast Medium each had zero starts, completions, failures, partial mutations or interruptions. No verified model actions or provider calls. USD 0 test spend. Accuracy, cost per success, actual tier, timing with and without approvals, first visible status, provider latency, cache and tokens are unavailable. No completion distribution or p95. The earlier 29.810 s, six-action, eight-call run is historical context only. Earlier Fast planning measurements cannot establish a 15–20 s workflow.
+
+| Gate | Status | Evidence or blocker |
+|---|---|---|
+| G0 | PASS locally | Formatting, Clippy with warnings denied, locked release. Debug and release each passed 491 tests plus one doctest. Eight of 14 ignored checks run separately. |
+| G1 | PARTIAL | Launcher, Chrome source and native editor inspection. Visible production action outcomes pending. |
+| G2 | BLOCKED | Physical calibration prerequisite unmet. No paid readiness or model-driven Command Bar job. |
+| G3 | PARTIAL | Local source freshness and cancellation checks. Live permission transitions, interruption and concurrent voice/screen outstanding. |
+| G4 | BLOCKED | Single display. Mixed DPI, protected handoff and independent human event trace outstanding. |
+| G5 | BLOCKED | No sustained workflows or verified paired benchmarks. |
+| G6 | DEFERRED | Local development build. Packaging and release decision outstanding. |
+
+---
+
+## Historical acceptance at e9828ce with local changes
+
 **Hold release.** The candidate fixes two input safety defects. Physical takeover is still unproven. The current data cannot establish a faster completed workflow. [Requirement decisions](V3_MATRIX.md) · [Reproduction and limits](evidence/acceptance-e9828ce/README.md) · [Test results](evidence/acceptance-e9828ce/checks.txt)
 
 ## Candidate and safety decision

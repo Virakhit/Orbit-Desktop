@@ -114,6 +114,9 @@ pub fn route(goal: &str) -> Intent {
     if check_local_intent(goal).is_err() {
         return Clarify;
     }
+    if super::transfer::requested(goal) {
+        return Act;
+    }
     let head = t.split([':', '"', '“']).next().unwrap_or_default();
     let has = |words: &[&str]| words.iter().any(|s| head.contains(s));
     if has(&["how do", "how can", "explain how", "ทำอย่างไร", "ทำยังไง"])
@@ -244,6 +247,9 @@ pub fn literal(goal: &str) -> Option<&str> {
 /// Only clear, affirmative imperatives use the first authorized visual
 /// proposal as their plan. Ambiguous verbs and questions stay text-first.
 pub fn needs_plan(intent: Intent, goal: &str) -> bool {
+    if intent == Intent::Act && super::transfer::requested(goal) {
+        return false;
+    }
     let lower = goal.trim().to_lowercase();
     let head = lower.strip_prefix("please ").unwrap_or(&lower);
     if intent == Intent::Act

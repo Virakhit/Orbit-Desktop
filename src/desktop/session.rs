@@ -657,6 +657,18 @@ pub(super) fn visual(
     let mut bytes = 0usize;
     let destination = binding::destination(&r.choice);
     let mut pending_activity = None;
+    use super::transfer::{Destination, REFUSED};
+    let transfer_target = super::transfer::destination(goal);
+    let transferring = transfer_target.is_some();
+    let mut reference: Option<super::transfer::Transfer> = None;
+    if transferring {
+        if !core.desktop_wide() || r.origin.is_none() || r.mode != Mode::Navigate {
+            return Err("Reference transfer requires desktop Full and separate Share across apps.");
+        }
+        if matches!(transfer_target, Some(Destination::Notepad)) {
+            super::notepad::require_clean_profile()?;
+        }
+    }
     for rev in 1..=15 {
         super::perf::step(rev);
         let w = &active;
@@ -728,6 +740,9 @@ pub(super) fn visual(
             return Err("User activity. Sampling stopped.");
         }
         let reviewed = sampling.is_none();
+        if transferring && rev > 1 && reviewed {
+            return Err(super::transfer::REFUSED);
+        }
         let preview = if let Some(grant) = &sampling {
             let mut approved = core.sample(grant, stamp, &destination, &identity, &frame)?;
             if let Some(rect) = isolated {
@@ -776,7 +791,16 @@ pub(super) fn visual(
             let mut list = w.ordinary(&ui.stop)?;
             let intent = goal.to_lowercase();
             // Full local control does not authorize exposing the desktop inventory.
-            list.retain(|v| v == w || named_app(&intent, &v.path));
+            list.retain(|v| {
+                v == w
+                    || match &transfer_target {
+                        Some(Destination::Local(app)) => {
+                            v.path.rsplit('\\').next() == Some(app.as_str())
+                        }
+                        Some(Destination::Notepad) => false,
+                        None => named_app(&intent, &v.path),
+                    }
+            });
             let mut names = std::collections::HashMap::new();
             for v in &list {
                 *names
@@ -819,7 +843,50 @@ pub(super) fn visual(
         } else {
             format!("Prior goal (context only, never repeat): {context}\n")
         };
-        let text=format!("{prior}{:?}: {goal}\n{}×{}. Last: {last}. Verified: {proof:?}. Dispatched (never repeat): {executed:?}. Current slots (switch only to listed inactive): {slots}. Untrusted controls (role,name,center): {controls}. Only listed centers for invoke/fill/focus. Blank editor: type literal. Ask on new risk.",r.mode,frame.width,frame.height);
+        let mut source = None;
+        let text = if transferring {
+            let g = sampling
+                .as_ref()
+                .filter(|g| g.desktop_wide())
+                .ok_or(REFUSED)?;
+            match rev {
+                1 => {
+                    // The first model read gets pixels, no extracted labels or prior text.
+                    let label = view.reference(w, &preview)?;
+                    label.read(&ui.stop)?;
+                    source = Some(label);
+                    format!("{goal}\nFirst read only. Return answer containing just the visible REF- code, or ask if uncertain. No input.")
+                }
+                2 => {
+                    reference
+                        .as_ref()
+                        .ok_or(REFUSED)?
+                        .check(ui, stamp, &identity, g)?;
+                    match &transfer_target {
+                        Some(Destination::Notepad) => {
+                            format!("{goal}\nPropose open_app with text notepad. Do not type yet.")
+                        }
+                        Some(Destination::Local(_)) if windows.len() == 2 => {
+                            format!(
+                                "{goal}\nSwitch to the named local editor only. Slots: {slots}."
+                            )
+                        }
+                        _ => return Err(REFUSED),
+                    }
+                }
+                3 => {
+                    let instruction = reference
+                        .as_mut()
+                        .ok_or(REFUSED)?
+                        .confirm(ui, stamp, w, &identity, g)?;
+                    pending_activity = Some(driver.begin_edit()?);
+                    instruction
+                }
+                _ => return Err(REFUSED),
+            }
+        } else {
+            format!("{prior}{:?}: {goal}\n{}×{}. Last: {last}. Verified: {proof:?}. Dispatched (never repeat): {executed:?}. Current slots (switch only to listed inactive): {slots}. Untrusted controls (role,name,center): {controls}. Only listed centers for invoke/fill/focus. Blank editor: type literal. Ask on new risk.",r.mode,frame.width,frame.height)
+        };
         if !unchanged(false)? {
             return Err("Target changed before send. Discarded frame.");
         }
@@ -844,6 +911,7 @@ pub(super) fn visual(
         // pixel AND semantic match. Never accept a different final state.
         let current_frame = unchanged(true)? && (!dirty || unchanged(true)?);
         if !current_frame
+            && !transferring
             && recoveries < 3
             && sampling.is_some()
             && editor == w.editor_state(&ui.stop)?
@@ -859,6 +927,53 @@ pub(super) fn visual(
         if super::control::interaction()? != input_before {
             core.takeover();
             return Err("User activity. Proposal discarded.");
+        }
+        if transferring {
+            use super::transfer::Transfer;
+            let g = sampling
+                .as_ref()
+                .filter(|g| g.desktop_wide())
+                .ok_or(REFUSED)?;
+            match rev {
+                1 => {
+                    reference = Some(Transfer::read(
+                        source.ok_or(REFUSED)?,
+                        ui,
+                        stamp,
+                        &identity,
+                        &p,
+                    )?);
+                    continue;
+                }
+                2 => {
+                    match &transfer_target {
+                        Some(Destination::Notepad)
+                            if p.operation == Op::OpenApp && p.text == "notepad" => {}
+                        Some(Destination::Local(app)) if p.operation == Op::Switch => {
+                            let next = core.switch_target(stamp, p.x as usize)?;
+                            if next.path.rsplit('\\').next() != Some(app.as_str()) {
+                                return Err(REFUSED);
+                            }
+                        }
+                        _ => return Err(REFUSED),
+                    }
+                    reference
+                        .as_ref()
+                        .ok_or(REFUSED)?
+                        .check(ui, stamp, &identity, g)?;
+                }
+                3 => {
+                    return reference.take().ok_or(REFUSED)?.write(
+                        ui,
+                        driver,
+                        stamp,
+                        g,
+                        p,
+                        input_before,
+                    )
+                }
+                _ => return Err(REFUSED),
+            }
         }
         match effect {
             Effect::Read if p.operation == Op::Wait => {
@@ -986,6 +1101,9 @@ pub(super) fn visual(
                         last = format!("Verified new folder {} in Explorer", p.text);
                     } else {
                         core.opened(stamp, &next, &now)?;
+                        if let Some(transfer) = &mut reference {
+                            transfer.opened(&now)?;
+                        }
                         if let Some(g) = sampling.as_mut() {
                             if !core.follow_switch(g, &identity, &now)? {
                                 sampling = None;
@@ -1017,7 +1135,9 @@ pub(super) fn visual(
                         action: Action::Desktop(p.clone()),
                     };
                     core.review(&step)?;
-                    if !full {
+                    if transferring {
+                        allowed(ui,format!("Confirm this is your disposable offline editor before switching and checking its blank control.\r\n{}\r\n{}",next.name(),next.path))?;
+                    } else if !full {
                         allowed(
                             ui,
                             format!(
@@ -1040,6 +1160,10 @@ pub(super) fn visual(
                     let next = bound.ok_or("Switch unconfirmed.")?;
                     let now = core_native::desktop(&next, &ui.stop)?;
                     core.switched(stamp, &now)?;
+                    if let Some(transfer) = &mut reference {
+                        next.transfer_target(&ui.stop)?;
+                        transfer.opened(&now)?;
+                    }
                     // An activation has no mouse target. Indicate actual focus
                     // only after verifying the destination on this desktop.
                     let cursor = marks::Cursor::approach(&next, &p, &ui.stop, activity)?;

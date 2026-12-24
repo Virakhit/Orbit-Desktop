@@ -15,6 +15,7 @@ mod semantic;
 mod services;
 mod session;
 mod settings;
+mod transfer;
 mod ui;
 mod voice;
 mod worker;

@@ -794,6 +794,29 @@ fn switch_requires_exact_destination_and_new_observation() {
 }
 
 #[test]
+fn transfer_readback_requires_current_grant_and_provider() {
+    let c = SessionCoordinator::new();
+    c.grant_desktop().unwrap();
+    let t = target();
+    let s = c.begin(JobId(1), StopToken::default()).unwrap();
+    c.bind(s, t.clone(), Route::Desktop(Mode::Navigate))
+        .unwrap();
+    let s = c.observed(s, &t).unwrap();
+    let f = ScreenFrame {
+        width: 640,
+        height: 480,
+        media_type: "image/bgra".into(),
+        bytes: vec![3; 640 * 480 * 4],
+    };
+    let g = c.desktop_sharing(s, "provider", &f, &f).unwrap();
+    let token = c.check_sample(&g, s, "provider", &t).unwrap();
+    assert!(c.check_sample(&g, s, "different", &t).is_err());
+    c.revoke();
+    assert!(token.cancelled());
+    assert!(c.check_sample(&g, s, "provider", &t).is_err());
+    assert!(c.covered(s, &t, Capability::Control).is_err());
+}
+#[test]
 fn desktop_scope_follows_a_verified_fifth_successor_not_an_unsolicited_focus_change() {
     use crate::desktop::{agent::Op, control::Window};
     let c = SessionCoordinator::new();

@@ -331,6 +331,44 @@ impl SessionCoordinator {
         g.permit.target = Some(current.clone());
         Ok(())
     }
+    pub(in crate::desktop) fn check_sample(
+        &self,
+        g: &Sharing,
+        s: Stamp,
+        destination: &str,
+        current: &TargetIdentity,
+    ) -> Fallible<StopToken> {
+        let i = self.lock();
+        let a = i.check(s)?;
+        // Only a Sharing object can span observations. A generic
+        // Permission is always bound to one exact revision.
+        let issued = g.permit.stamp;
+        if issued.observation > s.observation
+            || (Stamp {
+                observation: s.observation,
+                ..issued
+            }) != s
+        {
+            return Err(STALE);
+        }
+        let renewed = Permission {
+            stamp: s,
+            capability: g.permit.capability,
+            purpose: g.permit.purpose.clone(),
+            destination: g.permit.destination.clone(),
+            target: g.permit.target.clone(),
+            issued: g.permit.issued,
+        };
+        Self::validate(a, &renewed, Lane::Provider, destination)?;
+        if a.target.as_ref() != Some(current)
+            || a.observation.is_none()
+            || a.uncertain
+            || (g.desktop && !i.access.desktop)
+        {
+            return Err(STALE);
+        }
+        Ok(a.token.clone())
+    }
     pub fn sample(
         &self,
         g: &Sharing,
@@ -339,38 +377,7 @@ impl SessionCoordinator {
         current: &TargetIdentity,
         frame: &ScreenFrame,
     ) -> Fallible<ScreenFrame> {
-        let token = {
-            let i = self.lock();
-            let a = i.check(s)?;
-            // Only a Sharing object can span observations. A generic
-            // Permission is always bound to one exact revision.
-            let issued = g.permit.stamp;
-            if issued.observation > s.observation
-                || (Stamp {
-                    observation: s.observation,
-                    ..issued
-                }) != s
-            {
-                return Err(STALE);
-            }
-            let renewed = Permission {
-                stamp: s,
-                capability: g.permit.capability,
-                purpose: g.permit.purpose.clone(),
-                destination: g.permit.destination.clone(),
-                target: g.permit.target.clone(),
-                issued: g.permit.issued,
-            };
-            Self::validate(a, &renewed, Lane::Provider, destination)?;
-            if a.target.as_ref() != Some(current)
-                || a.observation.is_none()
-                || a.uncertain
-                || (g.desktop && !i.access.desktop)
-            {
-                return Err(STALE);
-            }
-            a.token.clone()
-        };
+        let token = self.check_sample(g, s, destination, current)?;
         if frame.width != g.width
             || frame.height != g.height
             || frame.media_type != g.media_type

@@ -1,0 +1,119 @@
+Windows runtime acceptance | local 2026-12-24
+master e3cd6454dc42019d1bd767e39a560656055e38ca with uncommitted changes
+Source manifest SHA-256 0d51ac1c12ae2fbfd0eee0ad7b0f638859e8dc314dbd5ee52b0fddf2cc5ab06a
+Locked release and normal-user launch copy SHA-256 f65208e56f23804126925019831785ad0ca6e3c9e703ba2bb458d39b5f6bae49
+rustc 1.100.1 (20ddd0171 2026-11-25) | x86_64-pc-windows-msvc
+Fresh CARGO_TARGET_DIR target/acceptance-e3cd645 | process TEMP and TMP in its tmp directory
+Cargo exit status and arguments
+0 fmt --all -- --check
+0 test --release --locked --offline --all-features
+0 build --release --locked --offline
+0 clippy --locked --offline --release --all-targets --all-features -- -D warnings
+0 test --locked --offline --all-features
+
+debug suites with doctest last
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+test result: ok. 133 passed; 0 failed; 14 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+release suites with doctest last
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 133 passed; 0 failed; 14 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+Selected non-ignored regressions
+test desktop::control::v2_control_tests::cancelled_press_never_queues_an_unmatched_release ... ok
+test desktop::core_live::tests::hook_token_fences_work_before_takeover_is_published ... ok
+test desktop::core_live::tests::stale_stop_does_not_open_another_dispatch_after_inflight_speech ... ok
+test desktop::gui::receipt::hardware_and_foreign_injection_always_interrupt ... ok
+test desktop::core_live::tests::transfer_readback_requires_current_grant_and_provider ... ok
+test desktop::transfer::tests::exact_transfer_and_literal_routes_are_distinct ... ok
+test desktop::transfer::tests::reject_invented_or_changed_value ... ok
+test desktop::transfer::tests::reject_reused_window_and_substituted_control ... ok
+test desktop::transfer::tests::sensitive_source_and_embedded_instructions_are_not_data ... ok
+test desktop::transfer::tests::stale_observation_epoch_and_expired_value ... ok
+test desktop::transfer::tests::verified_read_and_exact_editor_proposal_match ... ok
+
+Windows input probe 1 | ms to first foreground sample
+process_session 1 console 1 input_Default_matches True
+state 0
+protocol 0
+remote 0 controlled 0 monitors 1 foreground_available True
+activation_requested True initial_focus True
+foreground_sample 2
+counts {'foreground_sample': 2907} observer_error False signals_pass False
+
+Windows input probe 2 | ms to first foreground sample
+process_session 1 console 1 input_Default_matches True
+state 0
+protocol 0
+remote 0 controlled 0 monitors 1 foreground_available True
+activation_requested True initial_focus True
+foreground_sample 1
+counts {'foreground_sample': 5239} observer_error False signals_pass False
+
+Windows session health during probe 2
+process_session 1 console 1 input_Default_matches True
+state 0
+protocol 0
+remote 0 controlled 0 monitors 1 foreground_available True
+device counts mouse keyboard 2 3
+cursor_available True mouse_present 1
+last_session_event_age_ms 264438
+probe_error False
+
+Production EXE on Default | consent prompts only
+release f65208e56f23804126925019831785ad0ca6e3c9e703ba2bb458d39b5f6bae49 session 1 IL 8192 normal user desktop
+Setup alone, OpenAI Standard default, Fetch visible True
+Terra Medium Standard preflight notice correct, decline nothing sent True
+Terra Medium Fast preflight notice correct, decline nothing sent True
+unsupported Fast rejected before Allow
+exit 0
+
+Selected serial opt-in release tests from disposable cwd
+test binary b969b0c0b17857477e3e559062abb77419c406da9efd1894b2266a659eab15ec
+
+running 7 tests
+test desktop::core_live::tests::three_frames_one_grant_then_revoke ... One grant, decoded PNG sentinels [1, 2, 3], no post-revoke admission or late result.
+ok
+test desktop::marks::cursor_fixture::isolated_drag ... native EDIT x=36 y=36 selected=0
+native EDIT x=163 y=36 selected=13
+native EDIT x=290 y=36 selected=28
+stale typing refused; cancelled motion refused; EDIT capture held then released
+ok
+test desktop::services::binding_rotation_and_delivery_fence ... ok
+test desktop::services::tests::mock_cancel_in_flight ... ok
+test desktop::services::tests::mock_stream_cancel_in_flight ... ok
+test desktop::ui::product::drag::tests::native_bar_drag ... dpi=96 start=799 right=879 left=719 top=12
+ok
+test desktop::ui::product::glass::tests::native_setup_fields ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 1.39s
+
+Independent real Chrome and blank Win32 editor check, opt-in release test
+test binary b969b0c0b17857477e3e559062abb77419c406da9efd1894b2266a659eab15ec
+source_readback_match
+blank_editor_and_source_match
+changed_source_blocked_editor_blank
+PASS separate native destination readback empty; no target actions
+Fixture editor SHA-256 4148f5e11cd86b15dfdc2947c3e6a5743c09f20aab7df6c4fa0cb1ca6e9a08e5

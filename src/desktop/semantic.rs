@@ -49,6 +49,7 @@ impl Node {
 pub struct View {
     pub origin: Option<String>,
     url: Option<String>,
+    document: Option<IUIAutomationElement>,
     nodes: Vec<(Node, IUIAutomationElement)>,
 }
 fn origin(url: &str) -> Fallible<String> {
@@ -110,6 +111,7 @@ pub fn observe(w: &Window, stop: &StopToken) -> Fallible<View> {
                 return Err(BAD);
             }
             root = docs.GetElement(0).map_err(|_| BAD)?;
+            result.document = Some(root.clone());
         }
         let nodes = root
             .FindAll(
@@ -193,7 +195,89 @@ pub fn observe(w: &Window, stop: &StopToken) -> Fallible<View> {
     w.current(stop)?;
     Ok(result)
 }
+// Only a single static label on a reviewed loopback page. Retain the
+// original UIA identities on the job thread, never a screen-text cache.
+pub(super) struct Reference {
+    window: Window,
+    url: String,
+    document: IUIAutomationElement,
+    element: IUIAutomationElement,
+    node: Node,
+}
+impl Reference {
+    pub(super) fn read(&self, stop: &StopToken) -> Fallible<&str> {
+        use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::*};
+        let w = &self.window;
+        w.check_source(stop)?;
+        let api = Automation::new()?.0;
+        let doc = &self.document;
+        let e = &self.element;
+        unsafe {
+            let (x, y) = self.node.center();
+            let point = POINT {
+                x: w.rect.x + x,
+                y: w.rect.y + y,
+            };
+            if GetAncestor(WindowFromPoint(point), GA_ROOT) != handle(w.root)
+                || doc.CurrentIsOffscreen().map_err(|_| BAD)?.as_bool()
+                || e.CurrentIsOffscreen().map_err(|_| BAD)?.as_bool()
+                || e.CurrentIsPassword().map_err(|_| BAD)?.as_bool()
+                || e.CurrentControlType().map_err(|_| BAD)? != UIA_TextControlTypeId
+                || !api
+                    .CompareElements(e, &api.ElementFromPoint(point).map_err(|_| BAD)?)
+                    .map_err(|_| BAD)?
+                    .as_bool()
+            {
+                return Err(BAD);
+            }
+            let mut rect = pixels(e.CurrentBoundingRectangle().map_err(|_| BAD)?);
+            rect.x -= w.rect.x;
+            rect.y -= w.rect.y;
+            let location: IUIAutomationValuePattern = doc
+                .GetCurrentPatternAs(UIA_ValuePatternId)
+                .map_err(|_| BAD)?;
+            if rect != self.node.bounds
+                || location.CurrentValue().map_err(|_| BAD)? != self.url.as_str()
+            {
+                return Err(BAD);
+            }
+            stop.check()?;
+            let text: IUIAutomationTextPattern = doc
+                .GetCurrentPatternAs(UIA_TextPatternId)
+                .map_err(|_| BAD)?;
+            let body = text
+                .DocumentRange()
+                .and_then(|r| r.GetText(64))
+                .map_err(|_| BAD)?
+                .to_string();
+            if body.len() > self.node.name.len() + 2
+                || body.trim_end_matches(['\r', '\n']) != self.node.name
+                || e.CurrentName().map_err(|_| BAD)? != self.node.name.as_str()
+            {
+                return Err(BAD);
+            }
+        }
+        w.check_source(stop)?;
+        super::transfer::value(&self.node.name)
+    }
+}
 impl View {
+    pub(super) fn reference(&self, window: &Window, preview: &ScreenFrame) -> Fallible<Reference> {
+        let [(node, element)] = self.nodes.as_slice() else {
+            return Err(BAD);
+        };
+        if node.role != "text" || !node.visible(preview) || self.origin.is_none() {
+            return Err(BAD);
+        }
+        super::transfer::value(&node.name)?;
+        Ok(Reference {
+            window: window.clone(),
+            url: self.url.clone().ok_or(BAD)?,
+            document: self.document.clone().ok_or(BAD)?,
+            element: element.clone(),
+            node: node.clone(),
+        })
+    }
     pub fn describe(&self, preview: &ScreenFrame) -> String {
         self.nodes
             .iter()

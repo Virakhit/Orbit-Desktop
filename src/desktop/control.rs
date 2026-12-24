@@ -185,6 +185,22 @@ impl Window {
         self.current(stop)?;
         Ok(out)
     }
+    // A previously approved source may remain visible behind another app.
+    // Never focus, capture, or adopt a different root for a background readback.
+    pub(super) fn check_source(&self, stop: &StopToken) -> Fallible<()> {
+        stop.check()?;
+        let mut expected = self.clone();
+        if foreground() != self.root {
+            expected.edit = self.root;
+        }
+        if unsafe {
+            !IsWindowVisible(handle(self.root)).as_bool() || IsIconic(handle(self.root)).as_bool()
+        } || Self::identify(self.root)? != expected
+        {
+            return Err(CHANGED);
+        }
+        stop.check()
+    }
     fn identify(root: WindowId) -> Fallible<Self> {
         let mut affinity = 0;
         if unsafe { GetWindowDisplayAffinity(handle(root), &mut affinity) }.is_err()
@@ -668,6 +684,22 @@ impl Window {
             return Err("Existing document. No typing permitted.");
         }
         Ok(())
+    }
+    pub(super) fn transfer_target(&self, stop: &StopToken) -> Fallible<()> {
+        self.blank(stop)?;
+        if !self.app_matches("notepad") {
+            // Only an ordinary single-control pad, never a form or web view.
+            unsafe {
+                if class(self.edit) != "edit"
+                    || GetWindow(handle(self.root), GW_CHILD).ok() != Some(handle(self.edit))
+                    || GetWindow(handle(self.edit), GW_HWNDNEXT).is_ok()
+                    || !IsWindowVisible(handle(self.edit)).as_bool()
+                {
+                    return Err(LIMITED);
+                }
+            }
+        }
+        self.current(stop)
     }
     /// Independent freshness guard for a small, focused multiline document.
     /// Never copied into a prompt or persisted. Some Win32 applications return
