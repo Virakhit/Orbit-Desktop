@@ -1,3 +1,64 @@
+# Orbit Desktop · Windows release acceptance · 24 December 2026
+
+**Release withheld at `03ebd19`.** Served Fast reduced the time to get the first text plan in these samples. No evidence establishes a faster completed desktop workflow or a 15–20 s six-action run. The owner kept screen sharing off. Physical intervention did not produce a confirmed takeover. [Requirement decisions](V3_MATRIX.md) supersede earlier reports for this candidate.
+
+## Test identity and scope
+
+- Clean `master` at `03ebd19bec0a1b30d28244f0d6d6818ae89c86a6` (parent `b6d9c3d`). [89 inputs](evidence/acceptance-03ebd19/source.sha256) match the earlier usage manifest. Fresh locked release, Rust 1.100.1 x64 MSVC. SHA-256 `b41ae2a6450d6681d6b9a14e9cdecfabe2eb42808b1d09fb00d1fcc1f4427623`. Byte-checked launch copy in `%LOCALAPPDATA%/OrbitDesktop/build/acceptance-b41ae2a6450d/`. No product changes.
+- Windows 11 Home 26300.10251, en-US UI, th-TH culture, one 1920 × 1080 display at 96 DPI. Non-elevated, disposable app preferences. Visible Win32 controls in Setup and Command Bar, Enter, context menu and Last result. The harness prepared targets and read outcomes. No scripted target actions, private screenshots, audio or credential logging. The user authorized live Terra tests without a numeric ceiling. QA applied a USD 5 working limit. No billing settings changed.
+- [Build and test evidence](evidence/acceptance-03ebd19/checks.txt). Formatting and Clippy with warnings denied passed. Both initial test profiles hit OS error 5 creating a temp directory at `src/audio/live/tests.rs:2595`. Setting TEMP and TMP only for the reruns to a writable directory under the fresh target fixed both. Debug and release each passed 482 tests plus one doctest. Of 13 ignored, seven selected checks passed serially and a separate local profile passed. No blanket ignored-test run.
+- Real OpenAI Responses, Windows environment credential, `gpt-6.1-terra`, streaming off. Fetch Models returned 95 IDs including Terra. Decline returned “Nothing sent”. Allow disclosed three synthetic checks, no screen/audio and 2× Fast pricing when selected. Launch left only the 328 × 42 bar at (799,12). A separate discovery of test executables also opened the same-hash build output with a list argument. The extra Orbit dialog was closed without approval or measurements.
+
+## Completed task performance
+
+| Workflow | Earlier live observation | Current Standard | Current served Fast |
+|---|---|---|---|
+| A · disposable editor | 7.056 s, two calls, different Thai edit | BLOCKED at image approval | BLOCKED at image approval |
+| B · Explorer New Folder | 15.3 s, three calls, different name | BLOCKED before local Explorer read | BLOCKED before local Explorer read |
+| C · three apps, six actions | Full 29.810 s, eight calls, 12,173 tokens, USD 0.015093. Ask 28.842 s | BLOCKED at image approval | BLOCKED at image approval |
+
+Historical results use an earlier binary and different grants. No new paired baseline or completion distribution. The [local profile](evidence/acceptance-03ebd19/local.csv) combined five synthetic stages in 19.593 ms cold and 14.838 ms warm median (13.095–27.356, 30 iterations), one TCP connection. Historical [baseline](evidence/perf/stages.csv) warm median 23.743 ms. These tests exclude the remote model and Windows workflow.
+
+## Measured planning latency, live Responses
+
+[Individual commands and stages](evidence/acceptance-03ebd19/commands.csv) · [Readiness receipts](evidence/acceptance-03ebd19/readiness.csv) · [Per-task timing and reproduction](evidence/acceptance-03ebd19/README.md)
+
+The main series ran A, B, C four times per configuration. First round separate, then nine warm observations per row. Times are medians (min–max) in ms. Plan includes transport and provider time. Enter to result ends at refusal. Approval includes GUI and harness delay. Costs cover the nine warm plans only.
+
+| Served tier and effort | First text plan | First visible status control | Enter to refusal | Approval wait | Estimate, µUSD |
+|---|---:|---:|---:|---:|---:|
+| Standard Medium | 2569.5 (2306.2–3103.5) | 68.1 (50.5–94.6) | 3161.7 (2644.2–3629.1) | 246.9 (150.3–292.5) | 10871 |
+| Fast Medium | 1544.2 (1287.7–2110.1) | 59.8 (45.0–114.2) | 2121.5 (1751.7–2448.9) | 217.4 (148.6–394.3) | 21432 |
+| Standard Low | 2428.6 (2334.4–2936.4) | 61.8 (47.8–98.6) | 2948.3 (2627.4–3228.4) | 227.1 (143.2–382.6) | 9951 |
+| Fast Low | 1589.2 (1354.0–1879.8) | 51.2 (47.2–60.2) | 2101.9 (1608.7–2512.1) | 220.7 (125.7–383.6) | 19892 |
+
+Fast cut the sample median plan time by **39.9% at Medium** and **34.6% at Low**. Low versus Medium reduced Standard by 5.5% but increased Fast by 2.9%. The fixed test order and small samples limit the inference. No p95 or default recommendation. All 48 main attempts stopped at an authorization boundary. Zero verified actions, successes, partial effects, unexpected task failures or unplanned interruptions. Accuracy after execution and cost per successful task are undefined.
+
+**Tier and spend.** Twelve captured readiness receipts covering 36 requests and 63 text plans reported the requested service tier, including actual `fast`. The GUI exposed requested and served tier, effort, usage and estimate in Last result. The tested request builder sets `service_tier` and `reasoning.effort` for all four combinations. No independent live pre-TLS field trace. No provider downgrade, rate limit or live rejection was induced. Non-Terra Fast was rejected in Setup before approval. Contract tests alone cover mismatched replies and rate errors. [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) · [Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) · [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create.md)
+
+The 99 calls with complete totals account for 70,429 tokens and **USD 0.150162 estimated** (readiness 0.042923, plans 0.107239). This excludes one three-probe launch whose Last result could not be retrieved and two interrupted transports. Actual billing remains unknown. No usage was imputed. Totals include supplemental checks.
+
+## Cursor, human priority and observation
+
+- **Stop and Revoke** were separate live text-planning runs. The UI reached Stopping within about 8 and 20 ms respectively and reported cleanup at 53.7 and 61.6 ms from the button command. Both warned of possible charges. Full disappeared after Revoke. At +4 s both results were stable and EDIT was blank. These UI times do not measure the 100 ms admission cutoff, actual hardware release or remote cancellation.
+- **Physical takeover remains a release blocker.** The owner confirmed moving the mouse and pressing Shift at the respective cues. Both plans continued to local-read approval. No independent event was detected. A separate 30 s calibration also missed both, so the fault cannot be assigned to Orbit or the input path. No simulated takeover was substituted.
+- **Drag** reached local preview. Declining image delivery left selection length zero. Live target motion, click, double-click, scroll, typing focus, selection, held-input release and interruption during dragging remain unverified. The isolated EDIT test observed 0 → 13 → 28 characters and cursor teardown. No foreground overlay or capture-exclusion pass.
+- **Sharing stayed off.** Local Full was tested separately. No image permission was granted. No real three-app sampling, new-window grant, live mask check or in-flight image revocation could run. Five seconds each of idle Setup and bar sampling found zero and one Orbit TCP rows respectively. Connection counts cannot prove absence of traffic or capture. The loopback-only test decoded three synthetic PNGs and rejected post-revoke work.
+
+## Release gates for this executable
+
+| Gate | Decision | Evidence still needed |
+|---|---|---|
+| G0 | PASS | Locked build, formatting, Clippy and regressions reproduced with process-local temp workaround. |
+| G1 | PARTIAL | Setup and bar exercised. Need verified native actions, blank Notepad profile, Display, browser and cursor outcomes. |
+| G2 | PARTIAL | Real Terra readiness and text planning. GUI execution, external screen authorization, complete usage and independent request evidence blocked. |
+| G3 | PARTIAL | Text interruption only. Physical takeover, adaptive observations, simultaneous voice and screen, and barge-in open. |
+| G4 | BLOCKED | One monitor. Mixed DPI, hot-plug, negative coordinates, input trace, protected surfaces and storage audit pending. |
+| G5 | BLOCKED | Prior gates incomplete. No sustained owner workflows, manual comparison or end-to-end latency and accuracy evidence. |
+| G6 | DEFERRED | Unsigned local preview. Packaging, review and owner release decision pending. |
+
+---
+
 # Orbit Desktop v3 · provider usage limits · 24 December 2026
 
 **Current local preview.** This update supersedes the local 64,000-token and USD 2 per-task checks described below. Readiness and desktop inference use the same quota-free admission path. The provider governs request counts, cumulative tokens and spending. Orbit still reports observed usage, actual processing tier and estimated charges. Missing usage remains unknown. Model Setup discloses that Orbit has no spending cap before approval.

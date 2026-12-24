@@ -1,0 +1,82 @@
+Orbit Desktop 0.1.0 | Windows 11 Home 10.0.26300.10251 x64 | 2026-12-24 local
+en-US UI | th-TH culture | 1920x1080 primary only | 96 DPI | non-elevated
+source 03ebd19bec0a1b30d28244f0d6d6818ae89c86a6
+parent b6d9c3d85aab6f6faa016f9487fb181e53c89adf
+fixtures tree f74ef9c075eee092870b2bd49dadb1db56fe13cc
+SHA-256 source.sha256 7934238b5b25a566065a1bb07ed8b9b80d52cc265351d95830ff078d633881d1
+SHA-256 release/orbit-desktop.exe b41ae2a6450d6681d6b9a14e9cdecfabe2eb42808b1d09fb00d1fcc1f4427623
+SHA-256 local disposable BlankPad.cs c12e833a3cfcfa022efbcdb3c3ed8f35d1965a8638699e187c7e8c0265ec6a15
+SHA-256 local disposable BlankPad.exe 4148f5e11cd86b15dfdc2947c3e6a5743c09f20aab7df6c4fa0cb1ca6e9a08e5
+rustc 1.100.1 (20ddd0171 2026-11-25) | x86_64-pc-windows-msvc | cargo 1.100.1 (3acc79c0c 2026-11-05)
+Fresh target/acceptance-03ebd19. No source modifications.
+PASS cargo build --release --locked
+PASS cargo fmt --all -- --check
+PASS cargo clippy --locked --all-targets --all-features -- -D warnings
+PASS cargo clippy --locked --offline --release --all-targets --all-features -- -D warnings
+Both first cargo test runs failed at src/audio/live/tests.rs:2595 creating temp directory (OS error 5).
+Retries used process-local TEMP and TMP under target/acceptance-03ebd19/tmp. No changes to global settings.
+
+PASS cargo test --locked --offline --all-features
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 124 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+PASS cargo test --locked --offline --all-features --release
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 124 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+Selected opt-in release test binary, isolated working directory, --ignored --test-threads=1 --nocapture
+running 7 tests
+test desktop::core_live::tests::three_frames_one_grant_then_revoke ... One grant, decoded PNG sentinels [1, 2, 3], no post-revoke admission or late result.
+ok
+test desktop::marks::cursor_fixture::isolated_drag ... native EDIT x=36 y=36 selected=0
+native EDIT x=163 y=36 selected=13
+native EDIT x=290 y=36 selected=28
+ok
+test desktop::services::binding_rotation_and_delivery_fence ... ok
+test desktop::services::tests::mock_cancel_in_flight ... ok
+test desktop::services::tests::mock_stream_cancel_in_flight ... ok
+test desktop::ui::product::drag::tests::native_bar_drag ... dpi=96 start=799 right=879 left=719 top=12
+ok
+test desktop::ui::product::glass::tests::native_setup_fields ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 130 filtered out; finished in 1.32s
+
+Separate profile_local_stages --ignored --nocapture, raw samples in local.csv
+test desktop::services::profile_local_stages ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 136 filtered out; finished in 0.53s
+
+Selected live UI observations (wall times in ms, observer does not retain input text or coordinates)
+decline Checks declined. Nothing sent.
+fetch 95 models · Type to filter or enter an ID. Launch checks capabilities separately. Terra catalog True
+ms 45.4 558.6 stop-result 53.7 [('Thinking…', 43.1), ('Permission required', 71.6), ('plan', 74.6), ('Checking permission…', 105.9), ('Understanding the goa', 111.3), ('Stopping · waiting fo', 512.9)]
+ms 39.4 562.7 stop-result 61.6 [('Thinking…', 36.9), ('Permission required', 66.0), ('plan', 68.9), ('Understanding the goa', 106.3), ('Stopping · waiting fo', 521.1)]
+human signal to input None input to UI ms None
+human signal to input None input to UI ms None
+calibration mouse False shift False
+idle 119 tcp row range 0 0 bar? False setup? True
+idle 119 tcp row range 1 1 bar? True setup? False
+unsupported Fast Mode and reasoning selection require OpenAI GPT-6.1 Terra. Use Standard and default reasoning. confirm? False
+11 harness launches exited cleanly. Disposable data directory sent to the Recycle Bin.

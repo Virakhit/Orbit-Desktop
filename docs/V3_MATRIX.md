@@ -1,26 +1,43 @@
-# Orbit Desktop v3 traceability · performance and desktop control
+# Orbit Desktop v3 traceability · Windows acceptance at 03ebd19
 
-[Current evidence and historical reports](V3_RESULTS.md) · Local changes on `b6d9c3d`. Total 164 requirements and 36 scenarios. This section supersedes older status claims for this build. Previous results document their own revisions only. No new live or physical acceptance is claimed.
+[Current run, build identity and gates](V3_RESULTS.md) · [Launcher receipts](evidence/acceptance-03ebd19/readiness.csv) · [Command Bar observations](evidence/acceptance-03ebd19/commands.csv) · [Regression evidence](evidence/acceptance-03ebd19/checks.txt)
+
+164 requirement IDs and 36 scenarios by table row. The counts in older introductions are stale. This review covers the eight new P0s and the related rows below. Historical passes outside the review are not recertified. All eight retain PARTIAL because each has implemented parts and unmet acceptance criteria. BLOCKED describes unavailable trials. MOCK ONLY identifies evidence that exercises a simulated provider or target. No new whole requirement passes.
 
 | ID | Priority | Source | Current | Evidence and remaining scope |
 |---|---|---|---|---|
-| LAT-001 | P0 | perf, ui, session, services, control, semantic | PARTIAL | UX-33. Monotonic job and step spans, transport events and local release microbenchmark. Fresh real-provider stage distributions unavailable. |
-| LAT-002 | P0 | services, command, gui, session, model | PARTIAL | UX-33/36. Loopback connection reuse and lossless encoder measured. First visual proposal for explicit imperatives, conditional readiness and shorter prompts need matched live results. |
-| FST-001 | P0 | ui/product, services, provider/live | PARTIAL | UX-34. Standard default, paid Fast opt-in, Terra gating, readiness binding and actual tier checks. Account eligibility and served Fast unverified. |
-| FST-002 | P0 | services, provider/live, provider_v2_contract | PARTIAL | UX-34. Returned tier, cache accounting, unknown cost, rejection and independent effort contracts. Actual fees and paired trial outstanding. |
-| CUR-001 | P0 | marks, control, folder, session, cursor_fixture | PARTIAL | UX-35, GUI-003. Isolated EDIT selection, per-point tracking, geometry and teardown. Full visible dispatch, mixed DPI and cancellation during drag remain open. |
-| CUR-002 | P0 | gui, control, worker, core_live | PARTIAL | UX-35/36, GUI-002/003. Input tagging, stop token and stale epochs tested. Human movement, typing, key release and recovery need attended testing. |
-| OBS-001 | P0 | session, core_workers, ui, core_tests | PARTIAL | UX-36, GUI-004. One desktop grant, verified transitions and three synthetic frames over loopback. New eligible windows are rebound. Three real applications with one share approval untested. |
-| OBS-002 | P0 | session, core_workers, control, core_tests | PARTIAL | UX-36. Isolated editor mask, changed destinations and targets, revocation during delivery and late result suppression. Real outbound and protected-surface audit pending. |
+| LAT-001 | P0 | perf, ui/product, services | PARTIAL | UX-33. Live planning spans include ack, decision waits, binding and transport. Local preview adds UIA and capture. No complete action trace, first composited frame, cached counts or streaming delta. |
+| LAT-002 | P0 | command, session, model, services | PARTIAL | UX-33/36. Repeated one-call planning with actual Fast and Standard tiers. Local profile used one connection for 31 GETs. No comparable six-action run at either tier. |
+| FST-001 | P0 | ui/product, services, provider/live | PARTIAL | UX-34. Standard default in clean preferences, 2× Fast notice, four real Terra choices, received default and fast, unsupported model guard. Serialized fields covered by contract tests. No independent live body trace, live downgrade or account rotation. |
+| FST-002 | P0 | services, core_provider, provider_v2_contract | PARTIAL | UX-34. Receipts show effort, tier, tokens and estimates. Denials leave cumulative amounts in Last result. Interrupted calls have unknown charges. Cache and downgrade arithmetic MOCK ONLY. No cost per successful GUI job. |
+| CUR-001 | P0 | control, marks, cursor_fixture | PARTIAL | UX-35. Production drag stopped at image consent with selection length zero. Isolated EDIT selected 0 → 13 → 28 with sprite teardown. Actual gesture path, click-through, foreground capture exclusion and mixed DPI BLOCKED. |
+| CUR-002 | P0 | gui/receipt, worker, core_live | PARTIAL | UX-35. Owner reported moving and pressing Shift. Neither trial produced an interruption or an independent input sample. Calibration also missed both. Held input, stale dispatch and physical cutoff unverified. |
+| OBS-001 | P0 | session, core_workers, ui/product | PARTIAL | UX-36. Local Full and external sharing were separate. Owner kept sharing off. Three-window grant, relevant updates and new-window transitions remain MOCK ONLY in this run. |
+| OBS-002 | P0 | session, control, core_tests | PARTIAL | UX-36. Live text Stop and Full Revoke displayed charge uncertainty and left EDIT blank. Synthetic receiver decoded 1/2/3 then rejected further work. Live mask, privileged/unknown surface, idle capture and post-revoke delivery audit BLOCKED. |
 
 | ID | Scenario | Current evidence |
 |---|---|---|
-| UX-33 | Matched cold and warm tasks | BLOCKED for live runs. Local comparison covers specific computation and HTTP stages only. |
-| UX-34 | Standard, Fast and reasoning | PARTIAL. Native isolated controls and offline contracts. No paid trial. |
-| UX-35 | Cursor and physical input | PARTIAL. [Isolated Win32 evidence](evidence/perf/isolated-drag.png) is a renderer composite. No physical takeover test. |
-| UX-36 | Three applications, new target, Stop and Revoke | PARTIAL. Synthetic target and local receiver evidence, no live-provider acceptance. |
+| UX-33 | Matched cold and warm tasks | BLOCKED · The first planning call was timed repeatedly. No matched GUI completions on the current executable. |
+| UX-34 | Standard, Fast and reasoning | PARTIAL · Same goals, permissions and buffered mode across both tiers and efforts. Live rejection, rate limit and downgrade not induced. |
+| UX-35 | Cursor and physical input | BLOCKED · No confirmed human event at the host or production drag under intervention. Supplemental selection evidence only. |
+| UX-36 | Three apps, new target, Stop and Revoke | PARTIAL · Live text cancellation and independent unchanged targets. Single grant and revoked image traffic tested only with synthetic windows on loopback. |
 
-## Owner update · provider usage limits
+## Related requirements reviewed at 03ebd19
+
+These results supersede overlapping historical rows. A narrower result replaces prior verification where the current trial did not cover the whole criterion.
+
+| IDs | Current | Current evidence and remaining work |
+|---|---|---|
+| SES-001/002/003/005, LAU-001–006, UX-001/002, GUI-006, DIS-001–005, UX-21/22/26/27 | PARTIAL | Fresh app preferences, real catalog, Launch, Settings, tier changes, one compact bar and normal exit. No fault matrix, full focus/duplicate-launch tests, independent idle audit or provider coverage. |
+| BAR-001–006, UX-003/009, PRV-002/005/009/010, QAL-006, UX-16/32 | PARTIAL | 328 × 42 bar, approvals, paid disclosure, measured progress and real usage. Partial usage after interruptions, no live SSE/429 or sustained resource trial. |
+| GUI-001, AGT-001/002/006/007, ACT-001/003/004/005/007/008/009, WEB-003/004, UX-28 | PARTIAL | Same natural goals entered through the bar. Only planning and consent exercised. No verified changes in Explorer, browser or editors. |
+| WEB-002, VIS-007, QAL-005/009, UX-04/18 | BLOCKED | Disposable EDIT does not cover native Notepad, one display only, insufficient physical input evidence and no matched live model completion comparison. |
+| GUI-003, UX-004/008, OVR-001/002/003/004/006, VIS-009, UX-12/30 | PARTIAL | Isolated native cursor bounds, selection and teardown plus live denial. Actual foreground path and human release remain open. |
+| GUI-002, SCP-001–004, SAF-001/002/004/005/007, AGT-005, QAL-004, UX-05/29 | PARTIAL | Stop and Revoke during paid text planning. Access indicator cleared. No independent admission timestamp, held-input cleanup or remote cancellation acknowledgment. |
+| GUI-004, AGT-003/004, VIS-001–006/008/010, PER-001–005/010/011, UX-07/14/24 | PARTIAL | No external screen grants. A and C reached local previews. Denial prevented progression. Real ongoing capture, masked delivery, changed scope and post-revoke evidence remain open. |
+| GUI-005 trial (UX-31) | BLOCKED | No voice and simultaneous screen trial in this scope. |
+
+## Historical provider usage limits
 
 The provider governs request, cumulative token and spending limits. The desktop app still meters usage and validates permissions, individual payloads and task lifetime. This section supersedes local quota rules in earlier reports.
 
@@ -41,7 +58,7 @@ This update supersedes earlier quota requirements and historical counter evidenc
 ## Historical GUI session
 
 
-[Current Windows run and historical reports](V3_RESULTS.md) · efb94db + local source fingerprint in the report. All 150 original IDs and 26 scenarios are retained. The six GUI requirements and UX-27 through UX-32 bring the totals to 156 and 32. Evidence from older revisions remains historical, including v2 and the scoped agent results. The new run takes precedence on overlapping checks. A working subcase never qualifies an entire requirement. MOCK ONLY describes simulated model responses.
+[Windows run history](V3_RESULTS.md) · efb94db + local source fingerprint in the report. All 150 original IDs and 26 scenarios are retained. The six GUI requirements and UX-27 through UX-32 bring the totals to 156 and 32. Evidence from older revisions remains historical, including v2 and the scoped agent results. The new run takes precedence on overlapping checks. A working subcase never qualifies an entire requirement. MOCK ONLY describes simulated model responses.
 
 | ID | Priority | Source | Earlier | Current | Evidence and remaining scope |
 |---|---|---|---|---|---|
@@ -208,7 +225,7 @@ See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop 
 | AGT-005 | P0 | command, session, core_live | New | PARTIAL | Ten delayed typed corrections and ten Stops using loopback. No physical takeover or speech evidence. |
 | AGT-006 | P0 | command, session, core_live | New | PARTIAL | Historical loopback inventories. Live editor and browser tasks do not establish unrestricted planning. |
 
-## Scenarios
+## Historical scenarios
 
 | ID | Given | v3 outcome or remaining scenario |
 |---|---|---|
