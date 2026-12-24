@@ -258,6 +258,66 @@ def addition():
         f.fixture.terminate()
         f.fixture.wait(3)
         time.sleep(.25)
+def exit_bar():
+    b=f.bar
+    u.GetLastActivePopup.restype=H
+    def hovered():
+        return bool(u.IsWindowVisible(H(child(b,207))))
+    def reveal():
+        x,y,a,d=rect(child(b,106))
+        u.SetCursorPos(x+a//2,y+d//2)
+        wait(hovered,1)
+        x,y,a,d=rect(child(b,207))
+        u.SetCursorPos(x+a//2,y+d//2)
+        time.sleep(.25)
+        assert hovered() and u.WindowFromPoint(wt.POINT(x+a//2,y+d//2))==child(b,207)
+    def confirm(button):
+        reveal()
+        click(b,207)
+        dialog=wait(lambda:h if (h:=u.GetLastActivePopup(H(b)))!=b else None)
+        assert pid(dialog)==f.app.pid and label(dialog)=="Orbit"
+        wait(lambda:u.IsWindowVisible(H(child(dialog,button))))
+        time.sleep(.25)
+        click(dialog,button)
+    assert label(child(b,207))=="Exit Orbit"
+    left,top,width,height=rect(b)
+    u.SetCursorPos(left,top+height+50)
+    wait(lambda:not hovered(),1)
+    fg=u.GetForegroundWindow()
+    initial=[rect(child(b,i)) for i in (106,137)]
+    f.shot(b,"hover-away")
+    reveal()
+    assert initial==[rect(child(b,i)) for i in (106,137)]
+    assert u.GetForegroundWindow()==fg
+    f.shot(b,"hover-close")
+    u.SetCursorPos(left,top+height+50)
+    wait(lambda:not hovered(),1)
+    print("close revealed on hover then hidden, focus and control bounds unchanged")
+    click(b,106)
+    f.write(b,106,"unfinished draft")
+    confirm(2)
+    assert label(child(b,106))=="unfinished draft"
+    f.write(b,106,"")
+    reveal()
+    click(b,207)
+    assert f.app.wait(5)==0
+    print("draft retained on Cancel, idle close exited")
+    f.launch()
+    f.fixture=subprocess.Popen([sys.executable,f.__file__,'editor'])
+    w=wait(lambda:next(iter(f.visible(f.fixture)),None))
+    f.focus(w)
+    time.sleep(.6)
+    b=f.bar
+    enter(b,"Type: unapproved draft")
+    allow("local observation")
+    assert "Type in" in card()
+    assert u.IsWindowVisible(H(child(b,102)))
+    confirm(2)
+    assert "Type in" in card() and not label(child(w,301))
+    confirm(1)
+    assert f.app.wait(5)==0 and not label(child(w,301))
+    print("pending permission survived Cancel, confirmed exit without input")
+
 def guide():
     f.fixture=subprocess.Popen([sys.executable,f.__file__,'editor'])
     w=wait(lambda:next(iter(f.visible(f.fixture)),None))
@@ -294,6 +354,9 @@ if __name__=='__main__':
         f.launch()
         for name in sys.argv[1:]:
             print(name)
+            if name=="exit":
+                exit_bar()
+                continue
             if name=="variants":
                 for web,n in [(False,1),(False,2),(True,1),(True,2),(True,3)]:
                     exercise_external(web,n)
