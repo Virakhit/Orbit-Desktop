@@ -10,6 +10,8 @@ use crate::desktop::{
 use orbit_desktop::job::JobId;
 use std::time::Duration;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, ODS_FOCUS, ODS_SELECTED};
+mod motion;
+use motion::{Motion, Transition};
 
 const SETTINGS: i32 = 200;
 const DIAGNOSTICS: i32 = 201;
@@ -27,11 +29,19 @@ const HINT: i32 = 212;
 const LIMIT: i32 = 213;
 const RESUME: i32 = 215;
 const TITLE: i32 = 214;
+const MINIMIZE: i32 = 216;
+const RESTORED: i32 = 217;
 const ACCENT: COLORREF = COLORREF(0x715123);
 const PAPER: COLORREF = COLORREF(0xffffff);
 const INK: COLORREF = COLORREF(0x382619);
 const SOFT: COLORREF = COLORREF(0xf8f4ee);
+const PILL: COLORREF = COLORREF(0xdcd9d6);
+const OVERHANG: i32 = 6;
+const EXIT_SIZE: i32 = 20;
+const HOVER_DELAY: Duration = Duration::from_millis(160);
 thread_local! {
+    static WAS_MINIMIZED:Cell<bool>=const{Cell::new(false)};
+    static COMPACT:Cell<bool>=const{Cell::new(false)};
     static WHY:Cell<&'static str>=const{Cell::new("Focus a supported window, then press Ctrl+Alt+O.")};
     static CANDIDATE:RefCell<Option<Window>>=const{RefCell::new(None)};
     static PRESS:Cell<Option<(i32,isize)>>=const{Cell::new(None)};
@@ -94,6 +104,10 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     let primary = matches!(n, RUN | ALLOW);
     let bg = if d.itemState.0 & ODS_SELECTED.0 != 0 {
         COLORREF(0xf0e4db)
+    } else if n == EXIT {
+        COLORREF(0xe6e5e3)
+    } else if n == MIC && COMPACT.get() {
+        PILL
     } else if n == STOP {
         COLORREF(0xf2eafe)
     } else if primary {
@@ -101,16 +115,26 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     } else {
         SOFT
     };
-    let mut r = d.rcItem;
+    let r = d.rcItem;
     let brush = CreateSolidBrush(bg);
     let old = SelectObject(dc, brush.into());
     let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    let _ = RoundRect(dc, 0, 0, r.right + 1, r.bottom + 1, px(16), px(16));
+    if n == EXIT || n == MIC && COMPACT.get() {
+        let _ = FillRect(dc, &r, brush);
+    } else {
+        let _ = RoundRect(dc, 0, 0, r.right + 1, r.bottom + 1, px(16), px(16));
+    }
     SelectObject(dc, pen);
     SelectObject(dc, old);
     let _ = DeleteObject(brush.into());
     let mut buf = [0; 80];
-    let len = GetWindowTextW(h, &mut buf);
+    // Keep the native button name readable by accessibility clients.
+    let len = if n == EXIT {
+        buf[0] = '×' as u16;
+        1
+    } else {
+        GetWindowTextW(h, &mut buf)
+    };
     let f = SendMessageW(h, WM_GETFONT, None, None);
     let old = SelectObject(dc, HGDIOBJ(f.0 as _));
     SetBkMode(dc, TRANSPARENT);
@@ -118,16 +142,23 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
         dc,
         if n == STOP {
             COLORREF(0x3237ad)
+        } else if n == EXIT || n == MIC && COMPACT.get() {
+            COLORREF(0x484442)
         } else if primary && !(d.itemState.0 & ODS_SELECTED.0 != 0) {
             PAPER
         } else {
             INK
         },
     );
+    let mut label_rect = r;
+    if n == EXIT {
+        label_rect.top -= px(2);
+        label_rect.bottom -= px(2);
+    }
     DrawTextW(
         dc,
         &mut buf[..len as usize],
-        &mut r,
+        &mut label_rect,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
     );
     SelectObject(dc, old);
@@ -166,8 +197,8 @@ unsafe extern "system" fn hint(
         let f = SendMessageW(h, WM_GETFONT, None, None);
         let old = SelectObject(dc, HGDIOBJ(f.0 as _));
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(0x786658));
-        let mut placeholder: Vec<_> = "Control computer…".encode_utf16().collect();
+        SetTextColor(dc, COLORREF(0x504d4b));
+        let mut placeholder: Vec<_> = "Control computer".encode_utf16().collect();
         DrawTextW(dc, &mut placeholder, &mut r, DT_SINGLELINE | DT_VCENTER);
         SelectObject(dc, old);
         if m == WM_PAINT {
@@ -180,6 +211,21 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
     let bar = w == BAR_HWND.get();
     match m {
         WM_CLOSE => post(w, EXIT),
+        WM_SYSCOMMAND if bar && k.0 as u32 & 0xfff0 == SC_MINIMIZE => {
+            if !ACTIVE.get() {
+                post(w, MINIMIZE);
+            }
+        }
+        WM_SIZE if bar => {
+            let minimized = k.0 as u32 == SIZE_MINIMIZED;
+            if WAS_MINIMIZED.replace(minimized) && !minimized {
+                post(w, RESTORED);
+            }
+            return DefWindowProcW(w, m, k, l);
+        }
+        WM_SETFOCUS if bar => {
+            let _ = SetFocus(Some(control(w, EDIT)));
+        }
         WM_CONTEXTMENU if bar && HWND(k.0 as _) == w => post(w, PREFS),
         WM_COMMAND if k.0 >> 16 == 0 || (k.0 >> 16 == 1 && k.0 & 65535 == SERVICE as usize) => {
             post(w, (k.0 & 65535) as _)
@@ -188,10 +234,20 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
             paint_button(&*(l.0 as *const DRAWITEMSTRUCT));
             return LRESULT(1);
         }
+        WM_ERASEBKGND if bar && COMPACT.get() => {
+            let dc = HDC(k.0 as _);
+            let mut r = RECT::default();
+            let _ = GetClientRect(w, &mut r);
+            SetDCBrushColor(dc, PILL);
+            FillRect(dc, &r, HBRUSH(GetStockObject(DC_BRUSH).0));
+            return LRESULT(1);
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
             let dc = HDC(k.0 as _);
             let n = GetDlgCtrlID(HWND(l.0 as _));
-            let bg = if matches!(n, KEY | MODEL) {
+            let bg = if bar && COMPACT.get() {
+                PILL
+            } else if matches!(n, KEY | MODEL) {
                 SOFT
             } else {
                 PAPER
@@ -221,7 +277,7 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
                 }
                 return LRESULT(MA_NOACTIVATE as _);
             }
-            if matches!(n, ALLOW | DENY | CLOSE | MIC | STOP | SAMPLE)
+            if matches!(n, ALLOW | DENY | CLOSE | EXIT | MIC | STOP | SAMPLE)
                 && IsWindowEnabled(h).as_bool()
             {
                 if n == MIC && !ACTIVE.get() {
@@ -337,22 +393,64 @@ struct Part {
 struct Surface {
     w: HWND,
     parts: Vec<Part>,
-    fonts: [HFONT; 4],
+    fonts: [HFONT; 5],
     dpi: i32,
+    hover_since: Option<Instant>,
 }
 impl Surface {
+    // Only the visible pill and badge participate in hit testing. The empty
+    // space around the badge belongs to the application underneath.
+    unsafe fn shape(&self, badge: bool) {
+        let mut r = RECT::default();
+        if GetClientRect(self.w, &mut r).is_err() {
+            return;
+        }
+        let pad = px(OVERHANG);
+        let radius = px(if COMPACT.get() { 36 } else { 28 });
+        let region = CreateRoundRectRgn(0, pad, r.right - pad + 1, r.bottom + 1, radius, radius);
+        if badge {
+            let size = px(EXIT_SIZE);
+            let circle = CreateEllipticRgn(r.right - size, 0, r.right, size);
+            CombineRgn(Some(region), Some(region), Some(circle), RGN_OR);
+            let _ = DeleteObject(circle.into());
+        }
+        if SetWindowRgn(self.w, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
+    }
+
+    unsafe fn hover(&mut self) {
+        let mut pt = POINT::default();
+        let over =
+            GetCursorPos(&mut pt).is_ok() && GetAncestor(WindowFromPoint(pt), GA_ROOT) == self.w;
+        let reveal = if over {
+            self.hover_since.get_or_insert_with(Instant::now).elapsed() >= HOVER_DELAY
+        } else {
+            self.hover_since = None;
+            false
+        };
+        let button = control(self.w, EXIT);
+        if IsWindowVisible(button).as_bool() != reveal {
+            if !reveal && GetFocus() == button {
+                let _ = SetFocus(Some(control(self.w, EDIT)));
+            }
+            self.shape(reveal);
+            show(self.w, EXIT, reveal);
+        }
+    }
+
     unsafe fn new(instance: HINSTANCE, bar: bool) -> Fallible<Self> {
         let (name, style, ex) = if bar {
             (
                 w!("Orbit · Command Bar"),
-                WS_POPUP,
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                WS_POPUP | WS_MINIMIZEBOX,
+                WS_EX_APPWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE,
             )
         } else {
             (
                 w!("Orbit · Model Setup"),
                 WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                WINDOW_EX_STYLE(0),
+                WS_EX_APPWINDOW | WS_EX_LAYERED,
             )
         };
         let w = CreateWindowExW(
@@ -370,6 +468,17 @@ impl Surface {
             None,
         )
         .map_err(|_| "Could not create Orbit window.")?;
+        SetLayeredWindowAttributes(w, COLORREF(0), 255, LWA_ALPHA)
+            .map_err(|_| "Cannot initialize Orbit window opacity.")?;
+        for (kind, small) in [(ICON_SMALL, true), (ICON_BIG, false)] {
+            let icon = orbit_icon(instance, small);
+            SendMessageW(
+                w,
+                WM_SETICON,
+                Some(WPARAM(kind as _)),
+                Some(LPARAM(icon.0 as _)),
+            );
+        }
         let mut parts = vec![];
         let mut add = |id: i32,
                        c: PCWSTR,
@@ -401,9 +510,18 @@ impl Surface {
         let field = tab | ES_AUTOHSCROLL as u32;
         if bar {
             BAR_HWND.set(w);
-            add(EDIT, w!("EDIT"), "", field, [20, 10, 258, 24], 0)?;
-            add(MIC, w!("BUTTON"), "\u{e720}", button, [284, 5, 37, 32], 3)?;
-            add(STOP, w!("BUTTON"), "Stop", button, [290, 5, 58, 32], 1)?;
+            add(EDIT, w!("EDIT"), "", field, [16, 13, 0, 22], 4)?;
+            add(MIC, w!("BUTTON"), "\u{e720}", button, [0, 10, 28, 28], 3)?;
+            add(STOP, w!("BUTTON"), "Stop", button, [0, 11, 58, 28], 1)?;
+            add(
+                EXIT,
+                w!("BUTTON"),
+                "Exit Orbit",
+                button,
+                [0, 0, EXIT_SIZE, EXIT_SIZE],
+                0,
+            )?;
+            show(w, EXIT, false);
             add(STATUS, w!("STATIC"), "", 0, [20, 44, 320, 22], 1)?;
             add(
                 CONTEXT,
@@ -437,7 +555,7 @@ impl Surface {
                 EDIT,
                 EM_SETCUEBANNER,
                 1,
-                w!("Control computer…").as_ptr() as _,
+                w!("Control computer").as_ptr() as _,
             );
             let _ =
                 windows::Win32::UI::Shell::SetWindowSubclass(control(w, EDIT), Some(hint), 1, 0);
@@ -528,11 +646,12 @@ impl Surface {
         Ok(Self {
             w,
             parts,
-            fonts: [HFONT::default(); 4],
+            fonts: [HFONT::default(); 5],
             dpi: 0,
+            hover_since: None,
         })
     }
-    unsafe fn place(&mut self, display: HWND, width: i32, height: i32) {
+    unsafe fn place(&mut self, display: HWND, width: i32, height: i32, busy: bool) {
         let bar = self.w == BAR_HWND.get();
         let mon = MonitorFromWindow(display, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
@@ -553,7 +672,7 @@ impl Surface {
                 font(14, 600),
                 font(29, 600),
                 CreateFontW(
-                    -px(17),
+                    -px(14),
                     0,
                     0,
                     0,
@@ -568,6 +687,7 @@ impl Surface {
                     0,
                     w!("Segoe Fluent Icons"),
                 ),
+                font(14, 400),
             ];
             for part in &self.parts {
                 SendMessageW(
@@ -602,14 +722,14 @@ impl Surface {
         }
         let (a, b) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         let top = if bar {
-            r.top + px(16)
+            r.top + px(12)
         } else {
             r.top + (r.bottom - r.top - b) / 2
         };
         let _ = SetWindowPos(
             self.w,
             if bar { Some(HWND_TOPMOST) } else { None },
-            r.left + (r.right - r.left - a) / 2,
+            r.left + (r.right - r.left - a + if bar { px(OVERHANG) } else { 0 }) / 2,
             top,
             a,
             b,
@@ -621,24 +741,48 @@ impl Surface {
                 },
         );
         if bar {
-            let radius = px(if height == 42 { 42 } else { 28 });
-            let region = CreateRoundRectRgn(0, 0, a + 1, b + 1, radius, radius);
-            if SetWindowRgn(self.w, Some(region), true) == 0 {
-                let _ = DeleteObject(region.into());
-            }
+            COMPACT.set(height == 42);
+            self.shape(IsWindowVisible(control(self.w, EXIT)).as_bool());
         }
         for p in &self.parts {
             let id = GetDlgCtrlID(p.h);
             let mut rect = p.rect;
             if bar {
-                if id == EDIT && height > 42 {
-                    rect[2] = 210
-                }
-                if id == MIC && height > 42 {
-                    rect[0] = 239
-                }
-                if id == STATUS {
-                    rect[2] = width - 36
+                let stop_x = width - 82;
+                // A sibling repaint must never obscure the floating close icon.
+                let mic_x = if busy {
+                    stop_x - 36
+                } else {
+                    width - EXIT_SIZE - 24
+                };
+                match id {
+                    EXIT => {
+                        let size = px(EXIT_SIZE);
+                        let _ = SetWindowPos(
+                            p.h,
+                            Some(HWND_TOP),
+                            a - size,
+                            0,
+                            size,
+                            size,
+                            SWP_NOACTIVATE,
+                        );
+                        let clip = CreateEllipticRgn(0, 0, size, size);
+                        if SetWindowRgn(p.h, Some(clip), true) == 0 {
+                            let _ = DeleteObject(clip.into());
+                        }
+                        continue;
+                    }
+                    STOP => rect[0] = stop_x,
+                    MIC => {
+                        rect[0] = mic_x;
+                        if !busy {
+                            rect[2] = 24;
+                        }
+                    }
+                    EDIT => rect[2] = mic_x - rect[0] - 6,
+                    STATUS => rect[2] = width - 36,
+                    _ => (),
                 }
                 if height > 300 && matches!(id, ALLOW | DENY | SAMPLE) {
                     rect[1] = 466
@@ -773,6 +917,7 @@ struct Running {
     sharing: bool,
 }
 struct App {
+    motion: Option<Motion>,
     setup: Surface,
     bar: Surface,
     display: HWND,
@@ -797,6 +942,55 @@ struct App {
     confirm: bool,
 }
 impl App {
+    fn cancel_motion(&mut self) {
+        if let Some(motion) = self.motion.take() {
+            unsafe {
+                let _ = KillTimer(Some(self.setup.w), 2);
+                motion.reset();
+            }
+        }
+    }
+    fn animate(&mut self, kind: Transition) {
+        self.cancel_motion();
+        let w = if self.launched {
+            self.bar.w
+        } else {
+            self.setup.w
+        };
+        unsafe {
+            self.motion = Motion::begin(w, kind);
+            if self.motion.is_some() && SetTimer(Some(self.setup.w), 2, 16, None) != 0 {
+                return;
+            }
+        }
+        self.complete_motion(kind);
+    }
+    fn complete_motion(&mut self, kind: Transition) {
+        match kind {
+            Transition::Exit => {
+                // Keep the last frame transparent until the window is destroyed.
+                self.done = true;
+                return;
+            }
+            Transition::Minimize if self.active.is_none() => unsafe {
+                // Restore the final coordinates while transparent so the shell
+                // does not remember the slide offset as the normal position.
+                if let Some(m) = &self.motion {
+                    m.restore_position();
+                }
+                let _ = ShowWindow(self.bar.w, SW_MINIMIZE);
+            },
+            _ => (),
+        }
+        self.cancel_motion();
+    }
+    fn advance_motion(&mut self) {
+        if let Some(motion) = &self.motion {
+            if !unsafe { motion.frame() } {
+                self.complete_motion(motion.kind);
+            }
+        }
+    }
     fn setup(&mut self, status: &str) {
         let w = self.setup.w;
         let cfg = Config::read(w);
@@ -830,7 +1024,7 @@ impl App {
         text(w, STATUS, status);
         unsafe {
             self.setup
-                .place(self.display, 416, if remote { 520 } else { 420 });
+                .place(self.display, 416, if remote { 520 } else { 420 }, busy);
         }
     }
     fn select(&mut self, saved: Option<Choice>) {
@@ -917,6 +1111,7 @@ impl App {
         Ok(())
     }
     fn layout(&mut self, card: bool) {
+        self.cancel_motion();
         let b = self.bar.w;
         let busy = self.active.is_some();
         let ask = self.active.as_ref().is_some_and(|p| p.reply.is_some());
@@ -930,9 +1125,9 @@ impl App {
         } else if busy {
             (360, 74)
         } else {
-            (334, 42)
+            (240 + OVERHANG, 36 + OVERHANG)
         };
-        unsafe { self.bar.place(self.display, a, h) }
+        unsafe { self.bar.place(self.display, a, h, busy) }
         show(b, STOP, busy);
         show(b, STATUS, card || busy);
         show(b, CONTEXT, card);
@@ -948,6 +1143,9 @@ impl App {
         enable(b, MIC, !self.locked);
         enable(b, EDIT, !self.locked);
         unsafe {
+            if !IsWindowVisible(b).as_bool() {
+                self.animate(Transition::Show);
+            }
             let _ = ShowWindow(b, SW_SHOWNOACTIVATE);
         }
     }
@@ -1222,6 +1420,7 @@ impl App {
                 return Ok(());
             }
             self.launched = true;
+            self.cancel_motion();
             if let Some(c) = candidate() {
                 self.restore(&c);
             }
@@ -1297,8 +1496,21 @@ impl App {
         Ok(())
     }
     fn tick(&mut self) -> Fallible<()> {
+        if self
+            .motion
+            .as_ref()
+            .is_some_and(|m| m.kind != Transition::Show)
+        {
+            return Ok(());
+        }
         if self.emergency.poll(false) {
             self.stop()
+        }
+        if self.launched {
+            if self.active.is_none() && unsafe { IsIconic(self.bar.w).as_bool() } {
+                return Ok(());
+            }
+            unsafe { self.bar.hover() }
         }
         let Some(p) = self.active.as_mut() else {
             if self.launched {
@@ -1314,7 +1526,9 @@ impl App {
                     if !moved {
                         return Ok(());
                     }
-                    if !unsafe { IsWindowVisible(control(self.bar.w, CLOSE)) }.as_bool() {
+                    if self.motion.is_none()
+                        && !unsafe { IsWindowVisible(control(self.bar.w, CLOSE)) }.as_bool()
+                    {
                         self.layout(false)
                     }
                 }
@@ -1457,9 +1671,20 @@ impl App {
         Ok(())
     }
     fn event(&mut self, n: i32) -> Fallible<()> {
+        if self
+            .motion
+            .as_ref()
+            .is_some_and(|m| m.kind == Transition::Exit)
+        {
+            return Ok(());
+        }
         let w = self.setup.w;
         let b = self.bar.w;
         match n {
+            MINIMIZE if self.launched && self.active.is_none() => {
+                self.animate(Transition::Minimize)
+            }
+            RESTORED if self.launched && self.active.is_none() => self.animate(Transition::Show),
             STOP => {
                 if self.confirm {
                     self.confirm = false;
@@ -1469,11 +1694,15 @@ impl App {
                 }
             }
             EXIT | SETTINGS | END | DIAGNOSTICS => {
-                if self.active.is_some() || !get(b, EDIT).is_empty() {
+                if self.active.is_some() || self.paused.is_some() || !get(b, EDIT).is_empty() {
                     let ok = unsafe {
                         MessageBoxW(
                             Some(if self.launched { b } else { w }),
-                            w!("Stop work and discard drafts? Prior edits and sends may remain."),
+                            if n == EXIT {
+                                w!("Exit Orbit and discard drafts? Active work will stop. Prior edits and sends may remain.")
+                            } else {
+                                w!("Stop work and discard drafts? Prior edits and sends may remain.")
+                            },
                             w!("Orbit"),
                             MB_OKCANCEL | MB_DEFBUTTON2,
                         )
@@ -1492,10 +1721,11 @@ impl App {
                     return Err("Cleanup unconfirmed. Restart after manual recovery.");
                 }
                 if n == EXIT || n == DIAGNOSTICS {
-                    self.done = true;
                     self.diag = n == DIAGNOSTICS;
+                    self.animate(Transition::Exit);
                     return Ok(());
                 }
+                self.cancel_motion();
                 coordinator().new_session()?;
                 self.launched = false;
                 self.confirm = false;
@@ -1511,6 +1741,7 @@ impl App {
                     let _ = ShowWindow(b, SW_HIDE);
                 }
                 self.setup("Session ended. Launch to start again.");
+                self.animate(Transition::Show);
                 unsafe {
                     let _ = ShowWindow(w, SW_SHOWNORMAL);
                     let _ = SetForegroundWindow(w);
@@ -1567,6 +1798,10 @@ impl App {
             },
             RECALL => unsafe {
                 if self.launched {
+                    self.cancel_motion();
+                    if IsIconic(b).as_bool() {
+                        let _ = ShowWindow(b, SW_RESTORE);
+                    }
                     if self.active.is_none() {
                         remember();
                         if let Some(t) = candidate() {
@@ -1690,6 +1925,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
     let instance: HINSTANCE = GetModuleHandleW(None).map_err(|_| "No module")?.into();
     let class = WNDCLASSW {
         lpfnWndProc: Some(window),
+        hIcon: orbit_icon(instance, false),
         lpszClassName: w!("OrbitProduct"),
         hInstance: instance,
         hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -1719,7 +1955,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: TRAY,
-        hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+        hIcon: orbit_icon(instance, true),
         ..Default::default()
     };
     for (a, b) in tray.szTip.iter_mut().zip(wide(&format!(
@@ -1744,6 +1980,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
         .map_or(0, |i| i + 1);
     send(w, SERVICE, CB_SETCURSEL, index, 0);
     let mut a = App {
+        motion: None,
         setup,
         bar,
         display,
@@ -1778,6 +2015,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
             ),
         );
     }
+    a.animate(Transition::Show);
     let _ = ShowWindow(w, SW_SHOWNORMAL);
     let _ = SetFocus(Some(control(w, SERVICE)));
     if SetTimer(Some(w), 1, 30, None) == 0 {
@@ -1786,7 +2024,10 @@ pub(super) unsafe fn run() -> Fallible<bool> {
     let mut m = MSG::default();
     while !a.done && GetMessageW(&mut m, None, 0, 0).0 > 0 {
         let parent = if a.launched { b } else { w };
-        let res = if m.message == WM_TIMER && m.hwnd == w {
+        let res = if m.message == WM_TIMER && m.hwnd == w && m.wParam.0 == 2 {
+            a.advance_motion();
+            Ok(())
+        } else if m.message == WM_TIMER && m.hwnd == w {
             a.tick()
         } else if m.message == WM_HOTKEY {
             a.event(RECALL)
@@ -1802,7 +2043,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
             let id = GetDlgCtrlID(m.hwnd);
             if m.hwnd == control(b, EDIT) {
                 a.event(EDIT)
-            } else if matches!(id, RUN | DENY | ALLOW | STOP | CLOSE | MIC | SAMPLE) {
+            } else if matches!(id, RUN | DENY | ALLOW | STOP | CLOSE | EXIT | MIC | SAMPLE) {
                 a.event(id)
             } else if !a.launched && !a.confirm {
                 a.event(RUN)
@@ -1825,6 +2066,7 @@ pub(super) unsafe fn run() -> Fallible<bool> {
         }
     }
     let _ = KillTimer(Some(w), 1);
+    let _ = KillTimer(Some(w), 2);
     let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
     let _ = UnregisterHotKey(Some(w), RECALL);
     Ok(a.diag)

@@ -132,7 +132,7 @@ See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop 
 | LAU-004 | P0 | ui/product, services | New | IMPLEMENTED+VERIFIED | Repeated launches show a single bar. Setup hidden, no activation, original editor restored. |
 | LAU-005 | P0 | ui/product, services | New | PARTIAL | Shell menu, Settings, relaunch and exit tested. Mid-task destination switch not fully exercised. |
 | LAU-006 | P1 | ui/product, services | New | PARTIAL | Standard flow excludes Diagnostics. Separate explicit legacy handover needs regression review. |
-| BAR-001 | P0 | ui/product, emergency | New | PARTIAL | Real topmost tool pill 334 × 42 at 96 DPI. 144 DPI and mixed work areas unavailable. |
+| BAR-001 | P0 | ui/product, fixtures/bar_taskbar.py | New | PARTIAL | Follow-up owner request supersedes the no-taskbar criterion. One shell button verified across Setup and the 240 × 36 DIP idle pill with hover close. Native minimize, restore and opacity changes tested at 96 DPI. 144 DPI and mixed work areas unavailable. |
 | BAR-002 | P0 | ui/product, emergency | New | PARTIAL | Inactive launch, app restoration, target-change refusal. Full switch and collision coverage missing. |
 | BAR-003 | P0 | ui/product, emergency | New | PARTIAL | Repeated Enter and three real text edits. Voice final delivery not device-tested. |
 | BAR-004 | P0 | ui/product, emergency | New | PARTIAL | Active and stopping states exercised. No end-to-end live mic, stream and release stall trace. |

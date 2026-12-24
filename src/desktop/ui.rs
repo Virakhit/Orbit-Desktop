@@ -1876,6 +1876,22 @@ unsafe fn font(size: i32, weight: i32) -> HFONT {
     )
 }
 
+// Resource 1 comes from assets/orbit.ico. Shared icons live as long as the
+// module, including when Setup hands over to the bar or Diagnostics.
+unsafe fn orbit_icon(instance: HINSTANCE, small: bool) -> HICON {
+    let size = GetSystemMetrics(if small { SM_CXSMICON } else { SM_CXICON });
+    LoadImageW(
+        Some(instance),
+        PCWSTR(std::ptr::without_provenance(1)), // MAKEINTRESOURCEW(1)
+        IMAGE_ICON,
+        size,
+        size,
+        LR_SHARED,
+    )
+    .map(|handle| HICON(handle.0))
+    .unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default())
+}
+
 unsafe fn app() -> Fallible<()> {
     // Windows 11 starts at build 22000. GetVersionEx is manifest-dependent.
     #[link(name = "ntdll")]
@@ -1935,6 +1951,7 @@ unsafe fn app() -> Fallible<()> {
     let class = w!("OrbitDisplay");
     let c = WNDCLASSW {
         lpfnWndProc: Some(proc),
+        hIcon: orbit_icon(instance, false),
         lpszClassName: class,
         hInstance: instance,
         hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -2444,7 +2461,7 @@ unsafe fn app() -> Fallible<()> {
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: TRAY,
-        hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+        hIcon: orbit_icon(instance, true),
         ..Default::default()
     };
     for (a, b) in tray
