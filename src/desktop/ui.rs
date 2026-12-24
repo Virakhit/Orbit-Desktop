@@ -2,6 +2,7 @@ pub(super) mod presentation;
 use super::marks::{Appearance, Guidance};
 use presentation::{Event, ShareRequest, ShareScope, Stamp, State, View};
 mod panel;
+mod product;
 use super::core_live::coordinator;
 use super::{
     agent::Mode,
@@ -655,6 +656,7 @@ impl Ui {
             number: self.count,
 
             request: Request {
+                origin: None,
                 mode: task.mode,
                 choice: task.choice.clone(),
                 ready: self.ready.clone(),
@@ -1916,6 +1918,18 @@ unsafe fn app() -> Fallible<()> {
         );
         return Ok(());
     }
+    // A second process must not acquire a second UI controller on this desktop.
+    let instance_lock = CreateMutexW(None, false, w!("Local\\OrbitDesktop.Interactive"))
+        .map_err(|_| "Cannot verify interactive ownership.")?;
+    if GetLastError() == ERROR_ALREADY_EXISTS {
+        let _ = CloseHandle(instance_lock);
+        return Err("Orbit is already open. Use its tray menu to recall it.");
+    }
+    // The OS releases this process-lifetime handle on exit, including Diagnostics.
+    if !product::run()? {
+        return Ok(());
+    }
+    coordinator().new_session()?;
     SCALE.set(GetDpiForSystem() as i32);
     let instance: HINSTANCE = GetModuleHandleW(None).map_err(|_| "No module")?.into();
     let class = w!("OrbitDisplay");
@@ -1940,7 +1954,7 @@ unsafe fn app() -> Fallible<()> {
     let w = CreateWindowExW(
         WINDOW_EX_STYLE(0),
         class,
-        w!("Orbit Desktop"),
+        w!("Orbit · Diagnostics"),
         style,
         px(18),
         px(36),

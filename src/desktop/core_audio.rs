@@ -99,11 +99,11 @@ fn collect(
             AudioEvent::AudioState { stamp, state, .. } if stamp == expected => match state {
                 AudioState::Listening => {
                     core.phase(s, State::Listening)?;
-                    ui.status("Listening · local staged transcription · Finish to review")?;
+                    ui.status("Listening · local staged transcription · tap mic to finish")?;
                 }
                 AudioState::Transcribing => {
                     core.phase(s, State::Transcribing)?;
-                    ui.status("Transcribing locally · review before Run")?;
+                    ui.status("Transcribing locally · waiting for final speech")?;
                 }
                 _ => {}
             },
@@ -138,14 +138,14 @@ fn capture(ui: &JobUi, s: Stamp, finish: Receiver<()>, safe: &mut bool) -> Falli
     let core = coordinator();
     let expected = audio_stamp(s);
     let stop = core.token(s)?;
-    let prompt=format!("Allow one live microphone clip and local transcription?\r\n{} · whisper.cpp\r\nUp to 20 s. Repeated short segments for draft text and one final clip. Local server identity and retention unverified. Review before Run.",voice::LOCAL);
+    let prompt=format!("Allow one live microphone clip and local transcription?\r\n{} · whisper.cpp\r\nUp to 20 s. Repeated short segments for draft text and one final clip. Local server identity and retention unverified. Clear final speech submits automatically from the bar.",voice::LOCAL);
     if !matches!(
         core.request(s, Capability::RemoteAudio, || ui.ask(prompt, None, None))?,
         Decision::Allow(None)
     ) {
         return Err("Local transcription declined. No audio captured.");
     }
-    // ARM was a separate explicit microphone choice in the UI.
+    // The bar requires an explicit microphone click and the decision above.
     core.admit(
         core.permit(s, Capability::Microphone, "one clip", "WinMM")?,
         Lane::Mic,
@@ -185,14 +185,24 @@ fn capture(ui: &JobUi, s: Stamp, finish: Receiver<()>, safe: &mut bool) -> Falli
 }
 
 pub(super) fn listen(ui: &JobUi, finish: Receiver<()>) -> Outcome {
+    let (mut outcome, speech) = listen_final(ui, finish);
+    if let Some(s) = speech {
+        outcome.text = format!("Transcript\n{s}");
+    }
+    outcome
+}
+pub(super) fn listen_final(ui: &JobUi, finish: Receiver<()>) -> (Outcome, Option<String>) {
     let core = coordinator();
     let s = match core.begin(JobId(ui.number), ui.stop.clone()) {
         Ok(s) => s,
         Err(e) => {
-            return Outcome {
-                text: e.into(),
-                safe: core.snapshot().0.is_none(),
-            }
+            return (
+                Outcome {
+                    text: e.into(),
+                    safe: core.snapshot().0.is_none(),
+                },
+                None,
+            )
         }
     };
     let mut clean = true;
@@ -204,9 +214,17 @@ pub(super) fn listen(ui: &JobUi, finish: Receiver<()>) -> Outcome {
         "Stopped. Audio discarded.".into()
     } else {
         match result {
-            Ok(text) => format!("Transcript\n{text}"),
+            Ok(text) => {
+                return (
+                    Outcome {
+                        text: String::new(),
+                        safe,
+                    },
+                    Some(text),
+                )
+            }
             Err(e) => e.into(),
         }
     };
-    Outcome { text, safe }
+    (Outcome { text, safe }, None)
 }

@@ -49,7 +49,16 @@ pub fn display(t: &Target, stop: &StopToken) -> Fallible<TargetIdentity> {
         pid: t.pid,
         born,
         monitor: t.layout.primary().id,
-        rect: t.rect,
+        // A maximized Win11 frame extends past the desktop by its invisible
+        // resize border. Keep the original rect for PrintWindow/crop and
+        // t.check(), and restrict actionable points to the visible work area.
+        rect: if unsafe { IsZoomed(super::native::handle(t.window)) }.as_bool()
+            && t.rect.contains_rect(t.layout.primary().work_area)
+        {
+            t.layout.primary().work_area
+        } else {
+            t.rect
+        },
         layout: t.layout.clone(),
     })
 }
@@ -159,6 +168,5 @@ pub(super) fn observe_window(w: &Window, stop: &StopToken) -> Fallible<ScreenFra
         return Err("Observation identity or display geometry changed.");
     }
     validate_frame(&pixels.frame, scope.bounds).map_err(issue_message)?;
-    w.current(stop)?;
-    Ok(pixels.frame)
+    w.preview_frame(pixels.frame, stop)
 }

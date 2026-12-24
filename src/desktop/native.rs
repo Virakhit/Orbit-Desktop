@@ -275,7 +275,7 @@ pub fn capture_window_frame(
         return Err(ObservationIssue::ScopeRevoked);
     }
     // Render only the requested HWND. Never fall back to desktop BitBlt.
-    let bytes = unsafe {
+    let mut bytes = unsafe {
         let dc = CreateCompatibleDC(None);
         if dc.0.is_null() {
             return Err(ObservationIssue::Unknown);
@@ -297,6 +297,9 @@ pub fn capture_window_frame(
             let _ = DeleteDC(dc);
             return Err(ObservationIssue::Unknown);
         };
+        if !ptr.is_null() {
+            std::ptr::write_bytes(ptr.cast::<u8>(), 0, width as usize * height as usize * 4);
+        }
         let old = SelectObject(dc, bitmap.into());
         let mut result = Vec::new();
         if !old.0.is_null()
@@ -331,6 +334,12 @@ pub fn capture_window_frame(
             .all(|p| p[..3] == bytes[..3])
     {
         return Err(ObservationIssue::BlankCapture);
+    }
+    // BI_RGB 32-bit DIBs provide BGRX. The fourth byte is reserved,
+    // not frame data. Normalize before any comparison or redaction so
+    // a black source pixel cannot be mistaken for an explicit mask.
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
     }
     Ok(ScreenFrame {
         width,

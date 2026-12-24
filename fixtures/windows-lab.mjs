@@ -21,6 +21,9 @@ if(mode==="files"){
     console.log("Five file hashes unchanged after 90 seconds");
   },90_000);
 }else if(mode==="web"){
+  const variant=process.argv[3]??"base";
+  const samples={base:["42","2026-01-01"],second:["317","2026-10-24"],third:["9","2025-09-09"],missing:["0",""]};
+  const [amount,date]=samples[variant];
   const server=createServer((req,res)=>{
     const path=req.url;
     const root="http://127.0.0.1:"+server.address().port;
@@ -29,11 +32,11 @@ if(mode==="files"){
     res.writeHead(ok?200:path==="/unavailable"?503:404,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; base-uri 'none'; form-action 'none'"});
     const title=ok?"OrbitLab-Source":"OrbitLab-Unavailable";
     res.end('<title>'+title+'</title><main>'+(ok?
-      '<p>Orbit Test A | 2026-01-01 | 42 USD | '+root+'/a</p><a href="/detail">Details</a>':
+      '<p>Orbit Test A | '+date+' | '+amount+' USD | '+root+'/a</p><a href="/detail">Details</a>':
       '<p>Source unavailable</p>')+'<p><a href="/unavailable">Unavailable</a></p></main>');
   });
   server.listen(0,"127.0.0.1",()=>{
-    const url="http://127.0.0.1:"+server.address().port+"/a";
+    const url="http://127.0.0.1:"+server.address().port+(variant==="missing"?"/unavailable":"/a");
     console.log(url,fixture);
     spawn(join(process.env.ProgramFiles,"Google","Chrome","Application","chrome.exe"),[
       "--user-data-dir="+fixture,"--no-first-run","--no-default-browser-check","--disable-background-networking","--disable-sync",

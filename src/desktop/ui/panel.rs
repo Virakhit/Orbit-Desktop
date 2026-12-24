@@ -26,6 +26,12 @@ pub(in crate::desktop) fn action_speed() -> ActionSpeed {
     }
 }
 
+pub(super) fn cycle_speed() -> &'static str {
+    let next = (PACE.load(Ordering::Relaxed) + 1) % 3;
+    PACE.store(next, Ordering::Relaxed);
+    ["Deliberate", "Balanced", "Fast"][next as usize]
+}
+
 pub(super) fn colors() -> (COLORREF, COLORREF, COLORREF, COLORREF) {
     // COLORREF is BGR. Keep the native editable fields high contrast.
     let (bg, ink, paper, accent) = match THEME.get() {

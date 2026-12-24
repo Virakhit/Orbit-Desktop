@@ -1,13 +1,40 @@
 # Orbit Desktop
 
-ผู้ช่วย Windows 11 x64 เขียนด้วย Rust และใช้ MIT License รุ่นทดลองนี้มีโหมด Local สำหรับอ่านค่า Display และงานตัวอย่างในหน้าต่างที่อนุญาต ผู้ใช้เลือกโมเดลเองได้เมื่อต้องการถามจากข้อความ ดูภาพ ชี้ตำแหน่ง หรือนำทางแบบจำกัด โปรดดู [สถานะการทดสอบ](docs/ACCEPTANCE.md) ก่อนใช้งาน ไม่มีการรับรองให้ใช้กับข้อมูลส่วนตัว งานการเงิน หรือบัญชีจริง
+Windows 11 x64 · Rust · MIT · v3 engineering preview
+
+**ทดลองกับข้อมูลจำลองเท่านั้น** ดู [ผลการทดสอบ](docs/V3_RESULTS.md) และ [สถานะรายข้อ](docs/V3_MATRIX.md) ก่อนใช้งานจริง รุ่นนี้ยังไม่มีการรับรองโมเดลจริงหรือการควบคุมโปรแกรมทั่วไป
 
 ## เริ่มใช้งาน
 
-1. เปิดแอปด้วยบัญชีผู้ใช้ปกติ เลือก **Local** แล้วกด **Run** สำหรับคำสั่งตัวอย่าง หรือพิมพ์ «ความละเอียดหน้าจอเท่าไร» หรือ «What is my screen resolution?»
-2. ตรวจชื่อหน้าต่าง Settings กด **Allow & return** เพื่ออนุญาตให้อ่านและจับภาพเฉพาะหน้าต่างนี้ในหน่วยความจำ จากนั้นตรวจและอนุญาตการเปิด Display แยกต่างหาก โปรแกรมจะอ่านค่าที่เลือกอยู่โดยไม่เปลี่ยนการตั้งค่า
-3. กด **Deny** เพื่อปฏิเสธคำขอ หรือ **Stop / revoke** เพื่อหยุดและถอนสิทธิ์ การกดหยุดไม่ย้อนผลที่เกิดขึ้นแล้ว หากยังขึ้น Stopping ให้รอการยืนยันก่อนเริ่มใหม่
-4. ใช้ **Panel** เพื่อย่อเป็นแผงลอย กด **Details** เพื่อกลับมา การเปิดแผงไม่เปิดไมค์หรือจับภาพเอง
+1. เปิด `orbit-desktop.exe` ด้วยบัญชีปกติ ที่ **Model setup** เลือก **Offline demo** กับ `offline-v1` เพื่อทดสอบบนเครื่อง หรือเลือกผู้ให้บริการและใส่รหัสโมเดลจริง ใส่คีย์เฉพาะช่อง API key คีย์ใหม่จะถูกเก็บใน Windows Credential Manager เมื่อกด **Launch** เลือก **Forget** เพื่อลบ
+2. การตรวจโมเดลอาจมีค่าใช้จ่าย กด **Decline** เพื่อไม่ส่งคำขอ หากไม่ต้องการใช้ภาพให้เลือก **Text only** ก่อน Launch เมื่อพร้อมแล้วหน้าตั้งค่าจะหายไป เหลือแถบด้านบน ไมค์ปิดอยู่
+3. เปิดหน้าต่างทดสอบที่ไม่เต็มจอในจอเดียว ให้ช่องที่ต้องการมีโฟกัส แล้วกด **Ctrl+Alt+O** หรือคลิกแถบ พิมพ์คำสั่งแล้วกด Enter เช่น «จอมีความละเอียดเท่าไร» หรือ «มี PDF กี่ไฟล์» ในโฟลเดอร์ทดสอบที่แสดงนามสกุลไฟล์
+4. ตรวจชื่อโปรแกรมและขอบเขตบนการ์ด อนุญาตเฉพาะข้อมูลที่เปิดเผยได้ เลื่อนอ่านรายละเอียดก่อนอนุญาต ลากปิดพื้นที่ลับในภาพตัวอย่าง **Allow** ส่งครั้งเดียว ส่วน **Allow samples** อาจส่งหลายภาพตามขอบเขตเดิม ตำแหน่งข้อมูลอาจเปลี่ยนได้ หากไม่แน่ใจให้กด **Deny**
+5. กดไมค์เพื่อขอใช้ whisper.cpp ที่ 127.0.0.1 พอร์ต 8080 ครั้งละไม่เกิน 20 วินาที กดอีกครั้งเพื่อจบคลิป การถอดเสียงขั้นสุดท้ายจะส่งเข้าระบบสั่งงานอัตโนมัติ หากไม่มีบริการให้พิมพ์แทน การพูดแทรกต้องกดไมค์ก่อน ไม่มีการฟังตลอดเวลา
+6. หยุดด้วย **Stop**, Esc ใน Orbit หรือ **Ctrl+Alt+End** จากหน้าต่างอื่น ตรวจผลที่อาจเกิดไปแล้วก่อนลองใหม่ กด **Done** เพื่อยุบ คลิกขวาที่ไอคอนในถาดระบบเพื่อเปลี่ยนการตั้งค่า จบเซสชัน หรือออก
+
+## Using the preview
+
+Launch as a standard user. Choose **Offline demo** to exercise deterministic local operations without inference. Or choose a provider, model and credential, then **Launch**. A supplied key is stored or replaced in Windows Credential Manager on Launch, even if you later decline checks. **Forget** removes the selected vault entry. The optional probes use generated test content. Decline to avoid requests. No credentials, purchases or model downloads are included.
+
+Focus a disposable app wholly inside one monitor, then click the bar or press **Ctrl+Alt+O**. Press Enter once. Try reading your display resolution, counting PDF names in a files-only Explorer window with extensions visible, asking to see visible controls, pointing to a unique label, or asking to type a quoted sentence in a blank multiline editor. Keep restored documents closed. Use Notepad only on a clean profile with session restore off. A focused multiline edit may require a local read of its full text, selection and first visible line for freshness checks. Editors over the readback limit can be refused. Read the entire scrollable card before deciding. User intervention can interrupt a task. **Done** collapses the result. “Last result” and “check again” can recall a verified outcome or repeat a supported read with fresh permissions.
+
+| Setup choice | Transport and scope |
+|---|---|
+| Offline demo | Local rules and a deterministic step planner. No free-form language model. |
+| OpenAI | Responses API with an explicitly selected supported ID. Luna and Terra remain unverified on live accounts. |
+| Anthropic | Messages API. Requires an appropriate key and exact model ID. |
+| Ollama | Fixed loopback endpoint on port 11434. Verify service identity and any forwarding yourself. |
+| OpenCode Go | Metadata only. Desktop inference remains disabled. |
+
+**Privacy and cost.** The endpoint is fixed by adapter. The last connected model choice, offline and streaming preferences, text-only setting, UTC day and reserved task inference count are stored in `%LOCALAPPDATA%\OrbitDesktop`. No persistent conversation history. Check text and image destinations separately. Drag over sensitive areas before approving a preview. One-shot review is the default. Sampling needs a mask and separate approval, with a maximum of six image steps, 48 MiB raw and 180 seconds. Masks stay at fixed coordinates. Secret detection is incomplete. Stop if sensitive content might appear. Providers, Windows and other applications may retain data. OpenAI requests use foreground Responses with storage disabled, which does not guarantee zero retention.
+
+Configure request limits through the tray while in Setup. Task inference defaults to six calls per job, 36 per session and 108 per UTC day. Synthetic checks through the shared usage tracker also count. Metadata, external audio and other apps are outside this counter. There is no guaranteed currency ceiling. Reported tokens and approximate cost may be missing. A pending call may already be billed. Reopen Settings to change models or recover from failed readiness. Choose Text only if you only need text.
+
+**Speech.** The microphone requests a bounded, staged clip for an owner-managed multilingual whisper.cpp listener on loopback port 8080. Tap again to finish. Partial text never executes. Final text enters the command pipeline after cleanup. The tray can enable Windows speech output. Clicking the microphone during work requests interruption first. There is no wake word, native duplex or video streaming. Use text if the device or local service is unavailable.
+
+**Recovery.** Stop with the bar, Esc inside Orbit, or Ctrl+Alt+End globally. If the primary key is busy, check Setup for Ctrl+Alt+Pause. A tray right-click opens Settings, Pause, Resume draft, End Session, Diagnostics or Exit. Resume restores text for review. New permissions are required. If cleanup is unconfirmed, work remains locked. Check microphone, target, held inputs and prior effects before restarting. No automatic undo, resend or crash recovery. Never approve sensitive windows, credentials, submissions, privileged operations or transactions. A model interpretation needs independent confirmation.
+
 
 ## Build and launch
 
@@ -27,33 +54,6 @@ The optional first-run check asks before exercising two temporary Orbit windows.
 
 The build directory above avoids inheriting a Low integrity label from the checkout on the test machine. Orbit refuses to automate Settings when running at low or elevated integrity. Leave Windows security settings unchanged.
 
-## Walkthrough and safe setup
-
-Use disposable windows on a test desktop. This is an engineering build. The [test plan](docs/TEST_PLAN.md) contains stricter prerequisites for formal acceptance. There is no background installation, login trigger, model download, automatic paid failover or automatic task continuation.
-
-| Mode | How to try it | What to expect |
-| --- | --- | --- |
-| Local | Run the Display example on a single screen, keep the Display row and resolution control visible. Move Orbit aside before starting. | Two approvals. Read-only Settings navigation. No AI account. |
-| Local | Run `Count visible PDF files` and switch within 15 seconds to the fixture Explorer window, or `Report the price and date` and switch to the loopback source. | Review the named foreground target. Counts visible extension-bearing list items only. Price verification requires the fixture line and matching browser document URL. |
-| Local | Run `Point to A` with a unique visible UIA label or button. Try `ชี้ B` after stopping. | Temporary outline clears after eight seconds or if the screen changes. Some apps cannot be observed reliably. |
-| Local | In an isolated test profile with restore off, no existing Notepad process and no saved tabs, try `New Notepad: Orbit Test 123`. For a disposable blank classic multiline EDIT use `Type: ทดสอบ Orbit ไทย 123`. | Confirm the new blank target and exact text. No save or submit. Stop and inspect partial edits if verification fails. Modern Notepad remains unverified. |
-| Ask · text | Test text first. Type a question, Run, review destination, then allow or deny. | Sends only the current draft and protocol instructions. Follow up inserts prior content for editing. Review it before sending. |
-| Inspect / Guide / Navigate | Test vision first. Run, switch to a non-sensitive window, review target and each PNG. Guide can draw, Navigate can request one bounded action at a time. Navigate also supports the Display route with cropped images. | Results are model interpretations unless independently checked. No universal clicks or arbitrary keyboard shortcuts. |
-
-Use an **unmaximized** target inside one monitor. Unknown, protected or moved targets may cause a pause. Do not use password fields, security dialogs, elevated apps, financial workflows, private chat or real submissions. Orbit cannot detect every secret or identify every consequential UI. Keep approvals visible. Use two clicks on opposite corners of a preview to mask a rectangle, or hide a third. Redaction is per image. A scaled preview may hide fine detail. **Deny if unsure**. The command text can itself contain sensitive data.
-
-**Stop** is available from the panel, main window, **Ctrl+Alt+End** or Esc inside Orbit. Check the registered shortcuts in the main window. Click either shortcut to change it. **Ctrl+Alt+O** toggles the panel. A tray click also toggles the panel while Orbit is running. The global Stop listener runs independently of the UI. If a shortcut is busy, choose its alternate. Either Ctrl+Alt+End or Ctrl+Alt+Pause must register before a job starts. Close other copies of Orbit if both keys are in use. Stop closes admission, discards queued proposals for the active worker and waits for cleanup. In-flight Windows operations may finish. Already sent data cannot be recalled. Never assume that effects were undone.
-
-**Queue** saves a draft, mode and destination in memory. Select a pending item and choose Up, Remove or Switch. Pause places the active command back into the list. Correct uses the edited composer as a replacement command. Switch and Correct wait for cleanup. Resume starts afresh, so check for existing effects first. Review all new permissions. Clear resets the current topic, not pending jobs. Quit discards drafts and queue. Restart is idle.
-
-## Providers and voice
-
-Choose the provider and type the exact model ID. **Save model** writes only that choice to `%LOCALAPPDATA%\OrbitDesktop\model.json`. Enter a provider key only in the masked API key field, then **Set key** to store or replace a Windows Credential Manager entry. **Delete** removes that provider's saved key. Never paste keys into the composer. Local mode requires no credential. The [provider matrix](docs/PROVIDERS.md) explains the endpoints, protocols, probes and Go restriction.
-
-**Test connection** requests metadata with no generation. **Test text** and **Test vision** are separate, potentially billable single requests. They use synthetic content only, require consent, and never purchase credits. No probe proves desktop performance. Readiness is session-only. No live provider was certified in this integration.
-
-For voice, run your own trusted multilingual whisper.cpp service on 127.0.0.1 port 8080, or explicitly select **OpenAI audio** for a potentially billable transcription using the stored OpenAI key. With no service, type instead. Check the destination in Details before recording. **Allow mic once**, then **Hold to talk** or **Listen / Finish**. Each recording is limited to 20 seconds. Check the audio destination again and allow or discard. Review the transcript, edit and Run. **Read aloud** uses Windows speech on demand. Stop cancels playback or listening. Orbit does not write media or conversation history by default. The OS, target apps, speech server and external providers have their own storage policies.
-
 ## Verification
 
 ```powershell
@@ -62,7 +62,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-Ordinary tests skip interactive Windows, transport and billable checks. See the [requirements ledger](docs/REQUIREMENT_STATUS.md) and [Windows dependency inventory](docs/DEPENDENCIES.md). See the [acceptance report](docs/ACCEPTANCE.md) for separate evidence and opt-in commands, the [test plan](docs/TEST_PLAN.md) for broader coverage and [requirements](REQUIREMENTS.md) for the product goals.
+Ordinary tests skip interactive Windows, transport and billable checks. See the [v3 matrix](docs/V3_MATRIX.md) and [Windows dependency inventory](docs/DEPENDENCIES.md). See the [v3 run record](docs/V3_RESULTS.md) for separate evidence and opt-in commands, the [test plan](docs/TEST_PLAN.md) for broader coverage and [requirements](REQUIREMENTS.md) for the product goals.
 
 ## License
 

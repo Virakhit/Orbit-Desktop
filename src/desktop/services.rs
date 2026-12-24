@@ -61,9 +61,35 @@ fn prefs() -> Option<std::path::PathBuf> {
             .join("model.json"),
     )
 }
+/// Product launch preferences contain no credential, probe result or grant.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchPreferences {
+    pub offline: bool,
+    pub text_only: bool,
+    pub stream: bool,
+}
+impl LaunchPreferences {
+    pub fn load() -> Self {
+        prefs()
+            .and_then(|p| std::fs::read(p.with_file_name("launcher.json")).ok())
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default()
+    }
+    pub fn persist(&self) -> Fallible<()> {
+        let f = prefs()
+            .ok_or("No local app directory")?
+            .with_file_name("launcher.json");
+        std::fs::create_dir_all(f.parent().unwrap())
+            .and_then(|_| std::fs::write(f, serde_json::to_vec(self)?))
+            .map_err(|_| "Unable to save launcher settings")
+    }
+}
+
 impl Choice {
     pub fn valid(&self) -> bool {
         !self.model.is_empty()
+            && !self.model.starts_with("sk-")
             && self.model.len() <= 100
             && self
                 .model
@@ -185,6 +211,18 @@ impl Service {
             CREDENTIAL_REVISIONS[self.revision_slot()].fetch_add(1, Ordering::SeqCst);
         }
         result
+    }
+    pub fn configured(self) -> bool {
+        let name = self.vault();
+        unsafe {
+            let mut c = std::ptr::null_mut();
+            if CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &mut c).is_err() {
+                return false;
+            }
+            let ok = (*c).CredentialBlobSize > 0;
+            CredFree(c.cast());
+            ok
+        }
     }
     pub fn key(self) -> Fallible<String> {
         let name = self.vault();
@@ -812,6 +850,12 @@ impl Usage {
             scope.is_some(),
             max_output_tokens,
         )?;
+        stop.check()?;
+        if let Err(e) = super::budget::reserve() {
+            self.end_call();
+            return Err(e);
+        }
+        stop.check()?;
         let sent_bytes = serde_json::to_vec(&body)
             .map(|v| v.len())
             .unwrap_or(usize::MAX);

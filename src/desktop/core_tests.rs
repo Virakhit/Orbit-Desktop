@@ -239,6 +239,9 @@ fn masked_preview_only_and_explicit_continuous_scope() {
     let mut reused = target();
     reused.born += 1;
     assert!(c.sample(&grant, s, "model", &reused, &frame).is_err());
+    let next = c.observed(s, &target()).unwrap();
+    assert!(c.sample(&grant, next, "model", &target(), &frame).is_ok());
+    assert!(c.sample(&grant, s, "model", &target(), &frame).is_err());
     c.revoke();
     assert!(c.sample(&grant, s, "model", &target(), &frame).is_err());
 }
