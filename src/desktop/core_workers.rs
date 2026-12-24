@@ -18,6 +18,13 @@ pub struct Sharing {
     height: u32,
     media_type: String,
     mask: Vec<bool>,
+    desktop: bool,
+}
+
+impl Sharing {
+    pub fn desktop_wide(&self) -> bool {
+        self.desktop
+    }
 }
 
 pub fn validate_preview(original: &ScreenFrame, preview: &ScreenFrame) -> Fallible<()> {
@@ -231,9 +238,7 @@ impl SessionCoordinator {
             .iter()
             .map(|p| *p == [0; 4])
             .collect();
-        if !mask.iter().any(|v| *v) {
-            return Err("Review a masked preview first.");
-        }
+
         let permit = self.permit(
             s,
             Capability::RemoteImage,
@@ -246,7 +251,57 @@ impl SessionCoordinator {
             height: source.height,
             media_type: source.media_type.clone(),
             mask,
+            desktop: false,
         })
+    }
+    // Called only for the distinct cross-window sharing decision. User masks
+    // belong to the original frame and cannot safely be mapped to another app.
+    pub fn desktop_sharing(
+        &self,
+        s: Stamp,
+        dest: &str,
+        source: &ScreenFrame,
+        preview: &ScreenFrame,
+    ) -> Fallible<Sharing> {
+        if !self.desktop_wide() || preview != source {
+            return Err("Desktop sharing requires a separately reviewed unmasked preview.");
+        }
+        let mut grant = self.continuous(s, dest, source, preview, true)?;
+        grant.desktop = true;
+        Ok(grant)
+    }
+    pub fn follow_switch(
+        &self,
+        g: &mut Sharing,
+        old: &TargetIdentity,
+        new: &TargetIdentity,
+    ) -> Fallible<bool> {
+        if !g.desktop {
+            return Ok(false);
+        }
+        let i = self.lock();
+        let a = i.active.as_ref().ok_or(STALE)?;
+        let s = a.stamp;
+        i.check(s)?;
+        if !i.access.desktop
+            || g.permit.target.as_ref() != Some(old)
+            || a.target.as_ref() != Some(new)
+            || a.uncertain
+            || a.observation.is_some()
+            || i.state != State::Observing
+            || (Stamp {
+                observation: s.observation,
+                ..g.permit.stamp
+            }) != s
+            || g.permit.issued.elapsed() >= TIMEOUT
+        {
+            return Err(STALE);
+        }
+        g.permit.target = Some(new.clone());
+        g.width = new.rect.width;
+        g.height = new.rect.height;
+        g.mask.clear();
+        Ok(true)
     }
     /// Only an already verified renderer focus change on this exact window
     /// can retain the mask. Never transfer a grant across windows or jobs.
@@ -315,7 +370,8 @@ impl SessionCoordinator {
         if frame.width != g.width
             || frame.height != g.height
             || frame.media_type != g.media_type
-            || frame.bytes.len() != 4 * g.mask.len()
+            || frame.bytes.len() as u64 != 4 * u64::from(g.width) * u64::from(g.height)
+            || (!g.desktop && frame.bytes.len() != 4 * g.mask.len())
         {
             return Err(STALE);
         }

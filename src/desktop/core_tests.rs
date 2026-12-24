@@ -769,3 +769,100 @@ fn switch_requires_exact_destination_and_new_observation() {
     assert!(token.cancelled() && !c.full());
     assert!(c.capture(s, &next).is_err() && c.covered(s, &next, Capability::Control).is_err());
 }
+
+#[test]
+fn desktop_scope_follows_a_verified_fifth_successor_not_an_unsolicited_focus_change() {
+    use crate::desktop::{agent::Op, control::Window};
+    let c = SessionCoordinator::new();
+    c.grant_desktop().unwrap();
+    let t = target();
+    let s = c.begin(JobId(88), StopToken::default()).unwrap();
+    assert!(c.covered(s, &t, Capability::LocalCapture).unwrap());
+    c.bind(s, t.clone(), Route::Desktop(Mode::Navigate))
+        .unwrap();
+    let s = c.observed(s, &t).unwrap();
+    let frame = ScreenFrame {
+        width: 640,
+        height: 480,
+        media_type: "image/bgra".into(),
+        bytes: vec![120; 640 * 480 * 4],
+    };
+    let mut sharing = c.desktop_sharing(s, "endpoint", &frame, &frame).unwrap();
+    let mut local = c.continuous(s, "endpoint", &frame, &frame, true).unwrap();
+    let mut masked = frame.clone();
+    masked.bytes[0..4].fill(0);
+    assert!(c.desktop_sharing(s, "endpoint", &frame, &masked).is_err());
+    let mut slots = vec![Window::fixture(&t)];
+    let mut other = t.clone();
+    for n in 1..=9 {
+        other.pid += 1;
+        other.born += 1;
+        other.root = WindowId(90 + n);
+        other.focus = WindowId(90 + n);
+        slots.push(Window::fixture(&other));
+    }
+    c.catalog_windows(s, &t, slots).unwrap();
+    assert!(c.covered(s, &other, Capability::Control).is_err());
+    assert!(!c.covered(s, &t, Capability::Consequential).unwrap());
+    assert!(c.switch_target(s, 9).is_ok());
+    assert!(c.switch_target(s, 10).is_err());
+    let p = StepProposal {
+        stamp: s,
+        target: t.clone(),
+        action: Action::Desktop(Step {
+            version: 1,
+            job: 88,
+            observation: 1,
+            target: "window-88-1".into(),
+            operation: Op::Switch,
+            x: 9,
+            y: 0,
+            end_x: 0,
+            end_y: 0,
+            text: String::new(),
+            precondition: "current".into(),
+            evidence: "changed".into(),
+        }),
+    };
+    c.review(&p).unwrap();
+    assert!(c.catalog_windows(s, &t, vec![Window::fixture(&t)]).is_err());
+    c.dispatch(c.approve(&p).unwrap(), &p, &t, || Ok(()))
+        .unwrap();
+    let mut swapped = other.clone();
+    swapped.born += 1;
+    assert!(c.switched(s, &swapped).is_err());
+    other.focus = WindowId(121);
+    c.switched(s, &other).unwrap();
+    assert!(!c.follow_switch(&mut local, &t, &other).unwrap());
+    assert!(c.follow_switch(&mut sharing, &t, &other).unwrap());
+    let new = c.observed(c.current().unwrap(), &other).unwrap();
+    assert!(c.sample(&sharing, new, "other", &other, &frame).is_err());
+    assert!(c.sample(&local, new, "endpoint", &other, &frame).is_err());
+    assert!(c.sample(&sharing, new, "endpoint", &other, &frame).is_ok());
+    c.takeover();
+    assert!(!c.desktop_wide() && !c.full() && c.windows().is_empty());
+    assert!(c.sample(&sharing, new, "endpoint", &other, &frame).is_err());
+}
+#[test]
+fn continuous_voice_interrupts_old_proposal_and_cannot_resume_after_stop() {
+    let c = SessionCoordinator::new();
+    let s = c.begin(JobId(10), StopToken::default()).unwrap();
+    let voice = c.voice_session(s).unwrap();
+    assert!(c.finish(true, true));
+    let job = c.begin(JobId(11), StopToken::default()).unwrap();
+    c.bind(job, target(), Route::Display).unwrap();
+    let job = c.observed(job, &target()).unwrap();
+    let g = approve(&c, job);
+    c.interrupt_voice_turn(s);
+    assert!(c
+        .dispatch(g, &proposal(job), &target(), || panic!())
+        .is_err());
+    assert!(!voice.cancelled());
+    c.stop();
+    assert!(voice.cancelled());
+    assert!(c.finish(true, false));
+    c.new_session().unwrap();
+    let next = c.begin(JobId(12), StopToken::default()).unwrap();
+    c.interrupt_voice_turn(s);
+    assert_eq!(c.current().unwrap(), next);
+}

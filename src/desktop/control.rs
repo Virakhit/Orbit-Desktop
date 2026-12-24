@@ -38,7 +38,7 @@ pub fn interaction() -> Fallible<u32> {
     }
     Ok(i.dwTime)
 }
-fn class(w: WindowId) -> String {
+pub(super) fn class(w: WindowId) -> String {
     let mut b = [0; 128];
     let n = unsafe { GetClassNameW(handle(w), &mut b) };
     String::from_utf16_lossy(&b[..n as usize]).to_lowercase()
@@ -101,7 +101,7 @@ impl Window {
             && self.layout == t.layout
             && self.monitor == t.monitor
     }
-    pub fn activate(&self, from: &Window, stop: &StopToken, activity: u32) -> Fallible<()> {
+    pub fn activate(&self, from: &Window, stop: &StopToken, activity: u32) -> Fallible<Window> {
         from.current(stop)?;
         if identity(self.pid)? != (self.path.clone(), self.born) || owner(self.root) != self.pid {
             return Err("Selected process changed.");
@@ -123,19 +123,74 @@ impl Window {
             }
             let fg = foreground();
             if fg == self.root {
-                if self.current(stop).is_ok() {
-                    return Ok(());
+                if let Ok(bound) = Self::bind() {
+                    let mut expected = self.clone();
+                    if super::core_live::coordinator().desktop_wide() {
+                        expected.edit = bound.edit;
+                    }
+                    if bound == expected {
+                        bound.current(stop)?;
+                        return Ok(bound);
+                    }
                 }
             } else if fg.0 != 0 && fg != from.root {
                 return Err("Unexpected foreground during activation.");
             }
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
-        self.current(stop)
+        Err(CHANGED)
     }
     pub fn bind() -> Fallible<Self> {
         let root = foreground();
         focused(root)?;
+        let current = Self::identify(root)?;
+        focused(root)?;
+        Ok(current)
+    }
+    // Metadata only. Never capture, focus or read document text while enumerating.
+    pub fn ordinary(&self, stop: &StopToken) -> Fallible<Vec<Self>> {
+        self.current(stop)?;
+        let mut roots = Vec::<WindowId>::new();
+        unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> windows::core::BOOL {
+            if IsWindowVisible(h).as_bool()
+                && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(h).as_bool()
+                && !IsIconic(h).as_bool()
+                && GetWindow(h, GW_OWNER).is_err()
+                && GetWindowLongW(h, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)
+                    == 0
+            {
+                (*(l.0 as *mut Vec<WindowId>)).push(id(h));
+            }
+            windows::core::BOOL(1)
+        }
+        unsafe { EnumWindows(Some(collect), LPARAM(&mut roots as *mut _ as isize)) }
+            .map_err(|_| CHANGED)?;
+        let mut out = vec![self.clone()];
+        for root in roots {
+            stop.check()?;
+            if root != self.root {
+                if let Ok(w) = Self::identify(root) {
+                    if !w.path.ends_with("\\notepad.exe")
+                        && !matches!(
+                            class(root).as_str(),
+                            "progman" | "workerw" | "shell_traywnd"
+                        )
+                    {
+                        out.push(w);
+                    }
+                }
+            }
+        }
+        self.current(stop)?;
+        Ok(out)
+    }
+    fn identify(root: WindowId) -> Fallible<Self> {
+        let mut affinity = 0;
+        if unsafe { GetWindowDisplayAffinity(handle(root), &mut affinity) }.is_err()
+            || affinity != 0
+        {
+            return Err(PROTECTED);
+        }
         let pid = owner(root);
         if pid == unsafe { GetCurrentProcessId() } && !cfg!(test) {
             return Err("Choose a different application. Orbit cannot target itself.");
@@ -151,8 +206,18 @@ impl Window {
             cbSize: size_of::<GUITHREADINFO>() as _,
             ..Default::default()
         };
-        unsafe { GetGUIThreadInfo(0, &mut info) }.map_err(|_| CHANGED)?;
-        let edit = id(info.hwndFocus);
+        let tid = unsafe { GetWindowThreadProcessId(handle(root), None) };
+        if tid == 0 {
+            return Err(CHANGED);
+        }
+        unsafe { GetGUIThreadInfo(tid, &mut info) }.map_err(|_| CHANGED)?;
+        // Inactive threads can report no focus or focus in another window.
+        // The slot identifies a root only. Bind actual focus after activation.
+        let edit = if foreground() != root {
+            root
+        } else {
+            id(info.hwndFocus)
+        };
         let dpi = unsafe { GetDpiForWindow(handle(root)) };
         if dpi == 0
             || owner(edit) != pid
@@ -170,6 +235,13 @@ impl Window {
                 "pwsh.exe",
                 "windowsterminal",
                 "conhost",
+                "bash.exe",
+                "wsl.exe",
+                "mintty",
+                "putty.exe",
+                "wezterm",
+                "alacritty",
+                "terminal",
                 "regedit.exe",
                 "mmc.exe",
                 "taskmgr",
@@ -193,6 +265,16 @@ impl Window {
             dpi,
             monitor,
         })
+    }
+    pub fn app_matches(&self, app: &str) -> bool {
+        match app {
+            "settings" => super::settings::Target::identify().is_ok_and(|t| t.window == self.root),
+            "explorer" => {
+                self.path.ends_with("\\explorer.exe") && class(self.root) == "cabinetwclass"
+            }
+            "notepad" => self.path.ends_with("\\notepad.exe") && class(self.root) == "notepad",
+            _ => false,
+        }
     }
     pub fn name(&self) -> String {
         format!(
@@ -634,7 +716,7 @@ impl Window {
         Ok((p.x | (p.y << 16)) as _)
     }
 }
-fn send(w: WindowId, msg: u32, key: usize, value: isize) -> Fallible<usize> {
+pub(super) fn send(w: WindowId, msg: u32, key: usize, value: isize) -> Fallible<usize> {
     let mut result = 0;
     if unsafe {
         SendMessageTimeoutW(
@@ -812,6 +894,17 @@ impl<'a> Driver<'a> {
             }
             Op::Key => {
                 let key = match p.text.as_str() {
+                    "Ctrl+A" => {
+                        let len = w.read()?.encode_utf16().count();
+                        if len == 0 || len > 4096 {
+                            return Err(LIMITED);
+                        }
+                        self.dispatch(0xb1, 0, -1)?;
+                        if send(w.edit, 0xb0, 0, 0)? >> 16 != len {
+                            return Err(UNKNOWN);
+                        }
+                        return Ok(());
+                    }
                     "Left" => 37,
                     "Right" => 39,
                     "Up" => 38,
@@ -853,6 +946,12 @@ impl<'a> Driver<'a> {
                 };
                 self.held.push((WM_KEYUP, key, 0xc0000001));
                 self.dispatch(WM_KEYDOWN, key, 1)?;
+                self.release()?;
+            }
+            Op::RightClick => {
+                let a = w.point(p.x, p.y)?;
+                self.held.push((WM_RBUTTONUP, 0, a));
+                self.dispatch(WM_RBUTTONDOWN, 2, a)?;
                 self.release()?;
             }
             Op::Scroll | Op::Click | Op::DoubleClick | Op::Drag | Op::Move => {

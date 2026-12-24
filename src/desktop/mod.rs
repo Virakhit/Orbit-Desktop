@@ -4,6 +4,7 @@ mod command;
 mod control;
 mod emergency;
 mod folder;
+mod gui;
 #[cfg(test)]
 mod interactive;
 mod marks;

@@ -30,6 +30,7 @@ pub enum Message {
 }
 pub enum Decision {
     Sample(ScreenFrame),
+    DesktopSample(ScreenFrame),
     Allow(Option<ScreenFrame>),
     Deny,
 }
@@ -560,6 +561,9 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
     ) && !safe_text(&command)
     {
         return Err("Enter a command of up to 4096 bytes.");
+    }
+    if req.origin.is_some() {
+        return super::session::run(ui, &command, req);
     }
     let intent = command.split_once(':').map_or(command.as_str(), |x| x.0);
     let head = intent.to_lowercase();

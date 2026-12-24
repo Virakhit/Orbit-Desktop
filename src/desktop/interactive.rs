@@ -417,7 +417,7 @@ fn editor_fixture() {
                 &mut d,
                 "Write Orbit 57",
                 &ui.request,
-                |_, img, s| {
+                |_, img, s, _| {
                     assert!(img.bytes[..12].iter().all(|x| *x == 0));
                     let wait = s.revision == 1;
                     let step = Step {
@@ -434,7 +434,7 @@ fn editor_fixture() {
                         precondition: "current".into(),
                         evidence: if wait { "refresh" } else { "exact_text" }.into(),
                     };
-                    Ok(serde_json::to_string(&step).unwrap())
+                    Ok((serde_json::to_string(&step).unwrap(), false))
                 },
                 Instant::now(),
             );

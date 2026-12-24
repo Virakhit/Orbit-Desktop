@@ -1,17 +1,7 @@
 //! Clean-profile route. Never attach to a running Notepad, never send a path
 //! or a user/model argument to the launcher, and never save or close the tab.
-use super::{
-    control::Window,
-    native::*,
-    worker::{Decision, JobUi},
-    Fallible,
-};
-use std::time::{Duration, Instant};
-use windows::Win32::{
-    Foundation::*,
-    System::{Diagnostics::ToolHelp::*, SystemInformation::GetSystemWindowsDirectoryW},
-};
-
+use super::Fallible;
+use windows::Win32::{Foundation::*, System::Diagnostics::ToolHelp::*};
 const BUSY: &str =
     "Notepad is already running or its state is unknown. Existing documents are out of scope.";
 fn absent() -> Fallible<()> {
@@ -60,41 +50,9 @@ fn clean_profile() -> Fallible<()> {
         _ => Err("Notepad session data present or inaccessible. Use a clean test profile."),
     }
 }
-pub fn launch(ui: &JobUi) -> Fallible<Window> {
+pub fn require_clean_profile() -> Fallible<()> {
     clean_profile()?;
-    absent()?;
-    if !matches!(ui.ask("Open a fresh Notepad window? Only approve in an empty test profile with session restore off. If any prior tabs appear, Stop immediately. No save.".into(),None,None)?,Decision::Allow(None)){return Err("Launch declined")}
-    focused(ui.orbit)?;
-    clean_profile()?;
-    absent()?;
-    let mut buf = [0u16; 1024];
-    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
-    if n == 0 || n >= buf.len() {
-        return Err(BUSY);
-    }
-    let exe = std::path::PathBuf::from(String::from_utf16(&buf[..n]).map_err(|_| BUSY)?)
-        .join("System32")
-        .join("notepad.exe");
-    ui.stop.check()?;
-    let mut child = std::process::Command::new(exe)
-        .spawn()
-        .map_err(|_| "Windows could not launch Notepad")?;
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
-        ui.stop.check()?;
-        let _ = child.try_wait();
-        if foreground() != ui.orbit && foreground().0 != 0 {
-            std::thread::sleep(Duration::from_millis(250));
-            let w = Window::bind()?;
-            if !w.path.ends_with("\\notepad.exe") {
-                return Err(BUSY);
-            }
-            ui.stop.check()?;
-            return Ok(w);
-        }
-        std::thread::sleep(Duration::from_millis(80))
-    }
-    Err("Timeout opening Notepad. No automatic retry.")
+    absent()
 }
 #[cfg(test)]
 #[test]

@@ -12,7 +12,7 @@ pub(super) struct Motion {
     pub kind: Transition,
     window: HWND,
     started: Instant,
-    origin: POINT,
+    top: i32,
     distance: i32,
 }
 
@@ -46,10 +46,7 @@ impl Motion {
             kind,
             window,
             started: Instant::now(),
-            origin: POINT {
-                x: rect.left,
-                y: rect.top,
-            },
+            top: rect.top,
             distance: if window == BAR_HWND.get() { px(12) } else { 0 },
         };
         m.frame().then_some(m)
@@ -66,8 +63,8 @@ impl Motion {
             let _ = SetWindowPos(
                 self.window,
                 None,
-                self.origin.x,
-                self.origin.y - offset,
+                drag::left(),
+                self.top - offset,
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -90,8 +87,8 @@ impl Motion {
             let _ = SetWindowPos(
                 self.window,
                 None,
-                self.origin.x,
-                self.origin.y,
+                drag::left(),
+                self.top,
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,

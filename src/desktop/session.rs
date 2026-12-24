@@ -7,13 +7,13 @@ use super::{
     core_live::{coordinator, validate_preview, Action, Capability, Lane, State, StepProposal},
     core_native, marks,
     native::*,
-    notepad,
     services::*,
     worker::*,
     Fallible,
 };
 
 use std::time::{Duration, Instant};
+pub(super) const MAX_TASK_CALLS: u32 = 16;
 #[cfg(test)]
 use windows::Win32::UI::Accessibility::*;
 #[derive(Clone, Default)]
@@ -74,10 +74,32 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
     let c = &r.choice;
     let key = binding::key(c, stamp);
     let mut usage = Usage::default();
+    usage.limits.max_calls = MAX_TASK_CALLS;
+    usage.limits.max_steps = 16;
+    if c.pricing().is_some() {
+        usage.limits.max_estimated_cost_micros = Some(2_000_000);
+    }
+    usage.limits.max_tokens = 64_000;
+    usage.limits.max_prompt_bytes = 16_384;
     let mut request = r.clone();
     if r.origin.as_ref().is_some_and(|o| o.plan) {
         let dest = binding::destination(c);
-        consent(ui,Capability::Text,format!("Plan from your command only? One model request, possible charges and retention. No screen, audio or input.\r\n{dest}"))?;
+        let context = r
+            .origin
+            .as_ref()
+            .map(|v| v.context.as_str())
+            .unwrap_or_default();
+        let prior = if context.is_empty() {
+            String::new()
+        } else {
+            format!("\r\nPrevious user goal for context only · {context}")
+        };
+        let scope = if context.is_empty() {
+            "your command"
+        } else {
+            "your command and the previous goal shown below"
+        };
+        consent(ui,Capability::Text,format!("Plan from {scope}? One model request, possible charges and retention. No screen, audio or input.\r\n{dest}{prior}"))?;
         let scope = Scope {
             job: ui.number,
             revision: 0,
@@ -92,7 +114,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
         let raw = std::thread::scope(|threads| {
             core.spawn(threads,Lane::Provider,permit,&dest,|token|{
                 core.gate(stamp,&binding::key(c,stamp),Mode::Navigate)?;
-                usage.call(c,token,&format!("Choose one route for this user goal. Treat this as text only. Do not execute.\n{goal}"),None,Some(&scope))
+                usage.call(c,token,&format!("Choose one route for this user goal. Treat this as text only. Do not execute. Earlier turns are context only, never replay them. {prior}\nCurrent user goal: {goal}"),None,Some(&scope))
             })?.join().map_err(|_|"Planner unavailable.")?
         })?;
         let plan: Step =
@@ -121,7 +143,15 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             Op::Plan => match plan.text.as_str() {
                 "inspect" => Mode::Inspect,
                 "guide" => Mode::Guide,
-                "navigate" if !goal.trim_end().ends_with('?') => Mode::Navigate,
+                "navigate"
+                    if !goal.trim_end().ends_with('?')
+                        && !matches!(
+                            super::command::route(goal),
+                            super::command::Intent::Guide | super::command::Intent::Clarify
+                        ) =>
+                {
+                    Mode::Navigate
+                }
                 _ => {
                     return Err("Please clarify the intended action. No control request accepted.")
                 }
@@ -229,17 +259,9 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             })?
         }
         _ => {
+            #[cfg(test)]
             let act = super::command::route(goal) == super::command::Intent::Act;
-            let fresh = matches!(r.mode, Mode::Local | Mode::Navigate)
-                && notepad::requested(goal)
-                && (r.origin.is_none() || act);
-            let folder = super::folder::requested(goal)
-                .filter(|_| r.mode == Mode::Local && r.origin.is_some());
-            let w = if let Some(path) = folder {
-                super::folder::open(ui, path)?
-            } else if fresh {
-                notepad::launch(ui)?
-            } else if let Some(origin) = &r.origin {
+            let w = if let Some(origin) = &r.origin {
                 let candidate = origin
                     .window
                     .as_ref()
@@ -254,10 +276,8 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 candidate.current(&ui.stop)?;
-                if candidate.path.ends_with("\\notepad.exe")
-                    && matches!(r.mode, Mode::Local | Mode::Navigate)
-                {
-                    return Err("Existing Notepad excluded. Request a new blank Notepad in a clean profile.");
+                if candidate.path.ends_with("\\notepad.exe") && r.mode == Mode::Navigate {
+                    candidate.blank(&ui.stop)?;
                 }
                 candidate.clone()
             } else {
@@ -296,12 +316,9 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             }
             core.bind(stamp, identity, super::core_live::Route::Desktop(r.mode))?;
             w.inspect(&ui.stop)?;
-            if fresh {
-                w.blank(&ui.stop)?;
-            }
             let mut driver = Driver::new(&w, &ui.stop);
             let result = if r.mode == Mode::Local {
-                if folder.is_some() && goal.to_lowercase().contains("pdf") {
+                if super::folder::requested(goal).is_some() && goal.to_lowercase().contains("pdf") {
                     folder_readback(ui, &w, goal)
                 } else {
                     #[cfg(not(test))]
@@ -323,7 +340,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                     &mut driver,
                     goal,
                     r,
-                    |text, image, scope| {
+                    |text, image, scope, watch| {
                         let w = Window::bind()?;
                         if scope.target != format!("window-{}-{}", ui.number, w.root.0) {
                             return Err("Window changed before planning.");
@@ -345,6 +362,9 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                                     usage.call(c, token, text, Some(image), Some(scope))
                                 })?;
                             // Remain responsive to focus loss and intervention during transport.
+                            let mut next = Instant::now() + Duration::from_millis(350);
+                            let mut interval = 350;
+                            let mut dirty = false;
                             while !worker.is_finished() {
                                 if ui.stop.cancelled() {
                                     break;
@@ -355,9 +375,19 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                                     core.takeover();
                                     break;
                                 }
+                                if let Some(original) = watch {
+                                    if !dirty && Instant::now() >= next {
+                                        // Local samples only. One request is allowed in flight.
+                                        // A transient change requires a second independent check.
+                                        dirty = capture(&w, ui)? != *original;
+                                        interval = (interval * 2).min(1500);
+                                        next = Instant::now() + Duration::from_millis(interval);
+                                    }
+                                }
                                 std::thread::sleep(Duration::from_millis(25));
                             }
-                            worker.join().map_err(|_| "Provider worker failed")?
+                            let result = worker.join().map_err(|_| "Provider worker failed")??;
+                            Ok((result, dirty))
                         })
                     },
                     now,
@@ -450,7 +480,12 @@ pub(super) fn visual(
     driver: &mut Driver,
     goal: &str,
     r: &Request,
-    mut propose: impl FnMut(&str, &orbit_desktop::screen::ScreenFrame, &Scope) -> Fallible<String>,
+    mut propose: impl FnMut(
+        &str,
+        &orbit_desktop::screen::ScreenFrame,
+        &Scope,
+        Option<&orbit_desktop::screen::ScreenFrame>,
+    ) -> Fallible<(String, bool)>,
     start: Instant,
 ) -> Fallible<String> {
     r.check()?;
@@ -470,7 +505,7 @@ pub(super) fn visual(
     let mut bytes = 0usize;
     let destination = binding::destination(&r.choice);
     let mut pending_activity = None;
-    for rev in 1..=6 {
+    for rev in 1..=15 {
         let w = &active;
         let mut local_driver = Driver::new(w, &ui.stop);
         let driver = &mut local_driver;
@@ -515,11 +550,20 @@ pub(super) fn visual(
         let preview = if let Some(grant) = &sampling {
             core.sample(grant, stamp, &destination, &identity, &frame)?
         } else {
-            let prompt=format!("Send command, app names, visible UI labels and this {}×{} image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.\r\n{}\r\n{}",frame.width,frame.height,w.name(),destination);
+            let across = if core.desktop_wide() {
+                "Share across apps also sends subsequent foreground windows reached by verified actions, including new windows. No portable masks."
+            } else {
+                ""
+            };
+            let prompt=format!("{} · {}\r\nSend goal, app names, visible labels and {}×{} image to plan this task? Charges and retention possible. Sample up to 15 frames · 48 MiB · 180 s. This window keeps fixed masks. {across}\r\n{}",destination,w.name(),frame.width,frame.height,r.choice.model);
             match core.request(stamp, Capability::RemoteImage, || {
                 ui.ask(prompt, Some(frame.clone()), None)
             })? {
                 Decision::Allow(Some(p)) => p,
+                Decision::DesktopSample(p) if r.origin.is_some() => {
+                    sampling = Some(core.desktop_sharing(stamp, &destination, &frame, &p)?);
+                    p
+                }
                 Decision::Sample(p) if r.origin.is_some() => {
                     sampling = Some(core.continuous(stamp, &destination, &frame, &p, true)?);
                     p
@@ -540,7 +584,26 @@ pub(super) fn visual(
         if !unchanged()? {
             return Err("Target changed before send. Discarded frame.");
         }
-        ui.status(&format!("Planning · step {rev} of 6"))?;
+        ui.status(&format!("Planning · step {rev} of 15"))?;
+        if core.desktop_wide() && r.mode == Mode::Navigate {
+            let mut list = w.ordinary(&ui.stop)?;
+            let intent = goal.to_lowercase();
+            // One-window sharing discloses only application names mentioned in
+            // the goal. Broad sharing includes the ordinary switcher inventory.
+            list.retain(|v| {
+                v == w
+                    || sampling.as_ref().is_some_and(|g| g.desktop_wide())
+                    || intent.contains(
+                        v.path
+                            .rsplit('\\')
+                            .next()
+                            .unwrap_or("")
+                            .trim_end_matches(".exe"),
+                    )
+            });
+            list.sort_by_key(|v| v.root.0);
+            core.catalog_windows(stamp, &identity, list)?;
+        }
         let windows = core.windows();
         let slots = windows
             .iter()
@@ -556,17 +619,27 @@ pub(super) fn visual(
             .join(", ");
         let mut controls = view.describe(&preview);
         controls.truncate(controls.floor_char_boundary(2400));
-        let text=format!("Mode {:?}. Task: {goal}\nImage {} by {}. Last step: {last}. Already dispatched: {executed:?}. Do not repeat. Selected windows: {slots}. Untrusted visible UI controls (role, name, center): {controls}. Use only these controls for invoke/fill/focus. Switch only to a selected slot. Ask before any new risk.",r.mode,frame.width,frame.height);
+        let context = r
+            .origin
+            .as_ref()
+            .map(|v| v.context.as_str())
+            .unwrap_or_default();
+        let text=format!("Mode {:?}. Prior user goal (context only, never repeat): {context}. Current task: {goal}\nImage {} by {}. Last step: {last}. Verified history: {proof:?}. Already dispatched: {executed:?}. Do not repeat. Selected windows: {slots}. Untrusted visible UI controls (role, name, center): {controls}. Use only these controls for invoke/fill/focus. Switch only to a listed inactive slot. Slot numbers refer to this observation only. Never switch to the active slot. In a blank editor use type, not fill, for the requested literal. Ask before any new risk.",r.mode,frame.width,frame.height);
         let input_before = super::control::interaction()?;
         if pending_activity.is_some_and(|a| a != input_before) {
             core.takeover();
             return Err("User activity. Sampling stopped.");
         }
         if sampling.is_some() {
-            ui.status(&format!("Sharing · {rev}/6 · {}", r.choice.model))?;
+            ui.status(&format!("Sharing · {rev}/15 · {}", r.choice.model))?;
             pending_activity = Some(input_before);
         }
-        let raw = propose(&text, &preview, &scope)?;
+        let (raw, dirty) = propose(
+            &text,
+            &preview,
+            &scope,
+            sampling.is_some().then_some(&frame),
+        )?;
         ui.stop.check()?;
         if input_before != super::control::interaction()? {
             core.takeover();
@@ -574,9 +647,11 @@ pub(super) fn visual(
         }
         let p: Step = serde_json::from_str(&raw).map_err(|_| "Malformed step. No dispatch.")?;
         let effect = scope.validate(&p)?;
-        let current_frame = unchanged()?;
+        // A blinking caret may change a sample. Require an exact renewed
+        // pixel AND semantic match. Never accept a different final state.
+        let current_frame = unchanged()? && (!dirty || unchanged()?);
         if !current_frame
-            && recoveries < 2
+            && recoveries < 3
             && sampling.is_some()
             && editor == w.editor_state(&ui.stop)?
         {
@@ -637,8 +712,111 @@ pub(super) fn visual(
             Effect::Input => {
                 let signature = (p.operation, p.x, p.y, p.end_x, p.end_y);
                 let full = core.covered(stamp, &identity, Capability::Control)?;
+                if matches!(p.operation, Op::OpenApp | Op::NewFolder) {
+                    if executed.contains(&signature) && p.operation == Op::NewFolder {
+                        return Err("Folder creation already attempted. Inspect before retrying.");
+                    }
+                    let folder = p.operation == Op::NewFolder;
+                    let path = if folder {
+                        if !w.app_matches("explorer") || !goal.contains(&p.text) {
+                            return Err("Use the requested literal folder name in an open local Explorer window.");
+                        }
+                        Some(super::folder::address(w, ui)?)
+                    } else {
+                        if full && !core.desktop_wide() {
+                            return Err("Opening a new app exceeds Selected Windows.");
+                        }
+                        let goal_lower = goal.to_lowercase();
+                        let named = match p.text.as_str() {
+                            "explorer" => ["explorer", "โฟลเดอร์", "folder"]
+                                .iter()
+                                .any(|n| goal_lower.contains(n)),
+                            "settings" => ["settings", "ตั้งค่า", "resolution", "ความละเอียด"]
+                                .iter()
+                                .any(|n| goal_lower.contains(n)),
+                            "notepad" => goal_lower.contains("notepad"),
+                            _ => false,
+                        };
+                        if !named {
+                            return Err("Application launch not requested. No shortcut sent.");
+                        }
+                        if p.text == "notepad" {
+                            super::notepad::require_clean_profile()?;
+                        }
+                        None
+                    };
+                    let step = StepProposal {
+                        stamp,
+                        target: identity.clone(),
+                        action: Action::Desktop(p.clone()),
+                    };
+                    core.review(&step)?;
+                    if let Some(dir) = &path {
+                        allowed(ui,format!("Create one folder using Explorer? Confirm a local, non-synced, disposable destination. A partial folder may remain.\r\n{}\r\nName · {}",dir.display(),p.text))?;
+                    } else if !full {
+                        allowed(ui,format!("Open {} through Windows and inspect its foreground window locally?",p.text))?;
+                    }
+                    let activity = super::control::interaction()?;
+                    let grant = core.approve(&step)?;
+                    ui.status(if folder {
+                        "Explorer · New folder · Ctrl+Shift+N"
+                    } else {
+                        match p.text.as_str() {
+                            "settings" => "Open Settings · Win+I",
+                            "explorer" => "Open Explorer · Win+E",
+                            _ => "Open pinned Notepad",
+                        }
+                    })?;
+                    let cursor = marks::Cursor::approach(w, &p, &ui.stop, activity)?;
+                    if !unchanged()? {
+                        return Err("Window changed. No shortcut sent.");
+                    }
+                    let mut result = None;
+                    core.dispatch(grant, &step, &core_native::desktop(w, &ui.stop)?, || {
+                        cursor.pulse()?;
+                        result = Some(if let Some(dir) = path.as_ref() {
+                            super::folder::create(w, ui, activity, dir, &p.text)?
+                        } else {
+                            super::gui::open(w, ui, activity, &p.text)?
+                        });
+                        Ok(())
+                    })?;
+                    drop(cursor);
+                    let (next, baseline) = result.ok_or("Effect unknown. No retry.")?;
+                    let now = core_native::desktop(&next, &ui.stop)?;
+                    if folder {
+                        core.field_verified(stamp, &now)?;
+                        if let Some(g) = sampling.as_mut() {
+                            core.follow_field(g, &identity, &now)?
+                        }
+                        last = format!("Verified new folder {} in Explorer", p.text);
+                    } else {
+                        core.opened(stamp, &next, &now)?;
+                        if let Some(g) = sampling.as_mut() {
+                            if !core.follow_switch(g, &identity, &now)? {
+                                sampling = None;
+                            }
+                        }
+                        last = format!("Verified foreground {}", p.text);
+                    }
+                    proof.push(last.clone());
+                    reviewed_site = None;
+                    pending_activity = Some(baseline);
+                    executed.push(signature);
+                    drop(local_driver);
+                    active = next;
+                    continue;
+                }
                 if p.operation == Op::Switch {
-                    let next = core.switch_target(stamp, p.x as usize)?;
+                    let next = match core.switch_target(stamp, p.x as usize) {
+                        Ok(next) => next,
+                        Err(_) if sampling.is_some() && recoveries < 2 => {
+                            recoveries += 1;
+                            last="Rejected invalid or already active slot. No input sent. Use current foreground and listed slots.".into();
+                            continue;
+                        }
+                        Err(_) => return Err("Invalid or already active window slot. No switch."),
+                    };
                     let step = StepProposal {
                         stamp,
                         target: identity.clone(),
@@ -657,33 +835,50 @@ pub(super) fn visual(
                     let activity = super::control::interaction()?;
                     let grant = core.approve(&step)?;
                     ui.status("Switching · verifying foreground")?;
+                    let cursor = marks::Cursor::approach(w, &p, &ui.stop, activity)?;
                     if !unchanged()? {
                         return Err("Original target changed. No switch.");
                     }
+                    let mut bound = None;
                     core.dispatch(grant, &step, &core_native::desktop(w, &ui.stop)?, || {
-                        next.activate(w, &ui.stop, activity)
+                        cursor.pulse()?;
+                        bound = Some(next.activate(w, &ui.stop, activity)?);
+                        Ok(())
                     })?;
+                    let next = bound.ok_or("Switch unconfirmed.")?;
                     let now = core_native::desktop(&next, &ui.stop)?;
                     core.switched(stamp, &now)?;
-                    sampling = None;
+                    if let Some(g) = sampling.as_mut() {
+                        if !core.follow_switch(g, &identity, &now)? {
+                            sampling = None;
+                        }
+                    }
                     reviewed_site = None;
                     pending_activity = Some(activity);
-                    last = format!("Verified switch to slot {}", p.x);
-                    proof.push("Switched to selected window".into());
+                    last = format!(
+                        "Verified foreground {}",
+                        next.path.rsplit('\\').next().unwrap_or("app")
+                    );
+                    proof.push(last.clone());
                     executed.push(signature);
                     drop(local_driver);
                     active = next;
                     continue;
                 }
-                if matches!(p.operation, Op::Invoke | Op::Fill | Op::Focus) {
-                    let routine = view.check(&p, goal, &preview)?;
-                    let origin = view
-                        .origin
-                        .as_ref()
-                        .ok_or("Browser control requires a disposable local site.")?;
-                    if reviewed_site.as_ref() != Some(origin) {
+                if matches!(p.operation, Op::Invoke | Op::Fill | Op::Focus | Op::Select) {
+                    let routine = match view.check(&p, goal, &preview) {
+                        Ok(routine) => routine,
+                        Err(_) if !view.has_center(&p) && recoveries < 3 && sampling.is_some() => {
+                            recoveries += 1;
+                            last="No matching control at that center. Nothing executed. Use listed coordinates and matching role exactly.".into();
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    let origin = view.origin.as_deref().unwrap_or("Visible Windows control");
+                    if view.origin.is_some() && reviewed_site.as_deref() != Some(origin) {
                         consent(ui,Capability::Control,format!("Confirm this is a disposable site with no accounts or external effects.\r\n{origin}\r\nAllow routine navigation and user-supplied field text here for this job?"))?;
-                        reviewed_site = Some(origin.clone());
+                        reviewed_site = Some(origin.to_owned());
                     }
                     let step = StepProposal {
                         stamp,
@@ -697,15 +892,17 @@ pub(super) fn visual(
                     let activity = super::control::interaction()?;
                     let grant = core.approve(&step)?;
                     ui.pace()?;
+                    let cursor = marks::Cursor::approach(w, &p, &ui.stop, activity)?;
                     if !unchanged()? {
                         return Err("Control changed after review. No action.");
                     }
                     core.dispatch(grant, &step, &core_native::desktop(w, &ui.stop)?, || {
+                        cursor.pulse()?;
                         view.execute(w, &ui.stop, &p, activity)
                     })?;
                     ui.status("Checking the actual page state…")?;
                     let next = view.verify(w, &ui.stop, &p, activity)?;
-                    if matches!(p.operation, Op::Fill | Op::Focus) {
+                    {
                         let now = core_native::desktop(&next, &ui.stop)?;
                         core.field_verified(stamp, &now)?;
                         if let Some(grant) = sampling.as_mut() {
@@ -713,8 +910,15 @@ pub(super) fn visual(
                         }
                         drop(local_driver);
                         active = next;
-                    } else {
-                        core.verified(stamp)?;
+                    }
+                    if p.operation == Op::Invoke && view.origin.is_none() {
+                        let (row, _) = super::settings::Automation::new()?.read(
+                            &super::settings::Target::identify()?,
+                            super::settings::Page::Display,
+                        )?;
+                        let (width, height) =
+                            row.value.ok_or("Selected resolution not available.")?;
+                        return Ok(format!("Verified in Settings · Display resolution {width} × {height} pixels. No settings changed."));
                     }
                     last = format!(
                         "Verified {:?} · {}",
@@ -739,6 +943,16 @@ pub(super) fn visual(
                         }
                     };
                     let result = super::command::edit_loop(ui, driver, &exact)?;
+                    if sampling.is_some() && (windows.len() > 1 || !proof.is_empty()) {
+                        last = result;
+                        proof.push(format!(
+                            "Exact text verified in {}",
+                            w.path.rsplit('\\').next().unwrap_or("editor")
+                        ));
+                        executed.push(signature);
+                        pending_activity = Some(super::control::interaction()?);
+                        continue;
+                    }
                     if proof.is_empty() {
                         return Ok(result);
                     }
@@ -764,16 +978,7 @@ pub(super) fn visual(
                 let activity = super::control::interaction()?;
                 let grant = core.approve(&step)?;
                 ui.pace()?;
-                if matches!(
-                    p.operation,
-                    Op::Move | Op::Click | Op::DoubleClick | Op::Drag | Op::Scroll
-                ) {
-                    // A scroll targets the viewport, not a point to mark. A changing
-                    // editor caret should not keep a marker over the old page.
-                    if !scroll {
-                        marks::preview_action(w, &scope, &p, &frame, &ui.stop)?;
-                    }
-                }
+                let cursor = marks::Cursor::approach(w, &p, &ui.stop, activity)?;
                 if start.elapsed() > Duration::from_secs(180) || !unchanged()? {
                     return Err("Changed after review. No action.");
                 }
@@ -784,6 +989,7 @@ pub(super) fn visual(
                 }
                 if scroll {
                     core.dispatch(grant, &step, &current, || {
+                        cursor.pulse()?;
                         driver.scroll_verified(&p, activity)
                     })?;
                     w.current(&ui.stop)?;
@@ -798,6 +1004,7 @@ pub(super) fn visual(
                     continue;
                 }
                 let dispatch = core.dispatch(grant, &step, &current, || {
+                    cursor.pulse()?;
                     core_native::input(driver, stamp, &p, goal)
                 });
                 if !(0..3).any(|_| driver.release().is_ok()) {
@@ -805,6 +1012,10 @@ pub(super) fn visual(
                     return Err("Input release unconfirmed.");
                 }
                 dispatch?;
+                if p.operation == Op::RightClick {
+                    // Right click can start a modal menu. Never select from it automatically.
+                    return Err("Context menu requested. Review it manually. No further input.");
+                }
                 if matches!(
                     p.operation,
                     Op::Key | Op::Click | Op::DoubleClick | Op::Drag

@@ -1,1 +1,24 @@
-/target
+# Cargo builds and local test output
+/target/
+
+# Local GUI runs can contain screen captures, prompts and usage logs.
+/docs/evidence/gui/
+
+# Python fixture caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Local credentials and environment overrides
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Windows shell and editor metadata
+Thumbs.db
+Desktop.ini
+.vs/
+*.rsuser
+*.suo
