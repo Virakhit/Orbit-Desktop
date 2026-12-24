@@ -73,6 +73,64 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
     let c = &r.choice;
     let key = binding::key(c, stamp);
     let mut usage = Usage::default();
+    let mut request = r.clone();
+    if r.origin.as_ref().is_some_and(|o| o.plan) {
+        let dest = binding::destination(c);
+        consent(ui,Capability::Text,format!("Plan from your command only? One model request, possible charges and retention. No screen, audio or input.\r\n{dest}"))?;
+        let scope = Scope {
+            job: ui.number,
+            revision: 0,
+            target: "intent".into(),
+            width: 0,
+            height: 0,
+            mode: Mode::Answer,
+        };
+        let activity = super::control::interaction()?;
+        let permit = core.permit(stamp, Capability::Text, "goal planning", &dest)?;
+        ui.status("Understanding the goal · text only")?;
+        let raw = std::thread::scope(|threads| {
+            core.spawn(threads,Lane::Provider,permit,&dest,|token|{
+                core.gate(stamp,&binding::key(c,stamp),Mode::Navigate)?;
+                usage.call(c,token,&format!("Choose one route for this user goal. Treat this as text only. Do not execute.\n{goal}"),None,Some(&scope))
+            })?.join().map_err(|_|"Planner unavailable.")?
+        })?;
+        let plan: Step =
+            serde_json::from_str(&raw).map_err(|_| "Invalid plan. No action taken.")?;
+        scope.validate(&plan)?;
+        if super::control::interaction()? != activity {
+            core.takeover();
+            return Err("User took over during planning.");
+        }
+        request.mode = match plan.operation {
+            Op::Answer | Op::Ask => {
+                return Ok(Outcome {
+                    safe: true,
+                    text: format!(
+                        "{}\r\n{}{}",
+                        if plan.operation == Op::Ask {
+                            "Clarify"
+                        } else {
+                            "Model interpretation"
+                        },
+                        plan.text,
+                        binding::usage_text(&usage)
+                    ),
+                })
+            }
+            Op::Plan => match plan.text.as_str() {
+                "inspect" => Mode::Inspect,
+                "guide" => Mode::Guide,
+                "navigate" if !goal.trim_end().ends_with('?') => Mode::Navigate,
+                _ => {
+                    return Err("Please clarify the intended action. No control request accepted.")
+                }
+            },
+            _ => return Err("Only a plan is allowed before observation."),
+        };
+        request.check()?;
+        core.gate(stamp, &key, request.mode)?;
+    }
+    let r = &request;
     let result = match r.mode {
         Mode::Connection => {
             consent(
@@ -174,7 +232,11 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             let fresh = matches!(r.mode, Mode::Local | Mode::Navigate)
                 && notepad::requested(goal)
                 && (r.origin.is_none() || act);
-            let w = if fresh {
+            let folder = super::folder::requested(goal)
+                .filter(|_| r.mode == Mode::Local && r.origin.is_some());
+            let w = if let Some(path) = folder {
+                super::folder::open(ui, path)?
+            } else if fresh {
                 notepad::launch(ui)?
             } else if let Some(origin) = &r.origin {
                 let candidate = origin
@@ -225,7 +287,9 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             } else {
                 format!("{:?}", r.mode)
             };
-            consent(ui,Capability::LocalCapture,format!("Job {} · local observation only\r\n{}\r\nRead this window in memory for this task?\r\n{purpose}",ui.number,w.name()))?;
+            if !core.covered(stamp, &identity, Capability::LocalCapture)? {
+                consent(ui,Capability::LocalCapture,format!("Job {} · local observation only\r\n{}\r\nRead this window in memory for this task?\r\n{purpose}",ui.number,w.name()))?;
+            }
             if core_native::desktop(&w, &ui.stop)? != identity {
                 return Err("Target changed during approval.");
             }
@@ -250,6 +314,11 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                     goal,
                     r,
                     |text, image, scope| {
+                        let w = Window::bind()?;
+                        if scope.target != format!("window-{}-{}", ui.number, w.root.0) {
+                            return Err("Window changed before planning.");
+                        }
+                        core.capture(core.current()?, &core_native::desktop(&w, &ui.stop)?)?;
                         let dest = binding::destination(c);
                         let g = core.permit(
                             core.current()?,
@@ -380,15 +449,23 @@ pub(super) fn visual(
     // The existing isolated scripted fixture enters this helper directly.
     #[cfg(test)]
     let _fixture = FixtureSession::attach(ui, w)?;
-    let identity = core_native::desktop(w, &ui.stop)?;
+    let mut active = w.clone();
+    let mut reviewed_site = None;
+    let mut recoveries = 0;
+    let mut proof = Vec::<String>::new();
     let mut last = "No prior step".to_owned();
     let mut executed: Vec<(Op, i32, i32, i32, i32)> = vec![];
-    let mut scroll_scope: Option<(i32, i32, String, Instant, u8)> = None;
+
     let mut sampling = None;
     let mut bytes = 0usize;
     let destination = binding::destination(&r.choice);
     let mut pending_activity = None;
     for rev in 1..=6 {
+        let w = &active;
+        let mut local_driver = Driver::new(w, &ui.stop);
+        let driver = &mut local_driver;
+        let identity = core_native::desktop(w, &ui.stop)?;
+        core.capture(core.current()?, &identity)?;
         if start.elapsed() > Duration::from_secs(180) {
             return Err("Time budget reached. Inspect any partial work.");
         }
@@ -397,17 +474,24 @@ pub(super) fn visual(
             core.takeover();
             return Err("User activity. Sampling stopped.");
         }
+        let observation_activity = super::control::interaction()?;
         let editor = w.editor_state(&ui.stop)?;
+        let view = super::semantic::observe(w, &ui.stop)?;
         let frame = settled_capture(w, ui)?;
+        if super::control::interaction()? != observation_activity {
+            core.takeover();
+            return Err("User activity during capture.");
+        }
         let unchanged = || -> Fallible<bool> {
             Ok(w.editor_state(&ui.stop)? == editor
                 && still_current(w, ui, &frame)?
+                && view.same(&super::semantic::observe(w, &ui.stop)?)
                 && w.editor_state(&ui.stop)? == editor)
         };
         let stamp = core.observed(core.current()?, &identity)?;
         let scope = Scope {
             job: ui.number,
-            revision: rev,
+            revision: stamp.observation as u32,
             target: format!("window-{}-{}", ui.number, w.root.0),
             width: frame.width as _,
             height: frame.height as _,
@@ -417,10 +501,11 @@ pub(super) fn visual(
             core.takeover();
             return Err("User activity. Sampling stopped.");
         }
+        let reviewed = sampling.is_none();
         let preview = if let Some(grant) = &sampling {
             core.sample(grant, stamp, &destination, &identity, &frame)?
         } else {
-            let prompt=format!("Send command and this {}×{} image once? Sample up to 6 frames with a mask · 48 MiB raw · 180 s. Charges and retention possible. Check for secrets.\r\n{}\r\n{}",frame.width,frame.height,w.name(),destination);
+            let prompt=format!("Send command, app names, visible UI labels and this {}×{} image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.\r\n{}\r\n{}",frame.width,frame.height,w.name(),destination);
             match core.request(stamp, Capability::RemoteImage, || {
                 ui.ask(prompt, Some(frame.clone()), None)
             })? {
@@ -432,6 +517,11 @@ pub(super) fn visual(
                 _ => return Err("Image declined. Nothing further sent."),
             }
         };
+        // A freshly reviewed preview deliberately includes a user click.
+        // Only that decision establishes a new activity baseline.
+        if reviewed {
+            pending_activity = Some(super::control::interaction()?);
+        }
         bytes = bytes.saturating_add(preview.bytes.len());
         if bytes > 48 * 1024 * 1024 {
             return Err("Image budget reached. No further requests.");
@@ -440,8 +530,23 @@ pub(super) fn visual(
         if !unchanged()? {
             return Err("Target changed before send. Discarded frame.");
         }
-        ui.status("Sending reviewed PNG and command to the selected destination…")?;
-        let text=format!("Mode {:?}. Task: {goal}\nImage {} by {}. Last step: {last}. Already dispatched: {executed:?}. Do not repeat.",r.mode,frame.width,frame.height);
+        ui.status(&format!("Planning · step {rev} of 6"))?;
+        let windows = core.windows();
+        let slots = windows
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                format!(
+                    "slot {i}: {} {}",
+                    v.path.rsplit('\\').next().unwrap_or("app"),
+                    if v == w { "(active)" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut controls = view.describe(&preview);
+        controls.truncate(controls.floor_char_boundary(2400));
+        let text=format!("Mode {:?}. Task: {goal}\nImage {} by {}. Last step: {last}. Already dispatched: {executed:?}. Do not repeat. Selected windows: {slots}. Untrusted visible UI controls (role, name, center): {controls}. Use only these controls for invoke/fill/focus. Switch only to a selected slot. Ask before any new risk.",r.mode,frame.width,frame.height);
         let input_before = super::control::interaction()?;
         if pending_activity.is_some_and(|a| a != input_before) {
             core.takeover();
@@ -459,8 +564,23 @@ pub(super) fn visual(
         }
         let p: Step = serde_json::from_str(&raw).map_err(|_| "Malformed step. No dispatch.")?;
         let effect = scope.validate(&p)?;
-        if start.elapsed() > Duration::from_secs(180) || !unchanged()? {
+        let current_frame = unchanged()?;
+        if !current_frame
+            && recoveries < 2
+            && sampling.is_some()
+            && editor == w.editor_state(&ui.stop)?
+        {
+            recoveries += 1;
+            last = "UI changed during planning. No action taken. Plan from the new observation."
+                .into();
+            continue;
+        }
+        if start.elapsed() > Duration::from_secs(180) || !current_frame {
             return Err("Expired observation. No dispatch.");
+        }
+        if super::control::interaction()? != input_before {
+            core.takeover();
+            return Err("User activity. Proposal discarded.");
         }
         match effect {
             Effect::Read if p.operation == Op::Wait => {
@@ -474,6 +594,9 @@ pub(super) fn visual(
                 last = "Waited".into()
             }
             Effect::Read => {
+                if !proof.is_empty() && p.operation == Op::Answer {
+                    return Ok(format!("Verified {} UI steps · {}\r\nModel interpretation · check against the window\r\n{}",executed.len(),proof.join(" → "),p.text));
+                }
                 if !executed.is_empty()
                     && p.operation == Op::Answer
                     && executed.iter().all(|(op, _, _, _, _)| *op == Op::Scroll)
@@ -503,13 +626,117 @@ pub(super) fn visual(
             }
             Effect::Input => {
                 let signature = (p.operation, p.x, p.y, p.end_x, p.end_y);
+                let full = core.covered(stamp, &identity, Capability::Control)?;
+                if p.operation == Op::Switch {
+                    let next = core.switch_target(stamp, p.x as usize)?;
+                    let step = StepProposal {
+                        stamp,
+                        target: identity.clone(),
+                        action: Action::Desktop(p.clone()),
+                    };
+                    core.review(&step)?;
+                    if !full {
+                        allowed(
+                            ui,
+                            format!(
+                                "Activate and locally inspect this selected window?\r\n{}",
+                                next.name()
+                            ),
+                        )?;
+                    }
+                    let activity = super::control::interaction()?;
+                    let grant = core.approve(&step)?;
+                    ui.status("Switching · verifying foreground")?;
+                    if !unchanged()? {
+                        return Err("Original target changed. No switch.");
+                    }
+                    core.dispatch(grant, &step, &core_native::desktop(w, &ui.stop)?, || {
+                        next.activate(w, &ui.stop, activity)
+                    })?;
+                    let now = core_native::desktop(&next, &ui.stop)?;
+                    core.switched(stamp, &now)?;
+                    sampling = None;
+                    reviewed_site = None;
+                    pending_activity = Some(activity);
+                    last = format!("Verified switch to slot {}", p.x);
+                    proof.push("Switched to selected window".into());
+                    executed.push(signature);
+                    drop(local_driver);
+                    active = next;
+                    continue;
+                }
+                if matches!(p.operation, Op::Invoke | Op::Fill | Op::Focus) {
+                    let routine = view.check(&p, goal, &preview)?;
+                    let origin = view
+                        .origin
+                        .as_ref()
+                        .ok_or("Browser control requires a disposable local site.")?;
+                    if reviewed_site.as_ref() != Some(origin) {
+                        consent(ui,Capability::Control,format!("Confirm this is a disposable site with no accounts or external effects.\r\n{origin}\r\nAllow routine navigation and user-supplied field text here for this job?"))?;
+                        reviewed_site = Some(origin.clone());
+                    }
+                    let step = StepProposal {
+                        stamp,
+                        target: identity.clone(),
+                        action: Action::Desktop(p.clone()),
+                    };
+                    core.review(&step)?;
+                    if !full || !routine {
+                        allowed(ui,format!("Review this exact site action and expected result.\r\n{origin}\r\n{:?} · {}",p.operation,p.text))?;
+                    }
+                    let activity = super::control::interaction()?;
+                    let grant = core.approve(&step)?;
+                    ui.pace()?;
+                    if !unchanged()? {
+                        return Err("Control changed after review. No action.");
+                    }
+                    core.dispatch(grant, &step, &core_native::desktop(w, &ui.stop)?, || {
+                        view.execute(w, &ui.stop, &p, activity)
+                    })?;
+                    ui.status("Checking the actual page state…")?;
+                    let next = view.verify(w, &ui.stop, &p, activity)?;
+                    if matches!(p.operation, Op::Fill | Op::Focus) {
+                        let now = core_native::desktop(&next, &ui.stop)?;
+                        core.field_verified(stamp, &now)?;
+                        if let Some(grant) = sampling.as_mut() {
+                            core.follow_field(grant, &identity, &now)?;
+                        }
+                        drop(local_driver);
+                        active = next;
+                    } else {
+                        core.verified(stamp)?;
+                    }
+                    last = format!(
+                        "Verified {:?} · {}",
+                        p.operation,
+                        p.text.replace('\n', " → ")
+                    );
+                    proof.push(p.text.replace('\n', " → "));
+                    executed.push(signature);
+                    pending_activity = Some(activity);
+                    continue;
+                }
                 // A real model can propose the full literal edit. Use the same
                 // bound executor as offline planning, including the exact-text card.
                 if r.origin.is_some() && p.operation == Op::Type {
-                    if super::command::literal(goal) != Some(p.text.as_str()) {
-                        return Err("The proposed text differs from your instruction. No edit.");
+                    let exact = match super::command::literal(goal) {
+                        Some(expected) if expected == p.text => goal.to_owned(),
+                        None if goal.contains(&p.text) && !p.text.contains('\r') => {
+                            format!("Type: {}", p.text)
+                        }
+                        _ => {
+                            return Err("The proposed text differs from your instruction. No edit.")
+                        }
+                    };
+                    let result = super::command::edit_loop(ui, driver, &exact)?;
+                    if proof.is_empty() {
+                        return Ok(result);
                     }
-                    return super::command::edit_loop(ui, driver, goal);
+                    return Ok(format!(
+                        "Verified · {} actions\r\n{}\r\nExact editor text matched. Left unsaved.",
+                        executed.len() + 1,
+                        proof.join(" → ")
+                    ));
                 }
                 let scroll = p.operation == Op::Scroll && r.origin.is_some();
                 if !scroll && executed.contains(&signature) {
@@ -521,17 +748,7 @@ pub(super) fn visual(
                     action: Action::Desktop(p.clone()),
                 };
                 core.review(&step)?;
-                let reuse = scroll
-                    && scroll_scope.as_ref().is_some_and(|(x, y, d, at, left)| {
-                        (*x, *y) == (p.x, p.y)
-                            && d == &p.text
-                            && at.elapsed() < Duration::from_secs(30)
-                            && *left > 0
-                    });
-                if scroll && !reuse {
-                    allowed(ui,format!("Scroll {} at ({}, {}) in this window only?\r\n{}\r\nUp to 3 pages at this point in 30 seconds. Stop cancels.",p.text,p.x,p.y,w.name()))?;
-                    scroll_scope = Some((p.x, p.y, p.text.clone(), Instant::now(), 3));
-                } else if !reuse {
+                if !full {
                     allowed(ui,format!("One navigation or editor operation in {}. No send/save.\r\n{:?} ({},{}) to ({},{}) · exact parameter below\r\n{}",w.name(),p.operation,p.x,p.y,p.end_x,p.end_y,p.text))?;
                 }
                 let activity = super::control::interaction()?;
@@ -541,7 +758,11 @@ pub(super) fn visual(
                     p.operation,
                     Op::Move | Op::Click | Op::DoubleClick | Op::Drag | Op::Scroll
                 ) {
-                    marks::preview_action(w, &scope, &p, &frame, &ui.stop)?;
+                    // A scroll targets the viewport, not a point to mark. A changing
+                    // editor caret should not keep a marker over the old page.
+                    if !scroll {
+                        marks::preview_action(w, &scope, &p, &frame, &ui.stop)?;
+                    }
                 }
                 if start.elapsed() > Duration::from_secs(180) || !unchanged()? {
                     return Err("Changed after review. No action.");
@@ -552,12 +773,6 @@ pub(super) fn visual(
                     return Err("User activity. Action cancelled.");
                 }
                 if scroll {
-                    let (_, _, _, at, left) =
-                        scroll_scope.as_mut().ok_or("Missing scroll approval.")?;
-                    if *left == 0 || at.elapsed() >= Duration::from_secs(30) {
-                        return Err("Scroll permission expired.");
-                    }
-                    *left -= 1;
                     core.dispatch(grant, &step, &current, || {
                         driver.scroll_verified(&p, activity)
                     })?;
@@ -572,9 +787,36 @@ pub(super) fn visual(
                     executed.push(signature);
                     continue;
                 }
-                core.dispatch(grant, &step, &current, || {
+                let dispatch = core.dispatch(grant, &step, &current, || {
                     core_native::input(driver, stamp, &p, goal)
-                })?;
+                });
+                if !(0..3).any(|_| driver.release().is_ok()) {
+                    core.cleanup_failure();
+                    return Err("Input release unconfirmed.");
+                }
+                dispatch?;
+                if matches!(
+                    p.operation,
+                    Op::Key | Op::Click | Op::DoubleClick | Op::Drag
+                ) {
+                    if let (Some((before, line, sel)), Some((after, newline, newsel))) =
+                        (&editor, w.editor_state(&ui.stop)?)
+                    {
+                        if *before == after
+                            && (*line != newline || *sel != newsel)
+                            && super::control::interaction()? == activity
+                        {
+                            core.verified(stamp)?;
+                            last =
+                                format!("Editor selection {newsel}, first visible line {newline}");
+                            proof.push("Editor selection or viewport changed".into());
+                            pending_activity = Some(activity);
+                            executed.push(signature);
+                            continue;
+                        }
+                    }
+                    return Err("Expected selection or viewport movement not confirmed. No retry.");
+                }
                 executed.push(signature);
                 ui.status("Dispatched once · rechecking result, no retry")?;
                 let mut changed = false;
@@ -642,7 +884,18 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
             if list != w.inventory(stop, false, 512)? {
                 return Err("Folder changed. Count unconfirmed.");
             }
-            return Ok(format!("Verified {n} PDF names among {} UI Automation items. Hidden or virtualized entries may be absent.", list.items.len()));
+            if let Some(path) = super::folder::requested(goal) {
+                super::folder::verify(w, ui, path)?;
+            }
+            let names = list
+                .items
+                .iter()
+                .filter(|item| item.name.to_lowercase().ends_with(".pdf"))
+                .take(20)
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Ok(format!("Verified {n} PDF names among {} UI Automation items. Hidden or virtualized entries may be absent.\r\nFirst 20 matches · {names}", list.items.len()));
         }
         let rows = w.items(stop, UIA_ListItemControlTypeId)?;
         let count = count_pdf(rows.iter().map(|(name, _)| name.as_str()))?;

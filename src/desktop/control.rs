@@ -78,6 +78,61 @@ pub struct Window {
     pub monitor: DisplayId,
 }
 impl Window {
+    #[cfg(test)]
+    pub fn fixture(t: &super::core_live::TargetIdentity) -> Self {
+        Self {
+            root: t.root,
+            edit: t.focus,
+            pid: t.pid,
+            path: "fixture.exe".into(),
+            born: t.born,
+            rect: t.rect,
+            monitor: t.monitor,
+            layout: t.layout.clone(),
+            dpi: 96,
+        }
+    }
+    pub fn matches(&self, t: &super::core_live::TargetIdentity) -> bool {
+        self.root == t.root
+            && self.edit == t.focus
+            && self.pid == t.pid
+            && self.born == t.born
+            && self.rect == t.rect
+            && self.layout == t.layout
+            && self.monitor == t.monitor
+    }
+    pub fn activate(&self, from: &Window, stop: &StopToken, activity: u32) -> Fallible<()> {
+        from.current(stop)?;
+        if identity(self.pid)? != (self.path.clone(), self.born) || owner(self.root) != self.pid {
+            return Err("Selected process changed.");
+        }
+        if bounds(self.root)? != self.rect || layout()? != self.layout {
+            return Err("Selected window moved or display changed.");
+        }
+        if interaction()? != activity {
+            return Err("User activity before activation.");
+        }
+        stop.check()?;
+        if !unsafe { SetForegroundWindow(handle(self.root)) }.as_bool() {
+            return Err("Windows declined activation. No further input.");
+        }
+        for _ in 0..20 {
+            stop.check()?;
+            if interaction()? != activity {
+                return Err("User activity during activation.");
+            }
+            let fg = foreground();
+            if fg == self.root {
+                if self.current(stop).is_ok() {
+                    return Ok(());
+                }
+            } else if fg.0 != 0 && fg != from.root {
+                return Err("Unexpected foreground during activation.");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        self.current(stop)
+    }
     pub fn bind() -> Fallible<Self> {
         let root = foreground();
         focused(root)?;

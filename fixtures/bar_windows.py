@@ -137,7 +137,7 @@ out.mkdir(exist_ok=True)
 def launch(configure=None):
     global app,setup,bar,profile
     profile=tempfile.mkdtemp(prefix="OrbitSmoke")
-    app=subprocess.Popen([os.path.join(os.environ["LOCALAPPDATA"],"OrbitV3Build","orbit-desktop.exe")],env={**os.environ,'LOCALAPPDATA':profile})
+    app=subprocess.Popen([os.environ.get("ORBIT_TEST_EXE") or os.path.join(os.environ["LOCALAPPDATA"],"OrbitV3Build","orbit-desktop.exe")],env={**os.environ,'LOCALAPPDATA':profile})
     time.sleep(.45)
     print([(w,label(w),rect(w)) for w in visible(app)])
     for w in visible(app):
@@ -212,7 +212,11 @@ def edit_test():
     print("verified independently",flush=True)
 def close():
     if 'app' in globals() and app.poll() is None:
-        for h in visible(app):u.PostMessageW(H(h),16,0,0)
+        for h in visible(app):
+            if label(h)=="Orbit · Command Bar" and u.IsWindowVisible(H(child(h,102))):
+                msg(child(h,102),245)
+                time.sleep(.55)
+            u.PostMessageW(H(h),16,0,0)
         try:print("exit",app.wait(3))
         except subprocess.TimeoutExpired:print("Orbit still open, check prompt")
     if 'fixture' in globals() and fixture.poll() is None:fixture.terminate()

@@ -1,4 +1,18 @@
-# v3 traceability · 02ccdc7 + local changes
+# v3 traceability · 4ceb2d4 + scoped agent worktree
+
+The [scoped agent run](V3_RESULTS.md) supersedes earlier evidence where specified. Original rows without a new run reference retain historical evidence only. This matrix covers 148 requirements plus the original 26 scenarios. MOCK ONLY describes an HTTP or planning double even when the OS operations are real.
+
+| ID | Priority | Source | Earlier | Current | Evidence and remaining scope |
+|---|---|---|---|---|---|
+| DIS-001 | P0 | services/catalog, ui/product | New | MOCK ONLY | Native Fetch and Refresh against a loopback list. OpenAI-style list and Anthropic pagination coverage is offline. No account inventory checked. |
+| DIS-002 | P0 | services/catalog, ui/product | New | PARTIAL | bar_catalog verified 401, filter, replacement, provider change, late cancellation and manual entry. Credential and endpoint change tests use synthetic identities. |
+| DIS-003 | P0 | services, core_provider, ui/product | New | MOCK ONLY | No POST on decline. Random text, synthetic PNG tool answer and separate non-executing scroll proposal. Optional text SSE. No live capability claim. |
+| SCP-001 | P0 | ui/product, core_live | New | PARTIAL | Selected two windows in the real bar. Full opt-in, idle indicator, session and process reset tests. More desktop and accessibility coverage pending. |
+| SCP-002 | P0 | core_live, semantic, session | New | PARTIAL | Chrome and EDIT task used zero versus four per-operation prompts in matching runs. Two further goals passed with scripted proposals. Other applications and physical takeover remain open. |
+| SCP-003 | P0 | core_workers, core_live, semantic | New | PARTIAL | Separate plan, preview, site and mic decisions. Sensitive operations unsupported. No security canary, broad site or credential trial. |
+| SCP-004 | P0 | emergency, ui/product, core_live | New | PARTIAL | Revoke during delayed request, late-response checks, revoked token and stale capture tests. No exhaustive native capture trace or real remote cancellation proof. |
+| AGT-007 | P0 | command, session, semantic | New | PARTIAL | Planner route, UIA controls, navigation, readback, switch and wrong-label refusal in bar_scoped. Model reasoning MOCK ONLY, live G2 BLOCKED. |
+
 
 See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop unless indicated. Current evidence refers to the corresponding native case in the run record or source inspection where no test is named. A PARTIAL status includes implementation gaps and incomplete acceptance. BLOCKED denotes a required external condition. MOCK ONLY concerns protocol behavior alone. Historical IDs refer to v2-core-result and TEST_PLAN only. A prior check is never a new pass. The gap is additional to the full acceptance criteria in REQUIREMENTS.md.
 
@@ -21,15 +35,15 @@ See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop 
 | UX-008 | P1 | ui/product, marks | PARTIAL · UX-12 | PARTIAL | Work-area/DPI logic. Automatic avoidance and ENV-B/C unproven. |
 | UX-009 | P0 | ui/product, marks | PARTIAL · UX-13, **Editor** | PARTIAL | Editor, Display, UIA and interpretation labels. Additional error paths and sensitive cases pending. |
 | UX-010 | P1 | ui/product, marks | NOT IMPLEMENTED · W-CONFIG-01 | PARTIAL | Tray pacing and speech controls. No general appearance reset or persisted hotkeys. |
-| CMD-001 | P0 | command, worker | BLOCKED · E-DISPLAY-01 | PARTIAL | command.rs routes Thai and English phrasings. Heuristics have limited coverage. Live language reasoning pending. |
-| CMD-002 | P0 | command, worker | PARTIAL · I-LOOP-03 | PARTIAL | Automatic intent selection. No general semantic target resolver or arbitrary goal decomposition. |
+| CMD-001 | P0 | command, worker | BLOCKED · E-DISPLAY-01 | PARTIAL | command.rs routes Thai and English phrasings. Connected fallback can plan before choosing an action. Language reasoning is mock-only. Conservative filters can over-block. |
+| CMD-002 | P0 | command, worker | PARTIAL · I-LOOP-03 | PARTIAL | Model route plus selected slots and UIA matching. Arbitrary app selection and live reasoning pending. |
 | CMD-003 | P0 | command, worker | PARTIAL · UX-06, C1 | PARTIAL | Single submit for all intents. Offline and connected paths use different capabilities. Further ambiguity tests needed. |
 | CMD-004 | P0 | command, worker | PARTIAL · UX-03 | PARTIAL | Recheck visible labels with fresh consent. Broader conversational context absent. |
 | CMD-005 | P0 | command, worker | PARTIAL · UX-03, C2 | PARTIAL | Ten delayed mock corrections and ten Stops blocked stale edits. Real voice unverified. |
-| CMD-006 | P0 | command, worker | PARTIAL · UX-09, C2 | PARTIAL | Typed final only after audio cleanup. No device transcript trial. |
+| CMD-006 | P0 | command, worker | PARTIAL · UX-09, C2 | PARTIAL | Tray selection for Thai, English and auto. Final only after audio cleanup. No device transcript trial. |
 | CMD-007 | P0 | command, worker | PARTIAL · UX-09 | PARTIAL | Negation and secret patterns fail closed. ASR confidence/language handling incomplete. |
 | CMD-008 | P0 | command, worker | PARTIAL · I-QUEUE-01, **Panel** | PARTIAL | Clear and session change clear verified RAM context. Restart and disk trace pending. |
-| CMD-009 | P1 | command, worker | PARTIAL · UX-06, C1 | NOT IMPLEMENTED | Multi-target natural task sequencing absent. Separate requests require fresh permission. |
+| CMD-009 | P1 | command, worker | PARTIAL · UX-06, C1 | PARTIAL | bar_scoped used a single task with two windows and a mocked planner. Natural language generalization unverified. |
 | VIS-001 | P0 | control, native/observe | PARTIAL · W-CAP-01, C1, **Input** | PARTIAL | Window, focused child, process lifetime, geometry and DPI checks. Move exercised. Reuse and region trials open. |
 | VIS-002 | P0 | control, native/observe | PARTIAL · W-FLOW-01 | PARTIAL | UIA labels, Display readback and masked image path. No live visual understanding proof. |
 | VIS-003 | P0 | control, native/observe | MOCK ONLY · UX-14 | PARTIAL | Sequential bounded sampling after opt-in. No continuous background frames. UI change adaptation limited. |
@@ -44,10 +58,10 @@ See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop 
 | ACT-002 | P0 | session, core_live, control | PARTIAL · U-INPUT-01, C1, **Input** | PARTIAL | Strict Step, stamped envelope, malformed responses and stale grants tested. More fuzzing pending. |
 | ACT-003 | P0 | session, core_live, control | PARTIAL · W-INPUT-01, **Input, Editor** | PARTIAL | Targeted Unicode edits and navigation. No broad modifier/right-click support in product. |
 | ACT-004 | P0 | session, core_live, control | PARTIAL · W-FOCUS-01, C1, **Input, Editor** | PARTIAL | Moved and wrong-focus editor refusals. Both decoy and original confirmed empty. Physical timing pending. |
-| ACT-005 | P1 | session, core_live, control | PARTIAL · W-STEP-01 | PARTIAL | Three masked scroll operations at one point, lines 0 → 14 → 28 → 42. Arbitrary application navigation absent. |
-| ACT-006 | P0 | session, core_live, control | PARTIAL · UX-13, C1 | PARTIAL | Exact text, stable UIA, Display, and scroll evidence. Other input with only pixel change remains uncertain. |
+| ACT-005 | P1 | session, core_live, control | PARTIAL · W-STEP-01 | PARTIAL | Three masked scroll operations at one point, lines 0 → 14 → 28 → 42. New scoped loopback links and field patterns. No arbitrary application navigation. |
+| ACT-006 | P0 | session, core_live, control | PARTIAL · UX-13, C1 | PARTIAL | Exact text, stable UIA, Display, and scroll evidence. Added browser label, exact field value, focus and editor selection checks. Pixel-only changes remain uncertain. |
 | ACT-007 | P0 | session, core_live, control | PARTIAL · I-STEP-01, C3, **Editor** | PARTIAL | Wait and uncertainty branches. More loading and popup tests needed. |
-| ACT-008 | P1 | session, core_live, control | BLOCKED · UX-06 | NOT IMPLEMENTED | Cross-app grant chaining absent. |
+| ACT-008 | P1 | session, core_live, control | BLOCKED · UX-06 | PARTIAL | bar_scoped switched a selected Chrome window to an editor and re-observed. No arbitrary app launch. |
 | ACT-009 | P0 | session, core_live, control | PARTIAL · U-INPUT-01 | PARTIAL | Typed dispatch and fixed OS launchers. Negative live proposal trials pending. |
 | ACT-010 | P1 | session, core_live, control | PARTIAL · UX-06, C1 | PARTIAL | Guide and separate new action. Full multi-turn transitions unverified. |
 | ACT-011 | P0 | session, core_live, control | PARTIAL · UX-13, C3, **Editor** | PARTIAL | Result and partial warnings exercised. More interrupted effects need enumeration. |
@@ -106,7 +120,7 @@ See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop 
 | WEB-001 | P0 | command, control, settings, notepad | PARTIAL · W-FLOW-01, E-DISPLAY-01 | PARTIAL | Real Display through bar compared to system metrics. One monitor only. |
 | WEB-002 | P0 | command, control, settings, notepad | BLOCKED · UX-18, W-FLOW-04, **Editor** | BLOCKED | Existing Notepad session data. Require clean Windows profile with no restored documents. |
 | WEB-003 | P0 | command, control, settings, notepad | PARTIAL · W-FLOW-05, **Files** | PARTIAL | Three prompts across inventories with 1, 3 and 6 PDFs. All file manifests unchanged. No virtualization proof. |
-| WEB-004 | P1 | command, control, settings, notepad | PARTIAL · W-FLOW-06, E-WEB-01, **Web** | PARTIAL | Three Chrome pages and a missing source by UIA and URL. No autonomous search, traversal or public visit. |
+| WEB-004 | P1 | command, control, settings, notepad | PARTIAL · W-FLOW-06, E-WEB-01, **Web** | PARTIAL | Three Chrome pages and a missing source by UIA and URL. bar_scoped traversed one local link using a protocol double. No public visit or autonomous search. |
 | WEB-005 | P1 | command, control, settings, notepad | NOT IMPLEMENTED · E-WEB-01 | NOT IMPLEMENTED | Provider web search and source tracking not integrated. |
 | WEB-006 | P1 | command, control, settings, notepad | PARTIAL · W-FLOW-08 | PARTIAL | Read, guide twice, dismiss on target movement, then edit after new permission. Need complex UI correction trials. |
 | WEB-007 | P1 | command, control, settings, notepad | BLOCKED · G5 | BLOCKED | Owner trial, public research, voice and provider authorization outstanding. |
@@ -140,7 +154,7 @@ See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop 
 | BAR-006 | P0 | ui/product, emergency | New | PARTIAL | Warm recall and tray exercised. Multi-display avoidance, collision and accessibility coverage pending. |
 | AGT-001 | P0 | command, session, core_live | New | PARTIAL | Shared final/text submission and conservative routing. No live ASR parity or general language coverage. |
 | AGT-002 | P0 | command, session, core_live | New | PARTIAL | Four loopback image decisions, three independently verified page movements. Also exact editor readback. Live reasoning and broader actions pending. |
-| AGT-003 | P0 | command, session, core_live | New | PARTIAL | Bounded literal scope and same-point scroll. Cross-app handoff and general capability escalation unsupported. |
+| AGT-003 | P0 | command, session, core_live | New | PARTIAL | Selected-window session grant plus one-use reviewed proposals. Cross-app handoff exercised under both modes with a mock. No general risk escalation. |
 | AGT-004 | P0 | command, session, core_live | New | PARTIAL | Masked repeat sampling through four distinct scroll positions. No simultaneous live voice or real destination trial. |
 | AGT-005 | P0 | command, session, core_live | New | PARTIAL | Ten delayed typed corrections and ten Stops using loopback. No physical takeover or speech evidence. |
 | AGT-006 | P0 | command, session, core_live | New | PARTIAL | Three phrasings across three real inventories and three loopback sources, missing page refusal. No live provider. |

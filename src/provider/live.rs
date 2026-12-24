@@ -701,7 +701,7 @@ pub fn plan_completion(
     let instructions = instructions_for(options, tool);
     match provider {
         ProviderKind::OpenAi => {
-            let profile = documented_openai_model(model).ok_or(ProviderError::UnknownModel)?;
+            let profile = documented_openai_model(model);
             if let Some(schema) = &options.tool_schema {
                 if schema.get("type").and_then(Value::as_str) != Some("object")
                     || !strict_tool_schema_ready(schema)
@@ -712,7 +712,10 @@ pub fn plan_completion(
                 }
             }
             if let Some(effort) = options.reasoning {
-                if !profile.supports_reasoning_effort(effort) {
+                if !profile
+                    .ok_or(ProviderError::UnknownModel)?
+                    .supports_reasoning_effort(effort)
+                {
                     return Err(ProviderError::ReasoningUnsupported);
                 }
             }

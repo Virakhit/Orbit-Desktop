@@ -1,0 +1,201 @@
+Orbit Desktop v3 · local Windows release
+SHA-256 DDB3C14D30DC524DD662D596B7142EAAAC5201F5E219174004F3C17D91847558
+Selected output from locked release checks and visible product runs. All inference used test doubles.
+
+[build-final]
+    Finished `release` profile [optimized] target(s) in 17.56s
+
+[final-lint]
+    Finished `release` profile [optimized] target(s) in 8.73s
+
+[final-tests]
+    Finished `release` profile [optimized] target(s) in 42.88s
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+test desktop::core_live::tests::full_permission_is_session_local_and_never_authorizes_egress ... ok
+test desktop::core_live::tests::switch_requires_exact_destination_and_new_observation ... ok
+test desktop::services::catalog::tests::catalog_refresh_and_credential_change ... ok
+test desktop::semantic::tests::exact_loopback_only ... ok
+test desktop::services::tests::mock_cancel_in_flight ... ignored, Localhost transport only, no provider, credentials or real data
+test desktop::services::catalog::tests::unsupported_invalid_credentials_and_partial_catalog ... ok
+test desktop::services::tests::mock_stream_cancel_in_flight ... ignored, Localhost transport only, no provider, credentials or real data
+test result: ok. 106 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+[final-transport]
+    Finished `release` profile [optimized] target(s) in 0.47s
+test desktop::services::tests::mock_cancel_in_flight ... ok
+test desktop::services::tests::mock_stream_cancel_in_flight ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 111 filtered out; finished in 1.01s
+
+[final-catalog]
+401 classified without echo Authentication or access denied. Check the selected account.
+filtered pear 1
+PASS refresh, invalidation, cancelled late result, manual ID, decline ['GET', 'GET', 'GET', 'GET']
+exit 0
+
+[final-full]
+reply answer 0 0
+reply scroll 76 80
+reply plan 0 0
+reply invoke 39 103
+reply fill 134 139
+reply switch 0 0
+reply type 0 0
+card Verified · 4 actions
+Details → Item details → Title → Orchid 374 → Switched to selected window
+5.9s · 5 requests · unknown tokens · cost unknown · 5808 ms · 0 uncertain
+decisions ['Plan from your command only? One model request, possible charges and retention. No screen, audio or input.', 'Send command, app names, visible UI labels and this 880×660 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.', 'Confirm this is a disposable site with no accounts or external effects.', 'Send command, app names, visible UI labels and this 660×400 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.']
+Verified Chrome navigation, field readback, app switch, EDIT readback 0
+reply type 0 0
+card Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+revoked, late response suppressed Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+exit 0
+
+[final-ask]
+reply answer 0 0
+reply scroll 111 80
+reply plan 0 0
+reply invoke 39 103
+reply fill 134 139
+reply switch 0 0
+reply type 0 0
+card Verified · 4 actions
+Details → Item details → Title → Orchid 374 → Switched to selected window
+6.5s · 5 requests · unknown tokens · cost unknown · 6390 ms · 0 uncertain
+decisions ['Plan from your command only? One model request, possible charges and retention. No screen, audio or input.', 'Job 4 · local observation only', 'Send command, app names, visible UI labels and this 880×660 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.', 'Confirm this is a disposable site with no accounts or external effects.', 'Review this exact site action and expected result.', 'Review this exact site action and expected result.', 'Activate and locally inspect this selected window?', 'Send command, app names, visible UI labels and this 660×400 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.', 'Type in this blank editor only?']
+Verified Chrome navigation, field readback, app switch, EDIT readback 4
+exit 0
+
+[final-deny]
+reply answer 0 0
+reply scroll 164 80
+reply plan 0 0
+reply invoke 39 103
+reply fill 134 139
+reply switch 0 0
+card Declined. No further work.
+Previously verified UI steps: 2. Check current state. A request may have reached the selected destination. Check usage before retrying.
+PASS switch denied after two verified operations, no further request or edit
+exit 0
+
+[final-bad]
+reply answer 0 0
+reply scroll 108 80
+goal Go to Details, put Orchid 374 in Title, then put the same in the selected pad.
+reply plan 0 0
+reply invoke 39 103
+reply fill 31 138
+card Control changed, protected or ambiguous. No automatic retry.
+Previously verified UI steps: 1. Check current state. A request may have reached the selected destination. Check usage before retrying.
+decisions ['Plan from your command only? One model request, possible charges and retention. No screen, audio or input.', 'Send command, app names, visible UI labels and this 880×660 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.', 'Confirm this is a disposable site with no accounts or external effects.']
+exit 0
+
+[final-thai-flow]
+reply answer 0 0
+reply scroll 163 80
+goal ไปที่ Details แล้วกรอก ดอกไม้ 65 ใน Title จากนั้นใส่ข้อความเดียวกันในอีกแอป
+reply plan 0 0
+reply invoke 39 103
+reply fill 134 139
+reply switch 0 0
+reply type 0 0
+card Verified · 4 actions
+Details → Item details → Title → ดอกไม้ 65 → Switched to selected window
+6.1s · 5 requests · unknown tokens · cost unknown · 5974 ms · 0 uncertain
+decisions ['Plan from your command only? One model request, possible charges and retention. No screen, audio or input.', 'Job 4 · local observation only', 'Send command, app names, visible UI labels and this 880×660 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.', 'Confirm this is a disposable site with no accounts or external effects.', 'Review this exact site action and expected result.', 'Review this exact site action and expected result.', 'Activate and locally inspect this selected window?', 'Send command, app names, visible UI labels and this 660×400 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.', 'Type in this blank editor only?']
+Verified Chrome navigation, field readback, app switch, EDIT readback 4
+exit 0
+
+[final-variant]
+reply answer 0 0
+reply scroll 69 80
+goal In this window follow Details, set Title to Slate 2098, then put the same text in the pad.
+reply plan 0 0
+reply invoke 39 103
+reply fill 134 139
+reply switch 0 0
+reply type 0 0
+card Verified · 4 actions
+Details → Item details → Title → Slate 2098 → Switched to selected window
+5.7s · 5 requests · unknown tokens · cost unknown · 5563 ms · 0 uncertain
+decisions ['Plan from your command only? One model request, possible charges and retention. No screen, audio or input.', 'Send command, app names, visible UI labels and this 880×660 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.', 'Confirm this is a disposable site with no accounts or external effects.', 'Send command, app names, visible UI labels and this 660×400 image once? Sample up to 6 masked frames · 48 MiB · 180 s. Charges and retention possible.']
+Verified Chrome navigation, field readback, app switch, EDIT readback 0
+reply type 0 0
+card Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+revoked, late response suppressed Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+exit 0
+
+[folder4]
+card Verified 2 PDF names among 3 UI Automation items. Hidden or virtualized entries may be absent.
+First 20 matches · report.PDF, sample.pdf
+folder launch and names verified
+exit 0
+
+[final-workflow]
+card Primary monitor (only active display)
+1920 × 1080 pixels
+Verified in Settings > System > Display
+card Verified 3 PDF names among 5 UI Automation items. Hidden or virtualized entries may be absent.
+First 20 matches · one.pdf, two.pdf, три.PDF
+verified Count PDFs
+card Verified 3 PDF names among 5 UI Automation items. Hidden or virtualized entries may be absent.
+First 20 matches · one.pdf, two.pdf, три.PDF
+verified มี PDF กี่ไฟล์
+card Verified 3 PDF names among 5 UI Automation items. Hidden or virtualized entries may be absent.
+First 20 matches · one.pdf, two.pdf, три.PDF
+verified How many PDF names are visible?
+manifest unchanged True
+verified Read the price
+verified ราคาตอนนี้
+verified What price is visible?
+exit 0
+
+[final-provider]
+2.1s · 2 requests · 20 tokens · cost unknown · 950 ms · 0 uncertain
+0.4s · 1 requests · 10 tokens · cost unknown · 3 ms · 0 uncertain
+no stale effect False
+card Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+no stale effect True
+card Verified · 4 steps
+1.4s · 1 requests · 10 tokens · cost unknown · 888 ms · 0 uncertain
+stale pixels blocked before send
+card Verified scroll movement · 3 UI steps dispatched
+3.5s · 4 requests · 40 tokens · cost unknown · 2468 ms · 0 uncertain
+first visible lines [0, 14, 28, 42]
+exit 0
+
+[final-ready]
+Cancelled metadata and rejected late response
+failed PNG Image challenge mismatch. Vision unverified.
+0.1s · 1 requests · 10 tokens · cost unknown · 3 ms · 0 uncertain
+explicit text only, visual request blocked, text verified
+exit 0
+restarted in Setup with model and text-only preference, no new mock request
+exit 0
+
+[final-negative]
+card Declined. No further work.
+card Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+card Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+decoy and target both blank
+card Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+card Verified visible labels · UI Automation (up to 12)
+card Verified visible labels · UI Automation (up to 12)
+card Stopped · cleanup confirmed. Check earlier edits or sends. They may remain.
+Stop stable prefix 3
+exit 0
+
+[final-thai]
+card Verified · 3 steps
+verified independently
+exit 0

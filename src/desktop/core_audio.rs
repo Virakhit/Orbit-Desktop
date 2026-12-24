@@ -138,7 +138,12 @@ fn capture(ui: &JobUi, s: Stamp, finish: Receiver<()>, safe: &mut bool) -> Falli
     let core = coordinator();
     let expected = audio_stamp(s);
     let stop = core.token(s)?;
-    let prompt=format!("Allow one live microphone clip and local transcription?\r\n{} · whisper.cpp\r\nUp to 20 s. Repeated short segments for draft text and one final clip. Local server identity and retention unverified. Clear final speech submits automatically from the bar.",voice::LOCAL);
+    let language = ui
+        .request
+        .origin
+        .as_ref()
+        .map_or(AsrLanguage::Auto, |o| o.language);
+    let prompt=format!("Allow one live microphone clip and local transcription ({})?\r\n{} · whisper.cpp\r\nUp to 20 s. Repeated short segments for draft text and one final clip. Local server identity and retention unverified. Clear final speech submits automatically from the bar.",language.code(),voice::LOCAL);
     if !matches!(
         core.request(s, Capability::RemoteAudio, || ui.ask(prompt, None, None))?,
         Decision::Allow(None)
@@ -167,7 +172,7 @@ fn capture(ui: &JobUi, s: Stamp, finish: Receiver<()>, safe: &mut bool) -> Falli
     let (tx, events) = mpsc::sync_channel(64);
     let engine = VoiceEngine::spawn_bound(
         NativeMicrophone::bound(stop.clone()),
-        LocalWhisper::new(AsrLanguage::Auto),
+        LocalWhisper::new(language),
         SapiSpeaker,
         VoiceConfig::default(),
         move |event| {

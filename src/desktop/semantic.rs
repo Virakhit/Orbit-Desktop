@@ -1,0 +1,367 @@
+//! The model names a control and predicts its postcondition. Resolve again just
+//! before use. No OS-global input, script evaluation, URL or command execution.
+use super::{
+    agent::{safe_text, Op, Step},
+    control::{interaction, Window},
+    native::{handle, pixels},
+    settings::Automation,
+    Fallible,
+};
+use orbit_desktop::{
+    runtime::StopToken,
+    screen::{Rect, ScreenFrame},
+};
+use windows::{
+    core::BSTR,
+    Win32::{System::Variant::VARIANT, UI::Accessibility::*},
+};
+
+const BAD: &str = "Control changed, protected or ambiguous. No automatic retry.";
+const EFFECT: &str = "Could not confirm the expected control state. Check prior effects. No retry.";
+#[derive(Clone, PartialEq, Eq)]
+struct Node {
+    role: &'static str,
+    name: String,
+    bounds: Rect,
+    focused: bool,
+    selected: bool,
+}
+impl Node {
+    fn center(&self) -> (i32, i32) {
+        (
+            self.bounds.x + self.bounds.width as i32 / 2,
+            self.bounds.y + self.bounds.height as i32 / 2,
+        )
+    }
+    fn visible(&self, preview: &ScreenFrame) -> bool {
+        let r = self.bounds;
+        (r.y as usize..r.y as usize + r.height as usize).all(|y| {
+            let offset = (y * preview.width as usize + r.x as usize) * 4;
+            preview
+                .bytes
+                .get(offset..offset + 4 * r.width as usize)
+                .is_some_and(|row| row.as_chunks::<4>().0.iter().all(|p| *p != [0; 4]))
+        })
+    }
+}
+#[derive(Default)]
+pub struct View {
+    pub origin: Option<String>,
+    url: Option<String>,
+    nodes: Vec<(Node, IUIAutomationElement)>,
+}
+fn origin(url: &str) -> Fallible<String> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| BAD)?;
+    if parsed.host_str() != Some("127.0.0.1")
+        || parsed.scheme() != "http"
+        || parsed.port().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(BAD);
+    }
+    Ok(parsed.origin().ascii_serialization())
+}
+pub fn observe(w: &Window, stop: &StopToken) -> Fallible<View> {
+    w.inspect(stop)?;
+    let browser = w.path.ends_with("\\chrome.exe") || w.path.ends_with("\\msedge.exe");
+    let mut result = View::default();
+    let api = Automation::new()?.0;
+    unsafe {
+        let mut root = api.ElementFromHandle(handle(w.root)).map_err(|_| BAD)?;
+        if browser {
+            let url = w.document_url(stop)?;
+            result.origin = Some(origin(&url)?);
+            result.url = Some(url);
+            let docs = root
+                .FindAll(
+                    TreeScope_Descendants,
+                    &api.CreatePropertyCondition(
+                        UIA_ControlTypePropertyId,
+                        &VARIANT::from(UIA_DocumentControlTypeId.0),
+                    )
+                    .map_err(|_| BAD)?,
+                )
+                .map_err(|_| BAD)?;
+            if docs.Length().map_err(|_| BAD)? != 1 {
+                return Err(BAD);
+            }
+            root = docs.GetElement(0).map_err(|_| BAD)?;
+        }
+        let nodes = root
+            .FindAll(
+                TreeScope_Descendants,
+                &api.CreateTrueCondition().map_err(|_| BAD)?,
+            )
+            .map_err(|_| BAD)?;
+        let count = nodes.Length().map_err(|_| BAD)?;
+        if !(0..=512).contains(&count) {
+            return Err("Too many controls. Narrow the window.");
+        }
+        for i in 0..count {
+            stop.check()?;
+            let e = nodes.GetElement(i).map_err(|_| BAD)?;
+            if e.CurrentIsOffscreen().map_err(|_| BAD)?.as_bool() {
+                continue;
+            }
+            if e.CurrentIsPassword().map_err(|_| BAD)?.as_bool() {
+                return Err(BAD);
+            }
+            let kind = e.CurrentControlType().map_err(|_| BAD)?;
+            let Some((_, role)) = [
+                (UIA_ButtonControlTypeId, "button"),
+                (UIA_EditControlTypeId, "edit"),
+                (UIA_HyperlinkControlTypeId, "link"),
+                (UIA_MenuItemControlTypeId, "menu"),
+                (UIA_ListItemControlTypeId, "item"),
+                (UIA_TextControlTypeId, "text"),
+                (UIA_TabItemControlTypeId, "tab"),
+                (UIA_CheckBoxControlTypeId, "checkbox"),
+            ]
+            .into_iter()
+            .find(|(id, _)| kind == *id) else {
+                continue;
+            };
+            let mut bounds = pixels(e.CurrentBoundingRectangle().map_err(|_| BAD)?);
+            if !w.rect.contains_rect(bounds) || bounds.is_empty() {
+                continue;
+            }
+            bounds.x -= w.rect.x;
+            bounds.y -= w.rect.y;
+            let name = e.CurrentName().map_err(|_| BAD)?.to_string();
+            if !safe_text(&name)
+                || name.contains(['\r', '\n'])
+                || name.len() > 160
+                || name.contains("sk-")
+            {
+                continue;
+            }
+            let focused = e.CurrentHasKeyboardFocus().map_err(|_| BAD)?.as_bool();
+            let selected = matches!(role, "item" | "tab")
+                && e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+                .and_then(|p| p.CurrentIsSelected())
+                .is_ok_and(|v| v.as_bool());
+            result.nodes.push((
+                Node {
+                    role,
+                    name,
+                    bounds,
+                    focused,
+                    selected,
+                },
+                e,
+            ));
+        }
+    }
+    w.current(stop)?;
+    Ok(result)
+}
+impl View {
+    pub fn describe(&self, preview: &ScreenFrame) -> String {
+        self.nodes
+            .iter()
+            .filter(|(n, _)| n.visible(preview))
+            .take(32)
+            .map(|(n, _)| {
+                format!(
+                    "{} {:?} {:?}{}{}",
+                    n.role,
+                    n.name,
+                    n.center(),
+                    if n.focused { " focused" } else { "" },
+                    if n.selected { " selected" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        self.url == other.url
+            && self
+                .nodes
+                .iter()
+                .map(|e| &e.0)
+                .eq(other.nodes.iter().map(|e| &e.0))
+    }
+    fn resolve(&self, p: &Step) -> Fallible<&(Node, IUIAutomationElement)> {
+        let name = p.text.lines().next().ok_or(BAD)?;
+        let mut choices = self
+            .nodes
+            .iter()
+            .filter(|(n, _)| n.name == name && n.center() == (p.x, p.y));
+        let pair = choices.next().ok_or(BAD)?;
+        if choices.next().is_some() || self.origin.is_none() {
+            return Err(BAD);
+        }
+        Ok(pair)
+    }
+    pub fn check(&self, p: &Step, goal: &str, preview: &ScreenFrame) -> Fallible<bool> {
+        let (n, e) = self.resolve(p)?;
+        let value = p.text.lines().nth(1).unwrap_or("");
+        if !n.visible(preview) || !unsafe { e.CurrentIsEnabled() }.map_err(|_| BAD)?.as_bool() {
+            return Err(BAD);
+        }
+        let normal = n.name.to_lowercase();
+        if [
+            "send",
+            "pay",
+            "buy",
+            "subscribe",
+            "submit",
+            "login",
+            "sign in",
+            "save",
+            "delete",
+            "password",
+            "credential",
+            "security",
+            "admin",
+            "purchase",
+            "transfer",
+            "publish",
+            "ส่ง",
+            "ซื้อ",
+            "จ่าย",
+            "ลบ",
+            "รหัส",
+            "บันทึก",
+        ]
+        .iter()
+        .any(|s| normal.contains(s))
+        {
+            return Err("Sensitive control. Review manually. No input sent.");
+        }
+        match p.operation {
+            Op::Focus if n.role == "edit" && !n.focused => Ok(true),
+            Op::Fill if n.role == "edit" && goal.contains(value) && read_value(e)?.is_empty() => {
+                Ok(true)
+            }
+            Op::Invoke
+                if matches!(n.role, "link" | "button")
+                    && !self.nodes.iter().any(|(v, _)| v.name == value) =>
+            {
+                Ok(matches!(
+                    normal.as_str(),
+                    "next"
+                        | "back"
+                        | "details"
+                        | "view details"
+                        | "show more"
+                        | "preview"
+                        | "filter"
+                        | "ถัดไป"
+                        | "ย้อนกลับ"
+                        | "รายละเอียด"
+                        | "แสดงเพิ่มเติม"
+                        | "ตัวอย่าง"
+                ))
+            }
+            _ => Err(BAD),
+        }
+    }
+    pub fn execute(&self, w: &Window, stop: &StopToken, p: &Step, activity: u32) -> Fallible<()> {
+        let fresh = observe(w, stop)?;
+        if !self.same(&fresh) {
+            return Err(BAD);
+        }
+        let (_, e) = fresh.resolve(p)?;
+        let value = p.text.lines().nth(1).unwrap_or("");
+        if p.operation == Op::Fill && !read_value(e)?.is_empty() {
+            return Err(BAD);
+        }
+        w.current(stop)?;
+        if interaction()? != activity {
+            return Err(BAD);
+        }
+        stop.check()?;
+        unsafe {
+            match p.operation {
+                Op::Invoke => e
+                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .and_then(|button| {
+                        stop.check().map_err(|_| windows::core::Error::empty())?;
+                        button.Invoke()
+                    }),
+                Op::Fill => e
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|field| {
+                        stop.check().map_err(|_| windows::core::Error::empty())?;
+                        field.SetValue(&BSTR::from(value))
+                    }),
+                Op::Focus => e.SetFocus(),
+                _ => return Err(BAD),
+            }
+            .map_err(|_| EFFECT)
+        }
+    }
+    pub fn verify(
+        &self,
+        w: &Window,
+        stop: &StopToken,
+        p: &Step,
+        activity: u32,
+    ) -> Fallible<Window> {
+        for _ in 0..12 {
+            stop.check()?;
+            std::thread::sleep(std::time::Duration::from_millis(90));
+            let current = Window::bind()?;
+            let mut expected_window = w.clone();
+            if matches!(p.operation, Op::Fill | Op::Focus) {
+                expected_window.edit = current.edit;
+            }
+            if current != expected_window || interaction()? != activity {
+                return Err(EFFECT);
+            }
+            let next = observe(&current, stop)?;
+            if self.origin != next.origin {
+                return Err(EFFECT);
+            }
+            let expected = p.text.lines().nth(1).unwrap_or("");
+            let ok = match p.operation {
+                Op::Invoke => next.nodes.iter().any(|(n, _)| n.name == expected),
+                Op::Fill => {
+                    (current.edit == w.edit || next.resolve(p)?.0.focused)
+                        && read_value(&next.resolve(p)?.1)? == expected
+                }
+                Op::Focus => next.resolve(p)?.0.focused,
+                _ => false,
+            };
+            if ok {
+                current.current(stop)?;
+                if interaction()? != activity {
+                    return Err(EFFECT);
+                }
+                return Ok(current);
+            }
+        }
+        Err(EFFECT)
+    }
+}
+fn read_value(e: &IUIAutomationElement) -> Fallible<String> {
+    unsafe {
+        e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|v| v.CurrentValue())
+            .map(|s| s.to_string())
+            .map_err(|_| BAD)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_loopback_only() {
+        assert_eq!(
+            origin("http://127.0.0.1:8156/a").unwrap(),
+            "http://127.0.0.1:8156"
+        );
+        for bad in [
+            "https://example.com",
+            "http://127.0.0.1:123@evil.org",
+            "http://user@127.0.0.1:12/",
+        ] {
+            assert!(origin(bad).is_err())
+        }
+    }
+}

@@ -58,6 +58,26 @@ def exercise_external(web,variant=0):
             print("manifest unchanged",True)
         else:server.terminate()
         if "w" in locals() and w==window(name,cls):u.PostMessageW(H(w),16,0,0)
+def open_folder():
+    with tempfile.TemporaryDirectory(prefix="OrbitInventory-") as inside:
+        folder=pathlib.Path(inside)
+        names=["sample.pdf","report.PDF","other.txt"]
+        for name in names:(folder/name).write_text("synthetic")
+        try:
+            enter(f.bar,"Count PDFs in folder: "+inside)
+            allow("Open this disposable folder")
+            wait(lambda:u.IsWindowVisible(H(child(f.bar,143))),35)
+            allow("local observation")
+            result=done()
+            assert "Verified 2 PDF" in result and all(name in result for name in names[:2])
+            assert sorted(p.name for p in folder.iterdir())==sorted(names)
+            print("folder launch and names verified")
+        finally:
+            w=window(folder.name,"CabinetWClass")
+            if w:
+                print("disposable Explorer bounds",rect(w))
+                u.PostMessageW(H(w),16,0,0)
+            time.sleep(.5)
 def display():
     enter(f.bar,"Please open Settings and read my display resolution")
     allow("Local capture")
@@ -279,6 +299,6 @@ if __name__=='__main__':
                     exercise_external(web,n)
                     time.sleep(.6)
                 continue
-            {'addition':addition,'tray':tray,'guide':guide,'latency':latency,'display':display,'web':lambda:exercise_external(True),'files':lambda:exercise_external(False),'negative':negative}[name]()
+            {'folder':open_folder,'addition':addition,'tray':tray,'guide':guide,'latency':latency,'display':display,'web':lambda:exercise_external(True),'files':lambda:exercise_external(False),'negative':negative}[name]()
     finally:
         f.close()

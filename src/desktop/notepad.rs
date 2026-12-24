@@ -46,10 +46,26 @@ pub fn requested(goal: &str) -> bool {
     head.contains("notepad")
         && (head.contains("new ") || head.contains("ใหม่") || head.contains("blank"))
 }
+fn clean_profile() -> Fallible<()> {
+    let base = std::env::var_os("LOCALAPPDATA").ok_or(BUSY)?;
+    let tabs = std::path::PathBuf::from(base)
+        .join(r"Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\TabState");
+    match std::fs::read_dir(tabs) {
+        Ok(mut entries) => entries
+            .next()
+            .is_none()
+            .then_some(())
+            .ok_or("Notepad session data present. Use a clean test profile."),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err("Notepad session data present or inaccessible. Use a clean test profile."),
+    }
+}
 pub fn launch(ui: &JobUi) -> Fallible<Window> {
+    clean_profile()?;
     absent()?;
     if !matches!(ui.ask("Open a fresh Notepad window? Only approve in an empty test profile with session restore off. If any prior tabs appear, Stop immediately. No save.".into(),None,None)?,Decision::Allow(None)){return Err("Launch declined")}
     focused(ui.orbit)?;
+    clean_profile()?;
     absent()?;
     let mut buf = [0u16; 1024];
     let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;

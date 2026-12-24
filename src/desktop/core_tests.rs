@@ -685,3 +685,87 @@ fn successful_final_transcript_waits_for_review_without_completing_a_task() {
     assert!(c.finish(true, true));
     assert_eq!(c.snapshot(), (None, State::Waiting));
 }
+
+#[test]
+fn full_permission_is_session_local_and_never_authorizes_egress() {
+    use crate::desktop::control::Window;
+    let c = SessionCoordinator::new();
+    assert!(!c.full());
+    assert!(c.select_windows(vec![], true).is_err());
+    let t = target();
+    c.select_windows(vec![Window::fixture(&t)], true).unwrap();
+    let s = c.begin(JobId(9), StopToken::default()).unwrap();
+    assert!(c.covered(s, &t, Capability::LocalCapture).unwrap());
+    c.bind(s, t.clone(), Route::Desktop(Mode::Navigate))
+        .unwrap();
+    assert!(c.covered(s, &t, Capability::Control).unwrap());
+    for cap in [
+        Capability::RemoteImage,
+        Capability::Text,
+        Capability::Microphone,
+        Capability::RemoteAudio,
+        Capability::Consequential,
+    ] {
+        assert!(!c.covered(s, &t, cap).unwrap());
+    }
+    let mut other = t.clone();
+    other.born += 1;
+    assert!(c.covered(s, &other, Capability::Control).is_err());
+    assert!(c.finish(true, true));
+    assert!(c.full());
+    c.new_session().unwrap();
+    assert!(!c.full() && c.windows().is_empty());
+}
+#[test]
+fn switch_requires_exact_destination_and_new_observation() {
+    use crate::desktop::{agent::Op, control::Window};
+    let c = SessionCoordinator::new();
+    let t = target();
+    let mut next = t.clone();
+    next.pid += 1;
+    next.born += 1;
+    next.root = WindowId(55);
+    next.focus = WindowId(56);
+    c.select_windows(vec![Window::fixture(&t), Window::fixture(&next)], true)
+        .unwrap();
+    let s = c.begin(JobId(8), StopToken::default()).unwrap();
+    c.bind(s, t.clone(), Route::Desktop(Mode::Navigate))
+        .unwrap();
+    let s = c.observed(s, &t).unwrap();
+    let p = StepProposal {
+        stamp: s,
+        target: t.clone(),
+        action: Action::Desktop(Step {
+            version: 1,
+            job: 8,
+            observation: 1,
+            target: "window-8-1".into(),
+            operation: Op::Switch,
+            x: 1,
+            y: 0,
+            end_x: 0,
+            end_y: 0,
+            text: String::new(),
+            precondition: "current".into(),
+            evidence: "changed".into(),
+        }),
+    };
+    assert!(c.switch_target(s, 2).is_err());
+    c.review(&p).unwrap();
+    c.dispatch(c.approve(&p).unwrap(), &p, &t, || Ok(()))
+        .unwrap();
+    assert!(c.verified(s).is_err());
+    let mut wrong = next.clone();
+    wrong.focus = WindowId(888);
+    assert!(c.switched(s, &wrong).is_err());
+    assert!(c.uncertain());
+    c.switched(s, &next).unwrap();
+    assert!(c.review(&p).is_err());
+    assert!(c.capture(s, &next).is_err());
+    let s = c.observed(c.current().unwrap(), &next).unwrap();
+    assert!(c.covered(s, &next, Capability::Control).unwrap());
+    let token = c.token(s).unwrap();
+    c.revoke();
+    assert!(token.cancelled() && !c.full());
+    assert!(c.capture(s, &next).is_err() && c.covered(s, &next, Capability::Control).is_err());
+}

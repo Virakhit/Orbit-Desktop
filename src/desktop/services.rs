@@ -9,7 +9,7 @@ use orbit_desktop::{
         GoModelMetadata, ProviderError, ProviderFeature, ProviderKind, ReadinessKey, ReplyMode,
         StreamLimits, StreamParser, TokenPricing, TokenUsage, TransportMode, UsageSnapshot,
         ANTHROPIC_MESSAGES_ENDPOINT, ANTHROPIC_MODELS_ENDPOINT, OLLAMA_CHAT_COMPLETIONS_ENDPOINT,
-        OLLAMA_LOOPBACK_CAVEAT, OLLAMA_MODELS_ENDPOINT, OPENAI_MODELS_ENDPOINT, OPENAI_MODEL_IDS,
+        OLLAMA_LOOPBACK_CAVEAT, OLLAMA_MODELS_ENDPOINT, OPENAI_MODELS_ENDPOINT,
         OPENAI_RESPONSES_ENDPOINT, OPENCODE_GO_MODELS_ENDPOINT, TOOL_NAME,
     },
     runtime::StopToken,
@@ -96,7 +96,7 @@ impl Choice {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.:/".contains(&b))
             && match self.service {
-                Service::OpenAI => OPENAI_MODEL_IDS.contains(&self.model.as_str()),
+                Service::OpenAI => true,
                 Service::Anthropic => self.model.starts_with("claude-"),
                 // Catalog membership is checked by metadata(); inference stays blocked.
                 Service::Go => true,
@@ -178,7 +178,23 @@ impl Service {
     /// Opaque non-secret credential generation; changes on save/replace/delete.
     #[allow(dead_code)] // additive seam for capability registry integration
     pub fn credential_revision(self) -> u64 {
-        CREDENTIAL_REVISIONS[self.revision_slot()].load(Ordering::SeqCst)
+        let generation = CREDENTIAL_REVISIONS[self.revision_slot()].load(Ordering::SeqCst);
+        if !matches!(self, Service::OpenAI | Service::Anthropic) {
+            return generation;
+        }
+        // Credential Manager changes made by another process also invalidate
+        // both discovery and readiness. No key bytes enter the binding.
+        let vault = self.vault();
+        unsafe {
+            let mut c = std::ptr::null_mut();
+            if CredReadW(PCWSTR(vault.as_ptr()), CRED_TYPE_GENERIC, None, &mut c).is_err() {
+                return generation;
+            }
+            let t = (*c).LastWritten;
+            let modified = (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+            CredFree(c.cast());
+            generation.rotate_left(39) ^ modified
+        }
     }
     fn vault(self) -> Vec<u16> {
         format!("OrbitDesktop/{self:?}\0").encode_utf16().collect()
@@ -600,6 +616,19 @@ pub fn render_go_metadata(meta: &GoModelMetadata) -> String {
     )
 }
 
+#[path = "catalog.rs"]
+pub mod catalog;
+
+pub fn launch_metadata(c: &Choice, stop: &StopToken) -> Fallible<bool> {
+    if c.service == Service::Go {
+        return metadata(c, stop).map(|_| true);
+    }
+    match query_raw(c, stop, None, 2_097_152) {
+        Ok((v, _)) => Ok(v["data"].is_array()),
+        Err(ProviderError::RequestRejected) => Ok(false),
+        Err(error) => Err(legacy_error(error)),
+    }
+}
 pub fn metadata(c: &Choice, stop: &StopToken) -> Fallible<String> {
     let v = query(c, stop, None)?;
     if c.service == Service::Go {
@@ -1098,6 +1127,25 @@ impl Usage {
     }
 }
 
+/// Synthetic proposal only. This code has no window or dispatch authority.
+pub fn action_probe(c: &Choice, stop: &StopToken) -> Fallible<()> {
+    let x = 10 + (RandomState::new().hash_one(7) % 200) as i32;
+    let scope = Scope {
+        job: 1,
+        revision: 1,
+        target: "dry-run".into(),
+        mode: Mode::Navigate,
+        width: 320,
+        height: 200,
+    };
+    let raw=Usage::default().call(c,stop,&format!("Synthetic navigation check. Propose scroll down at x={x}, y=80 with evidence changed and text down. Do not execute."),None,Some(&scope))?;
+    let p: Step = serde_json::from_str(&raw).map_err(|_| BAD)?;
+    scope.validate(&p)?;
+    if p.operation != Op::Scroll || p.x != x || p.y != 80 || p.text != "down" {
+        return Err("Action challenge mismatch. Desktop navigation disabled.");
+    }
+    stop.check()
+}
 pub fn probe(c: &Choice, stop: &StopToken, visual: bool) -> Fallible<()> {
     let mut usage = Usage::default();
     if !visual {
@@ -1283,7 +1331,9 @@ mod tests {
             assert_eq!(body["parallel_tool_calls"], false);
             assert_eq!(body["tools"][0]["strict"], true);
         }
-        assert!(!choice(Service::OpenAI, "gpt-6-unknown").valid());
+        // Syntactic validation permits newly listed IDs. Never assume a price or capability.
+        assert!(!choice(Service::OpenAI, "bad id").valid());
+        assert!(choice(Service::OpenAI, "gpt-6-unknown").pricing().is_none());
         assert!(choice(Service::Anthropic, "claude-haiku-5-5").valid());
         assert!(choice(Service::Go, "deepseek-v4.1-flash").valid());
         assert!(choice(Service::Go, "catalog-other").valid());

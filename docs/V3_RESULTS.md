@@ -1,3 +1,101 @@
+# Orbit Desktop v3 · scoped agent · 24 December 2026
+
+**Local engineering preview. G2 is BLOCKED.** [Matrix](V3_MATRIX.md) · [Requirements](../REQUIREMENTS.md) · [How to launch](../README.md)
+
+Built in the isolated worktree `orbit-v3-agent` on branch `orbit/v3-scoped-agent` from clean master 4ceb2d4. A separate checkout started changing during the run. Those changes are independent and were left alone. No push, publication, install, real account, microphone, production inference or paid provider request. The release and the byte-for-byte launch copy at %LOCALAPPDATA%\OrbitV3Scoped\orbit-desktop.exe have SHA-256 **DDB3C14D30DC524DD662D596B7142EAAAC5201F5E219174004F3C17D91847558**. Unsigned Windows x64.
+
+## Evidence from the visible product
+
+[Fetch Models](evidence/v3-agent/fetch.png) · [Selected catalog entry](evidence/v3-agent/catalog.png) · [Scope selection](evidence/v3-agent/permission-scope.png) · [Full Permission](evidence/v3-agent/full.png) · [Working](evidence/v3-agent/working.png) · [Readback](evidence/v3-agent/complete.png)
+
+The harness opens the normal executable and uses its real Setup and Command Bar HWNDs. It selects controls, injects draft text into the visible edit, presses Enter, clicks decisions and checks results externally. PrintWindow captures Orbit windows only. The model name and protocol replies in these images come from the test server. The Chrome window, loopback page, UI Automation, desktop activation and independent Win32 EDIT readback are real. No Diagnostics command path or assumption of physical human input.
+
+The same English command requested the Details page, a Title field value of “Orchid 374” and the same text in a second selected window. The fake planner returned one scoped proposal per request. Chrome used a fresh profile, loopback-only test host and a page with no script or form submission. The harness checked the request for /detail and the editor text. Orbit independently checked the new page label, the UIA ValuePattern, foreground identity and full editor contents.
+
+| Mode | Routine control decisions | Other decisions during task | Result as shown by Orbit |
+|---|---:|---|---|
+| Give Full Permission | 0 | 4 including command-only planning, masked Chrome samples, disposable site scope and one editor image | 4 actions verified, 5 mock task requests, 5.9 s |
+| Ask Every Time | 4 including link, fill, switch and edit | Same 4 plus local observation | 4 actions verified, 5 mock task requests, 6.5 s |
+
+Scope selection and readiness are separate from the counts. The table compares one matching pair on this binary. A second English goal with “Slate 2098” under Full and a Thai goal with “ดอกไม้ 65” under Ask also passed with fresh windows and the same scripted proposal logic. This exercises Unicode, scope and readback only. Durations include scripted decisions and are not real inference benchmarks. Unknown token or cost totals are displayed as unknown. The host never supplied a real model, permitted payloads and call or currency limit together.
+
+## Regression checks
+
+[Selected local test output](evidence/v3-agent/checks.txt) includes scoped decisions and native readback. Complete local logs remain under target. The second folder run timed out and needed test-process cleanup. The final folder test used Shell address verification.
+
+| Test | Observed |
+|---|---|
+| bar_catalog | HTTP 401 classified with no echo of the response body. Typing a display-name fragment reduced two choices to one. Refresh replaced the entries. Switching providers cleared the list. Delayed fetch was cancelled. Manual selection and Decline produced four GETs total and zero POSTs. |
+| bar_scoped --ask --deny | After verified navigation and fill, denying the switch kept the browser in front, the editor empty and the HTTP request count constant. |
+| bar_scoped --bad-label | The mock used the label coordinates instead of the edit coordinates. One earlier navigation reported, no retry and no editor text. |
+| bar_scoped | Revoke during a delayed type proposal against a freshly emptied editor removed the indicator. The server received the request. Its late proposal did not execute. The editor remained blank through the late-response interval. |
+| bar_provider | Masked wait and refresh, interruption by Stop and correction, stale preview suppression, exact edit, then three approved scrolls. EM_GETFIRSTVISIBLELINE returned 0, 14, 28 and 42. |
+| bar_provider --readiness | Cancelled slow metadata, rejected wrong PNG challenge, blocked visual request in explicit text-only mode. Relaunch restored the selection with no extra request. |
+| bar_scenarios | Display matched system metrics. Three prompts each for a folder with three PDFs among five items and a local price page showing 42 USD. Folder file hashes unchanged. Denied mic and observation. Moved target and decoy refused. Emergency Stop left a stable three-character prefix. |
+| bar_windows th | Three verified chunks in an unsaved disposable EDIT. External WM_GETTEXT and foreground checks passed. |
+
+## Gates and remaining work
+
+| Gate | Status | Current evidence and gaps |
+|---|---|---|
+| G0 | PASS | Baseline release tests at 4ceb2d4 passed 460 plus one doctest. Changed locked release build, format, Clippy with warnings denied and release tests passed. 218 library, 106 binary and 139 integration tests total 463, plus one doctest. Seven ignored by default. Two ignored mock transport cancellation tests also passed serially. No new debug or clean CI claim. |
+| G1 | PARTIAL | Two-window execution and both permission modes above. Direct Explorer launch verified report.PDF and sample.pdf among three files. The single-display Settings read matched Windows metrics at 1920 × 1080. Thai multiline editor test uses a separate process. Notepad remains BLOCKED pending a clean Windows profile with restore disabled. Seven existing TabState files were counted only. No Notepad launch or reset. |
+| G2 | BLOCKED | No owner-approved provider/model, data scope and test budget. Real discovery, inference, live cost, streaming, remote cancellation and model reasoning across phrasings remain unverified. No substituted provider. OpenCode Go remains metadata only. |
+| G3 | PARTIAL | Tray language selection cycles auto, Thai and English for local whisper.cpp. Clip approval, partial display, cleanup before automatic final submission, typed correction, microphone interrupt and optional Windows playback share the coordinator. Sequential sampled PNGs, local staged ASR and interruptible playback only. No approved microphone/service trial, acoustic interruption test, continuous listening, simultaneous duplex, native video or verified Thai/English recognition. |
+| G4 | BLOCKED | One monitor. Need real multi-DPI and hot-plug environments, a physical intervention trace, protected desktop trials and independent storage and capture instrumentation. |
+| G5 | NOT RUN | The sustained owner trial requires prior gates and separate authorization. No measured live success, safety, cost or latency comparison. |
+| G6 | WITHHELD | No signed package, distribution, release approval or new independent accessibility, compatibility or supply-chain certification. |
+
+## Limits of the implementation
+
+- Discovery follows the adapter-selected fixed origins. See [OpenAI Models](https://developers.openai.com/api/reference/resources/models/methods/list), [Anthropic Models](https://platform.claude.com/docs/en/api/models/list) and [Ollama OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility). Search is local. Refresh removes the old list, pagination is bounded and the active cache expires on provider or credential changes. Arbitrary custom origins are unsupported. No real credential lifecycle was exercised. Synthetic text, PNG plus structured answer, dry-run scroll and optional text SSE checks do not certify practical computer control.
+- A connected model can choose a route from command text and use fresh PNG and filtered UIA evidence. General tasks still face conservative language and sensitive-data filters. A provider answer is labelled interpretation. A bound window and an exact operation are required for dispatch. Desktop work remains limited to supported action types, six provider calls per task including planning, 180 seconds and 48 MiB raw previews. No monetary hard cap. A stopped request may have been billed.
+- Full Permission covers up to four selected window identities in this session, never the whole OS. Stop, takeover, Revoke and session replacement invalidate full authority. Named browser actions require a user-confirmed disposable loopback site. Label checks cannot make an arbitrary site trustworthy. No broad browser automation, credentials, payments, external messaging or arbitrary executable launches. Unknown effects stop execution. The specialized Display adapter still has its legacy inner ledger behind the coordinator. Not all historical paths have been consolidated.
+- A verified field operation can move focus to the renderer after the same window, origin, UIA element and value are checked. An app switch discards the prior sampling grant. Fixed masks do not track moving content. UI labels are filtered by bounds and masks, with no general secret-detection guarantee. Revoke tests check the cancelled token, stale capture rejection, HTTP calls and editor contents. They do not count every native capture instruction.
+- Navigation uses a small set of UIA patterns. Ordinary editor input is targeted and guarded. Exact text still requires a blank multiline editor and user-supplied text. An editor write terminates the current plan. Arbitrary document edits, general menu operations, general multi-step goal verification and autonomous recovery after uncertain dispatch are unsupported. Explorer launch accepts a direct child of the local temp directory in an explicit PDF folder command. Hidden or virtualized entries may be absent.
+
+## Reproduction of this run
+
+Use an unlocked idle standard-user desktop, no concurrent Orbit process, Python with Pillow, Node, Chrome, and free port 11434 for the disposable protocol server. The tests use temporary profiles, reserve the loopback port before selecting Ollama and never require a provider key. Stop if an unexpected foreground window appears. The following commands are local only.
+
+```powershell
+$env:TEMP = (New-Item -ItemType Directory -Force target/v3tmp).FullName
+$env:TMP = $env:TEMP
+$env:PYTHONIOENCODING = "utf-8"
+cargo fmt --all -- --check
+cargo clippy --release --locked --offline --all-targets -- -D warnings
+cargo build --release --locked --offline
+cargo test --release --locked --offline -j 2
+cargo test --release --locked --offline --bin orbit-desktop "desktop::services::tests::mock_" -- --ignored --test-threads=1
+$env:ORBIT_TEST_EXE = Join-Path $env:LOCALAPPDATA "OrbitV3Scoped\orbit-desktop.exe"
+New-Item -ItemType Directory -Force (Split-Path $env:ORBIT_TEST_EXE) | Out-Null
+[IO.File]::WriteAllBytes($env:ORBIT_TEST_EXE,[IO.File]::ReadAllBytes((Resolve-Path target/release/orbit-desktop.exe)))
+Get-FileHash $env:ORBIT_TEST_EXE
+python -B -u fixtures/bar_catalog.py
+python -B -u fixtures/bar_scoped.py
+python -B -u fixtures/bar_scoped.py --ask
+python -B -u fixtures/bar_scoped.py --ask --deny
+python -B -u fixtures/bar_scoped.py --bad-label
+python -B -u fixtures/bar_scoped.py --ask --thai
+python -B -u fixtures/bar_scoped.py --variant
+python -B -u fixtures/bar_scenarios.py folder
+python -B -u fixtures/bar_scenarios.py display files web
+python -B -u fixtures/bar_provider.py
+python -B -u fixtures/bar_provider.py --readiness
+python -B -u fixtures/bar_windows.py th
+python -B -u fixtures/bar_scenarios.py negative
+```
+
+## Development findings
+
+During early runs the preview mask covered a requested link, a proposal matched a text label instead of an edit, focus moved to Chrome’s renderer, and an expected approval click invalidated sampling. The code now filters obscured labels, verifies action-specific control types, verifies a renderer focus change and resets the activity baseline only on a new decision. A transient overlay check stopped a scroll sequence. Scroll now uses viewport readback without a point marker. Concurrent foreground activity and rapid clicks interrupted some harness runs. The tests were repeated serially. The first Explorer implementation looked for an address toolbar and timed out on Windows 11 breadcrumbs. Shell lookup now matches the specific HWND before reading the URL and rechecks it after the inventory.
+
+---
+
+# Historical record from 4ceb2d4
+
+The following is the preceding run. Its hashes, grant behavior, paths and evidence are historical.
+
 # Orbit Desktop v3 engineering run · 24 December 2026
 
 Local engineering preview. G0 reproduced. G1 incomplete. No production release or real-model acceptance. [Plan](V3_PLAN.md) · [140 requirements and 26 scenarios](V3_MATRIX.md) · [Instructions](../README.md).

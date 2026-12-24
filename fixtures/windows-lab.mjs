@@ -23,11 +23,18 @@ if(mode==="files"){
 }else if(mode==="web"){
   const variant=process.argv[3]??"base";
   const samples={base:["42","2026-01-01"],second:["317","2026-10-24"],third:["9","2025-09-09"],missing:["0",""]};
-  const [amount,date]=samples[variant];
+  const [amount,date]=samples[variant]??samples.base;
   const server=createServer((req,res)=>{
     const path=req.url;
     const root="http://127.0.0.1:"+server.address().port;
     if(req.headers.host!==new URL(root).host){res.writeHead(403).end();return}
+    if(variant==="controls"){
+      res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; base-uri 'none'; form-action 'none'"});
+      const page=path==="/a"?'<a href="/detail">Details</a>':'<p>Item details</p><label>Title<input aria-label="Title"></label>';
+      console.log("visited",path);
+      res.end('<title>OrbitLab-Controls</title><main>'+page+'</main>');
+      return;
+    }
     const ok=path==="/a"||path==="/detail";
     res.writeHead(ok?200:path==="/unavailable"?503:404,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; base-uri 'none'; form-action 'none'"});
     const title=ok?"OrbitLab-Source":"OrbitLab-Unavailable";

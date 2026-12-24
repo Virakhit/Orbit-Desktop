@@ -34,7 +34,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         assert body["model"]==model and not self.headers.get("Authorization")
         parts=body["messages"][1]["content"]
         text=parts[0]['text']
-        if len(parts)==1:
+        if len(parts)==1 and body.get("tools"):
+            schema=body["tools"][0]["function"]["parameters"]['properties']
+            step={k:schema[k]['enum'][0] for k in ('version','job','target','observation','precondition')}
+            assert step["target"]=="dry-run"
+            calls.append("action")
+            step.update(x=int(re.search(r'x=(\d+)',text)[1]),y=80,end_x=0,end_y=0,operation="scroll",text="down",evidence="changed")
+            response={'tool_calls':[{'type':'function','function':{'name':'orbit_step','arguments':json.dumps(step)}}]}
+        elif len(parts)==1:
             calls.append('text')
             match=re.search(r'ORBIT-[A-F0-9]+',text)
             response={'content':match.group() if match else 'Received '+text}
@@ -140,7 +147,7 @@ def test():
         assert msg(child(w,203),240)==1 and f.visible(f.app)==[w] and len(calls)==count
         print("restarted in Setup with model and text-only preference, no new mock request")
         return
-    assert calls==['metadata','text','challenge']
+    assert calls==['metadata','text','challenge','action']
     f.fixture=subprocess.Popen([sys.executable,f.__file__,'editor'])
     w=wait(lambda:next(iter(f.visible(f.fixture)),None))
     e=child(w,301)
@@ -198,16 +205,18 @@ def test():
     enter(b,"Scroll down three pages")
     ask_window()
     samples(b)
-    assert "Up to 3 pages" in card()
-    click(b,103)
+    for _ in range(3):
+        assert "Scroll" in card()
+        click(b,103)
     result=done()
     print("first visible lines",scroll_lines)
     assert len(scroll_lines)==4 and all(y>x for x,y in zip(scroll_lines,scroll_lines[1:]))
     assert "3 UI steps dispatched" in result and label(e)==data
-with http.server.ThreadingHTTPServer(('127.0.0.1',11434),Handler) as server:
-    threading.Thread(target=server.serve_forever,daemon=True).start()
-    try:test()
-    finally:
-        print("mock calls",calls)
-        f.close()
-        server.shutdown()
+if __name__=="__main__":
+    with http.server.ThreadingHTTPServer(('127.0.0.1',11434),Handler) as server:
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:test()
+        finally:
+            print("mock calls",calls)
+            f.close()
+            server.shutdown()
