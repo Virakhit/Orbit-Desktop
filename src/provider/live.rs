@@ -551,6 +551,8 @@ impl ReplyMode {
 /// Caller options for planning one wire request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompletionOptions {
+    /// Explicit per-request opt-in, independent of reasoning effort.
+    pub fast: bool,
     pub reasoning: Option<ReasoningEffort>,
     pub stream: bool,
     pub tool_schema: Option<Value>,
@@ -562,6 +564,7 @@ impl CompletionOptions {
     /// Non-streaming plain text defaults (1536 max output tokens).
     pub fn text() -> Self {
         Self {
+            fast: false,
             reasoning: None,
             stream: false,
             tool_schema: None,
@@ -685,6 +688,9 @@ pub fn plan_completion(
     if !valid_model_id(model) {
         return Err(ProviderError::UnknownModel);
     }
+    if options.fast && (provider != ProviderKind::OpenAi || model != "gpt-6.1-terra") {
+        return Err(ProviderError::InvalidRequest("Fast Mode is verified in the model catalog only for OpenAI GPT-6.1 Terra. Choose Standard."));
+    }
     if options.max_output_tokens == 0 {
         return Err(ProviderError::InvalidRequest(
             "max_output_tokens must be positive.",
@@ -728,6 +734,7 @@ pub fn plan_completion(
             }
             let mut body = json!({
                 "model": model,
+                "service_tier": if options.fast {"fast"} else {"default"},
                 "store": false,
                 "background": false,
                 "instructions": instructions,
@@ -1432,6 +1439,10 @@ pub enum FinishReason {
 /// Validated terminal summary returned by [`StreamParser::finish`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamSummary {
+    /// Only the terminal Responses event attests to the served tier.
+    pub service_tier: Option<String>,
+    pub cached_input: Option<u64>,
+    pub cache_writes: Option<u64>,
     pub text: Option<String>,
     pub proposal: Option<CompletedProposal>,
     pub usage: TokenUsage,
@@ -1685,6 +1696,10 @@ pub struct StreamParser {
 }
 
 impl StreamParser {
+    /// Timing signal only. Partial arguments stay private to the parser.
+    pub fn received_tool_delta(&self) -> bool {
+        matches!(&self.state,StreamState::OpenAiResponses(s) if s.calls.iter().any(|c|c.delta_seen && !c.arguments.is_empty()))
+    }
     /// Creates a parser for a protocol and reply mode.
     pub fn new(protocol: ApiProtocol, mode: ReplyMode, limits: StreamLimits) -> Self {
         Self::build(protocol, mode, None, limits)
@@ -2201,6 +2216,15 @@ fn process_openai_event(
                     }
                     sink.event(ProviderEvent::Usage(usage.clone()));
                     Ok(Some(StreamSummary {
+                        cached_input: response["usage"]["input_tokens_details"]["cached_tokens"]
+                            .as_u64(),
+                        cache_writes: response["usage"]["input_tokens_details"]
+                            ["cache_write_tokens"]
+                            .as_u64(),
+                        service_tier: response
+                            .get("service_tier")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                         text: parsed.text,
                         proposal: None,
                         usage,
@@ -2226,6 +2250,15 @@ fn process_openai_event(
                     sink.event(ProviderEvent::Usage(usage.clone()));
                     sink.event(ProviderEvent::CompletedProposal(proposal.clone()));
                     Ok(Some(StreamSummary {
+                        cached_input: response["usage"]["input_tokens_details"]["cached_tokens"]
+                            .as_u64(),
+                        cache_writes: response["usage"]["input_tokens_details"]
+                            ["cache_write_tokens"]
+                            .as_u64(),
+                        service_tier: response
+                            .get("service_tier")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                         text: None,
                         proposal: Some(proposal),
                         usage,
@@ -2482,6 +2515,9 @@ fn process_anthropic_event(
                     }
                     sink.event(ProviderEvent::Usage(usage.clone()));
                     Ok(Some(StreamSummary {
+                        service_tier: None,
+                        cached_input: None,
+                        cache_writes: None,
                         text: Some(text.clone()),
                         proposal: None,
                         usage,
@@ -2515,6 +2551,9 @@ fn process_anthropic_event(
                     sink.event(ProviderEvent::Usage(usage.clone()));
                     sink.event(ProviderEvent::CompletedProposal(proposal.clone()));
                     Ok(Some(StreamSummary {
+                        service_tier: None,
+                        cached_input: None,
+                        cache_writes: None,
                         text: None,
                         proposal: Some(proposal),
                         usage,
@@ -2752,6 +2791,9 @@ fn process_chat_done(
             }
             sink.event(ProviderEvent::Usage(usage.clone()));
             Ok(StreamSummary {
+                service_tier: None,
+                cached_input: None,
+                cache_writes: None,
                 text: Some(state.text.clone()),
                 proposal: None,
                 usage,
@@ -2789,6 +2831,9 @@ fn process_chat_done(
             sink.event(ProviderEvent::Usage(usage.clone()));
             sink.event(ProviderEvent::CompletedProposal(proposal.clone()));
             Ok(StreamSummary {
+                service_tier: None,
+                cached_input: None,
+                cache_writes: None,
                 text: None,
                 proposal: Some(proposal),
                 usage,
@@ -3245,8 +3290,6 @@ pub struct UsageSnapshot {
 /// Enforces every budget before the next request is admitted.
 ///
 /// Unknown settled cost cannot prove a configured cost ceiling and is denied.
-/// Unknown token usage remains flagged in the snapshot while the call budget
-/// still bounds further requests; no provider credit or overage is ever used.
 pub fn preflight_budget(
     limits: &BudgetLimits,
     used: &UsageSnapshot,
@@ -3261,23 +3304,18 @@ pub fn preflight_budget(
     if used.calls >= limits.max_calls {
         return Err(BudgetKind::Calls);
     }
-    if structured_step && used.steps >= limits.max_steps {
-        return Err(BudgetKind::Steps);
-    }
-    if prompt_bytes > limits.max_prompt_bytes {
-        return Err(BudgetKind::PromptBytes);
-    }
-    if image_base64_bytes > limits.max_image_base64_bytes {
-        return Err(BudgetKind::ImageBytes);
-    }
+    preflight_task_safety(
+        limits,
+        used,
+        prompt_bytes,
+        image_base64_bytes,
+        structured_step,
+    )?;
     if used
         .tokens
         .is_some_and(|tokens| tokens >= limits.max_tokens)
     {
         return Err(BudgetKind::Tokens);
-    }
-    if used.elapsed_ms >= limits.max_elapsed_ms {
-        return Err(BudgetKind::Elapsed);
     }
     if let Some(max_cost) = limits.max_estimated_cost_micros {
         let spent = match used.estimated_cost_micros {
@@ -3295,6 +3333,33 @@ pub fn preflight_budget(
         {
             return Err(BudgetKind::Cost);
         }
+    }
+    Ok(())
+}
+
+/// Checks per-request resource bounds and task lifetime. Usage totals and
+/// estimated charges are reporting data for desktop clients.
+pub fn preflight_task_safety(
+    limits: &BudgetLimits,
+    used: &UsageSnapshot,
+    prompt_bytes: usize,
+    image_base64_bytes: usize,
+    structured_step: bool,
+) -> Result<(), BudgetKind> {
+    if used.in_flight_calls > 0 {
+        return Err(BudgetKind::InFlight);
+    }
+    if structured_step && used.steps >= limits.max_steps {
+        return Err(BudgetKind::Steps);
+    }
+    if prompt_bytes > limits.max_prompt_bytes {
+        return Err(BudgetKind::PromptBytes);
+    }
+    if image_base64_bytes > limits.max_image_base64_bytes {
+        return Err(BudgetKind::ImageBytes);
+    }
+    if used.elapsed_ms >= limits.max_elapsed_ms {
+        return Err(BudgetKind::Elapsed);
     }
     Ok(())
 }

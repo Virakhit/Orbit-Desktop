@@ -141,6 +141,7 @@ impl Window {
         Err(CHANGED)
     }
     pub fn bind() -> Fallible<Self> {
+        let _bind = super::perf::span("bind");
         let root = foreground();
         focused(root)?;
         let current = Self::identify(root)?;
@@ -787,6 +788,23 @@ impl Inventory {
     }
 }
 
+pub(super) fn drag_path(p: &Step) -> Fallible<Vec<(i32, i32)>> {
+    let dx = i64::from(p.end_x) - i64::from(p.x);
+    let dy = i64::from(p.end_y) - i64::from(p.y);
+    let distance = dx.abs().max(dy.abs());
+    if distance == 0 || distance > 8192 {
+        return Err(CHANGED);
+    }
+    let count = (distance / 14).clamp(6, 24).min(distance);
+    Ok((1..=count)
+        .map(|i| {
+            (
+                (i64::from(p.x) + dx * i / count) as i32,
+                (i64::from(p.y) + dy * i / count) as i32,
+            )
+        })
+        .collect())
+}
 pub struct Driver<'a> {
     pub window: &'a Window,
     pub stop: &'a StopToken,
@@ -876,6 +894,45 @@ impl<'a> Driver<'a> {
     pub(super) fn begin_edit(&mut self) -> Fallible<u32> {
         self.intervention = interaction()?;
         Ok(self.intervention)
+    }
+    pub(super) fn drag(
+        &mut self,
+        p: &Step,
+        activity: u32,
+        cursor: &super::marks::Cursor,
+    ) -> Fallible<()> {
+        let w = self.window;
+        w.inspect(self.stop)?;
+        w.eligible()?;
+        if p.operation != Op::Drag || interaction()? != activity {
+            return Err(CHANGED);
+        }
+        self.intervention = activity;
+        let start = w.point(p.x, p.y)?;
+        let path = drag_path(p)?;
+        // Preflight every hit before pressing. Validate each again during motion.
+        for &(x, y) in &path {
+            self.stop.check()?;
+            w.point(x, y)?;
+        }
+        self.held.push((WM_LBUTTONUP, 0, start));
+        self.dispatch(WM_LBUTTONDOWN, 1, start)?;
+        for (x, y) in path {
+            self.stop.check()?;
+            w.current(self.stop)?;
+            let point = w.point(x, y)?;
+            self.dispatch(WM_MOUSEMOVE, 1, point)?;
+            self.held[0].2 = point;
+            cursor.track(w, x, y, false)?;
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        self.stop.check()?;
+        w.current(self.stop)?;
+        if interaction()? != activity || w.point(p.end_x, p.end_y)? != self.held[0].2 {
+            return Err(CHANGED);
+        }
+        self.release()?;
+        cursor.track(w, p.end_x, p.end_y, true)
     }
     fn input_from_baseline(&mut self, p: &Step, goal: &str) -> Fallible<()> {
         let w = self.window;

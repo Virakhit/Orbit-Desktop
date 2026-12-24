@@ -388,6 +388,8 @@ fn editor_fixture() {
         }
         let (out, rx) = channel();
         let choice = super::services::Choice {
+            fast: false,
+            low: false,
             service: super::services::Service::Ollama,
             model: "fixture".into(),
         };
@@ -545,4 +547,36 @@ fn external_fixture() {
             assert!(result.text.contains("3 PDF names among 5 visible"))
         }
     }
+}
+
+/// Dedicated Win32 desktop without DESKTOP_SWITCHDESKTOP access.
+pub(super) fn isolated(run: impl FnOnce() + Send + 'static) {
+    use windows::Win32::System::StationsAndDesktops::*;
+    std::thread::spawn(move || unsafe {
+        let name = format!(
+            "OrbitDrag-{}-{}",
+            std::process::id(),
+            windows::Win32::System::Threading::GetCurrentThreadId()
+        )
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<_>>();
+        let desk = CreateDesktopW(
+            windows::core::PCWSTR(name.as_ptr()),
+            None,
+            None,
+            DESKTOP_CONTROL_FLAGS(0),
+            DESKTOP_CREATEWINDOW.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0,
+            None,
+        )
+        .unwrap();
+        let old =
+            GetThreadDesktop(windows::Win32::System::Threading::GetCurrentThreadId()).unwrap();
+        SetThreadDesktop(desk).unwrap();
+        run();
+        SetThreadDesktop(old).unwrap();
+        CloseDesktop(desk).unwrap();
+    })
+    .join()
+    .unwrap()
 }

@@ -121,10 +121,10 @@ Right-click the tray icon for **Settings**, **Pause**, **Resume draft**, **End S
 ## Privacy and cost
 
 - **Screen sharing.** Check the text and image destinations separately. Drag over sensitive areas to mask them. Use a single image, **This window** for repeated samples, or **Share across apps** during Full Permission for additional foreground windows reached by verified actions. The latter can include newly opened windows and app names. Masks remain fixed and apply only to the current window. The task allows up to 15 image steps, 48 MiB raw and 180 seconds. Stop before private information appears.
-- **Local storage.** Orbit saves the last connected model, your key source, streaming and text-only preferences, the UTC day and the reserved request count in `%LOCALAPPDATA%\OrbitDesktop`. Orbit keeps no persistent conversation history.
+- **Local storage.** Orbit saves the last connected model, key source, processing and reasoning choices, streaming and text-only preferences in `%LOCALAPPDATA%\OrbitDesktop`. Orbit keeps no persistent conversation history. Older installations may have a `daily.json` counter. This version leaves it untouched and ignores it.
 - **Provider retention.** Each adapter uses a fixed endpoint. Providers, Windows and other apps may retain data. Orbit sends foreground OpenAI Responses requests with storage disabled. This does not guarantee zero retention.
-- **Request limits.** Open the tray menu during setup to adjust the defaults of 36 calls per session and 108 per UTC day. Each desktop task can make up to 16 model calls, subject to the remaining session and daily allowances. Synthetic checks using the shared tracker count toward these limits. Metadata, external audio and other apps fall outside them.
-- **Billing.** Request limits do not cap spending. Token counts and cost estimates may be unavailable. A pending call may already have incurred charges when you stop it.
+- **API usage.** Orbit reports calls, token totals and estimated costs without imposing cumulative request, token or spending quotas. The selected provider enforces its own limits. Screen-sharing consent, task duration, action steps, payload sizes and per-response output bounds remain in effect.
+- **Billing.** Standard is the default. Terra Fast Mode increases the cost of both readiness checks and tasks. Charges can exceed USD 2 per task. Missing usage data can leave the estimate unknown. Stopping an in-flight request may still incur charges.
 
 ### Voice input
 

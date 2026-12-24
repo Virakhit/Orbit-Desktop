@@ -846,14 +846,14 @@ fn stop_retires_layer_before_a_stalled_recheck_can_finish() {
 }
 
 // A transparent, non-activating native visual. Never takes the physical mouse.
-pub(super) struct Cursor {
+struct Sprite {
     hwnd: HWND,
     scale: i32,
     x: i32,
     y: i32,
     label: String,
 }
-impl Drop for Cursor {
+impl Drop for Sprite {
     fn drop(&mut self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -864,11 +864,48 @@ impl Drop for Cursor {
     }
 }
 thread_local! {static LAST_TIP:std::cell::Cell<Option<(i32,i32)>>=const{std::cell::Cell::new(None)};}
+
+use std::sync::mpsc::{self, Receiver, SyncSender};
+enum Motion {
+    Ready,
+    Pulse,
+    Drag(i32, i32, bool),
+}
+/// The presentation thread owns and destroys its HWND. Preparation may
+/// overlap approach, but no dispatch proceeds until the hotspot is ready.
+pub(super) struct Cursor {
+    command: Option<SyncSender<Motion>>,
+    ack: Receiver<()>,
+    thread: Option<std::thread::JoinHandle<Fallible<()>>>,
+    tip: (i32, i32),
+}
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        self.command.take();
+        if self.thread.take().unwrap().join().is_err() {
+            super::core_live::coordinator().cleanup_failure()
+        }
+    }
+}
 impl Cursor {
     pub fn approach(w: &Window, p: &Step, stop: &StopToken, activity: u32) -> Fallible<Self> {
+        Self::at(w, p.operation, p.x, p.y, &p.text, stop, activity)
+    }
+    pub fn typing(w: &Window, stop: &StopToken, activity: u32) -> Fallible<Self> {
+        Self::at(w, Op::Type, 0, 0, "", stop, activity)
+    }
+    fn at(
+        w: &Window,
+        operation: Op,
+        x: i32,
+        y: i32,
+        text: &str,
+        stop: &StopToken,
+        activity: u32,
+    ) -> Fallible<Self> {
         w.current(stop)?;
-        let (x, y) = match p.operation {
-            Op::Key | Op::Type => {
+        let (x, y) = match operation {
+            Op::Key | Op::Type | Op::Switch | Op::OpenApp | Op::NewFolder => {
                 let r = super::native::bounds(w.edit)?;
                 if !w.rect.contains_rect(r) {
                     return Err(STALE);
@@ -891,29 +928,119 @@ impl Cursor {
                     (r.x + r.width as i32 / 2, r.y + r.height as i32 / 2)
                 }
             }
-            Op::Switch | Op::OpenApp | Op::NewFolder => {
-                (w.rect.x + w.rect.width as i32 / 2, w.rect.y + 24)
-            }
-            _ => marker_tip(w.rect, p.x, p.y).ok_or(STALE)?,
+            _ => marker_tip(w.rect, x, y).ok_or(STALE)?,
         };
-        let label = match p.operation {
+        let label = match operation {
             Op::Type | Op::Fill => "Typing",
-            Op::Key => "Selection",
+            Op::Key if text.starts_with("Shift+") || text == "Ctrl+A" => "Selection",
+            Op::Key => "Keyboard",
+            Op::Invoke => "Invoke",
+            Op::Select => "Select",
             Op::Scroll => "Scroll",
             Op::Move => "Hover",
             Op::Switch => "Switch",
             Op::OpenApp => "Open app",
-            Op::Drag => "Drag",
+            Op::Drag => "Drag start",
             Op::DoubleClick => "Double click",
             Op::RightClick => "Right click",
             Op::Focus => "Focus",
             Op::NewFolder => "New folder",
-            _ => "Click",
+            Op::Click => "Click",
+            _ => "Target",
         };
         let scale = unsafe { GetDpiForWindow(handle(w.root)) } as i32;
         if !(48..=768).contains(&scale) {
             return Err(STALE);
         }
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (ready, ack) = mpsc::sync_channel(1);
+        let from = LAST_TIP
+            .get()
+            .unwrap_or((x.saturating_sub(scale), y.saturating_add(scale / 2)));
+        let w = w.clone();
+        let stop = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut sprite = Sprite::new(x, y, scale, label)?;
+            let start = Instant::now();
+            loop {
+                w.current(&stop)?;
+                if super::control::interaction()? != activity {
+                    return Err(STALE);
+                }
+                let t = (start.elapsed().as_secs_f64() / 0.085).min(1.);
+                let t = 1. - (1. - t).powi(3);
+                sprite.x = (from.0 as f64 + (x as f64 - from.0 as f64) * t).round() as i32;
+                sprite.y = (from.1 as f64 + (y as f64 - from.1 as f64) * t).round() as i32;
+                sprite.paint(false)?;
+                if t >= 1. {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            super::perf::elapsed("cursor", start);
+            loop {
+                w.current(&stop)?;
+                if super::control::interaction()? != activity {
+                    return Err(STALE);
+                }
+                let command = match rx.recv_timeout(Duration::from_millis(12)) {
+                    Ok(v) => v,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => return Ok(()),
+                };
+                w.current(&stop)?;
+                if super::control::interaction()? != activity {
+                    return Err(STALE);
+                }
+                if let Motion::Drag(dx, dy, drop) = command {
+                    (sprite.x, sprite.y) = marker_tip(w.rect, dx, dy).ok_or(STALE)?;
+                    sprite.label = if drop {
+                        "Orbit  ·  Drop"
+                    } else {
+                        "Orbit  ·  Dragging"
+                    }
+                    .into();
+                }
+                if !matches!(command, Motion::Ready) {
+                    sprite.paint(true)?;
+                }
+                ready.send(()).map_err(|_| STALE)?;
+            }
+        });
+        Ok(Self {
+            command: Some(tx),
+            ack,
+            thread: Some(thread),
+            tip: (x, y),
+        })
+    }
+    fn present(&self, motion: Motion) -> Fallible<()> {
+        let _wait = super::perf::span("cursor wait");
+        self.command
+            .as_ref()
+            .ok_or(STALE)?
+            .try_send(motion)
+            .map_err(|_| STALE)?;
+        self.ack
+            .recv_timeout(Duration::from_millis(400))
+            .map_err(|_| STALE)
+    }
+    pub fn ready(&self) -> Fallible<()> {
+        self.present(Motion::Ready)
+    }
+    pub fn pulse(&self) -> Fallible<()> {
+        self.present(Motion::Pulse)?;
+        LAST_TIP.set(Some(self.tip));
+        Ok(())
+    }
+    pub fn track(&self, w: &Window, x: i32, y: i32, drop: bool) -> Fallible<()> {
+        self.present(Motion::Drag(x, y, drop))?;
+        LAST_TIP.set(marker_tip(w.rect, x, y));
+        Ok(())
+    }
+}
+impl Sprite {
+    fn new(x: i32, y: i32, scale: i32, label: &str) -> Fallible<Self> {
         let hwnd = unsafe {
             CreateWindowExW(
                 STYLE,
@@ -931,7 +1058,7 @@ impl Cursor {
             )
         }
         .map_err(|_| ERR)?;
-        let mut cursor = Self {
+        let cursor = Self {
             hwnd,
             scale,
             x,
@@ -940,31 +1067,11 @@ impl Cursor {
         };
         unsafe {
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_COLORKEY).map_err(|_| ERR)?;
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = UpdateWindow(hwnd);
         }
-        let from = LAST_TIP.get().unwrap_or((x - scale, y + scale / 2));
-        for i in 1..=12 {
-            stop.check()?;
-            if super::native::foreground() != w.root
-                || super::control::interaction()? != activity
-                || super::native::bounds(w.root)? != w.rect
-            {
-                super::core_live::coordinator().takeover();
-                return Err(STALE);
-            }
-            let t = 1. - (1. - f64::from(i) / 12.).powi(3);
-            cursor.x = (from.0 as f64 + (x - from.0) as f64 * t).round() as _;
-            cursor.y = (from.1 as f64 + (y - from.1) as f64 * t).round() as _;
-            cursor.paint(false)?;
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        LAST_TIP.set(Some((x, y)));
-        w.current(stop)?;
         Ok(cursor)
-    }
-    pub fn pulse(&self) -> Fallible<()> {
-        self.paint(true)
     }
     fn paint(&self, active: bool) -> Fallible<()> {
         let k = |n: i32| n * self.scale / 96;
@@ -983,9 +1090,17 @@ impl Cursor {
             if dc.0.is_null() {
                 return Err(ERR);
             }
-            let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
-            let pen = SelectObject(dc, GetStockObject(DC_PEN));
-            SetDCBrushColor(dc, COLORREF(0));
+            let result = self.render(dc, active, true);
+            ReleaseDC(Some(self.hwnd), dc);
+            result
+        }
+    }
+    unsafe fn render(&self, dc: HDC, active: bool, clear: bool) -> Fallible<()> {
+        let k = |n: i32| n * self.scale / 96;
+        let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+        let pen = SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, COLORREF(0));
+        if clear {
             FillRect(
                 dc,
                 &RECT {
@@ -996,52 +1111,56 @@ impl Cursor {
                 },
                 HBRUSH(GetStockObject(DC_BRUSH).0),
             );
-            let ink = COLORREF(0x432211);
-            let blue = if active {
-                COLORREF(0x88f8a4)
-            } else {
-                COLORREF(0xffdc55)
-            };
-            SetDCPenColor(dc, ink);
-            let r = k(if active { 21 } else { 13 });
-            let center = k(24);
-            SetDCBrushColor(dc, blue);
-            let _ = Ellipse(dc, center - r, center - r, center + r, center + r);
-            SetDCBrushColor(dc, ink);
-            let _ = Ellipse(dc, k(17), k(17), k(31), k(31));
-            SetDCBrushColor(dc, COLORREF(0xffffff));
-            let _ = Polygon(
-                dc,
-                &[(24, 24), (32, 54), (38, 43), (51, 40)].map(|(x, y)| POINT { x: k(x), y: k(y) }),
-            );
-            SetDCBrushColor(dc, ink);
-            SetDCPenColor(dc, blue);
-            let _ = RoundRect(dc, k(39), k(48), k(190), k(77), k(18), k(18));
-            SetTextColor(dc, COLORREF(0xffffff));
-            SetBkMode(dc, TRANSPARENT);
-            let mut label: Vec<u16> = self.label.encode_utf16().collect();
-            let mut r = RECT {
-                left: k(40),
-                top: k(48),
-                right: k(188),
-                bottom: k(77),
-            };
-            let font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-            let result = DrawTextW(
-                dc,
-                &mut label,
-                &mut r,
-                DT_CENTER | DT_SINGLELINE | DT_VCENTER,
-            );
-            SelectObject(dc, font);
-            SelectObject(dc, brush);
-            SelectObject(dc, pen);
-            let ok = GdiFlush().as_bool();
-            ReleaseDC(Some(self.hwnd), dc);
-            if result == 0 || !ok {
-                return Err(ERR);
-            }
+        }
+        let ink = COLORREF(0x432211);
+        let blue = if active {
+            COLORREF(0x88f8a4)
+        } else {
+            COLORREF(0xffdc55)
+        };
+        SetDCPenColor(dc, ink);
+        let r = k(if active { 21 } else { 13 });
+        let center = k(24);
+        SetDCBrushColor(dc, blue);
+        let _ = Ellipse(dc, center - r, center - r, center + r, center + r);
+        SetDCBrushColor(dc, ink);
+        let _ = Ellipse(dc, k(17), k(17), k(31), k(31));
+        SetDCBrushColor(dc, COLORREF(0xffffff));
+        let _ = Polygon(
+            dc,
+            &[(24, 24), (32, 54), (38, 43), (51, 40)].map(|(x, y)| POINT { x: k(x), y: k(y) }),
+        );
+        SetDCBrushColor(dc, ink);
+        SetDCPenColor(dc, blue);
+        let _ = RoundRect(dc, k(39), k(48), k(190), k(77), k(18), k(18));
+        SetTextColor(dc, COLORREF(0xffffff));
+        SetBkMode(dc, TRANSPARENT);
+        let mut label: Vec<u16> = self.label.encode_utf16().collect();
+        let mut r = RECT {
+            left: k(40),
+            top: k(48),
+            right: k(188),
+            bottom: k(77),
+        };
+        let font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+        let result = DrawTextW(
+            dc,
+            &mut label,
+            &mut r,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+        );
+        SelectObject(dc, font);
+        SelectObject(dc, brush);
+        SelectObject(dc, pen);
+        let ok = GdiFlush().as_bool();
+
+        if result == 0 || !ok {
+            return Err(ERR);
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "cursor_fixture.rs"]
+mod cursor_fixture;

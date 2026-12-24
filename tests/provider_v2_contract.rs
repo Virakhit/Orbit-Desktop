@@ -56,6 +56,7 @@ fn openai_completed(args: &str) -> Value {
         "type": "response.completed",
         "response": {
             "id": "resp_fixture",
+            "service_tier":"priority",
             "status": "completed",
             "output": [{
                 "type": "function_call",
@@ -73,6 +74,7 @@ fn openai_completed(args: &str) -> Value {
 fn openai_image_payload_is_responses_foreground_store_false_strict_inline() {
     let options = CompletionOptions {
         reasoning: Some(ReasoningEffort::Medium),
+        fast: false,
         stream: false,
         tool_schema: Some(step_schema()),
         max_output_tokens: 1536,
@@ -832,6 +834,7 @@ fn streaming_tool_arguments_accumulate_then_emit_one_completed_proposal() {
         })
         .unwrap();
     assert!(before.is_empty());
+    assert!(parser.received_tool_delta());
     assert!(deltas.is_empty());
     let after = parser
         .feed(&suffix, &stop, &mut |d| {
@@ -857,6 +860,7 @@ fn streaming_tool_arguments_accumulate_then_emit_one_completed_proposal() {
     assert!(summary.text.is_none());
     let proposal = summary.proposal.unwrap();
     assert_eq!(proposal.arguments_json, args);
+    assert_eq!(summary.service_tier.as_deref(), Some("priority"));
     assert_eq!(summary.usage.total(), Some(20));
 
     // Byte-fragmented replay produces the same single proposal.
@@ -2042,5 +2046,40 @@ fn synthetic_vision_challenge_uses_random_png_with_expected_absent_from_prompt()
         };
         let wrong = json!({"operation": "answer", "text": wrong_text});
         assert_ne!(wrong["text"], challenge.expected);
+    }
+}
+
+#[test]
+fn fast_is_an_explicit_responses_tier_independent_of_effort() {
+    for fast in [false, true] {
+        for effort in [ReasoningEffort::Low, ReasoningEffort::Medium] {
+            let options = CompletionOptions {
+                fast,
+                reasoning: Some(effort),
+                ..tool_options()
+            };
+            let b = plan_completion(
+                ProviderKind::OpenAi,
+                "gpt-6.1-terra",
+                "test",
+                Some("QUJD"),
+                &options,
+            )
+            .unwrap()
+            .body;
+            assert_eq!(b["reasoning"]["effort"], effort.as_str());
+            assert_eq!(b["service_tier"], if fast { "fast" } else { "default" });
+            assert_eq!(b["parallel_tool_calls"], false);
+            assert_eq!(b["store"], false);
+            if fast {
+                for (provider, model) in [
+                    (ProviderKind::OpenAi, "unverified"),
+                    (ProviderKind::Anthropic, "claude-haiku-5-5"),
+                    (ProviderKind::Ollama, "local"),
+                ] {
+                    assert!(plan_completion(provider, model, "test", None, &options).is_err());
+                }
+            }
+        }
     }
 }

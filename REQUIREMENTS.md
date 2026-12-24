@@ -158,7 +158,7 @@ Intent router เป็นส่วนของ central runtime; model output �
 | PRV-006 | P0 | credential vault ผ่าน Windows Credential Manager หรือ OS-backed secure store; set/replace/delete, masked input, non-sensitive config persistence | ทำ replacement/deletion ใน disposable profile; ไม่มี secret ใน source/log/history/diagnostic |
 | PRV-007 | P0 | text-only provider ใช้คำถามข้อความได้ใน degraded mode ที่เลือกเอง; คำสั่งควบคุมจอต้อง block หาก capability ไม่พร้อม; ไม่สลับ provider/model อัตโนมัติ | ส่งงาน screen ด้วย text-only ไม่ส่งภาพ/input; แจ้งกลับเข้า Settings เพื่อเลือก model; ไม่มี fallback เงียบ ๆ |
 | PRV-008 | P1 | Speed profile ของ model/time-to-response และ reasoning ตั้งแยกจาก action speed เมื่อ provider รองรับ; ค่า default มีเหตุผลด้านต้นทุน | แสดง actual selected model/effort; unsupported speed ไม่ผ่าน request ผิด format |
-| PRV-009 | P0 | แสดง charge estimate, tokens/time/calls, limit ต่อ job/session/day ที่ตั้งได้; ไม่รับประกัน currency ceiling หาก provider ส่ง usage ช้า/ไม่ครบ | ก่อนข้าม budget ให้ pause/ask; ไม่มี automatic retry/purchase/credit reload; ค่าใช้จ่าย in-flight แยกจาก estimated |
+| PRV-009 | P0 | แสดงจำนวนคำขอ โทเคน เวลาและค่าใช้จ่ายโดยประมาณ ให้ผู้ให้บริการกำหนดโควตาจำนวนคำขอ โทเคนสะสมและค่าใช้จ่าย ทั้งการตรวจความพร้อมและการใช้งานจริง | แอปไม่หยุดตามยอดสะสมต่องาน ต่อเซสชัน หรือต่อวัน แสดงยอดที่ยังไม่ทราบผลตามจริง เคารพสิทธิ์และงบทดสอบที่อนุมัติ ห้ามลองซ้ำหรือเติมเครดิตอัตโนมัติ |
 | PRV-010 | P1 | เมื่อ rate limit/network/provider failure เกิดขึ้นให้รักษา session state ที่ปลอดภัย, แจ้งข้อมูลที่ทราบ, ให้ Resume/เลือก provider โดยผู้ใช้ | ไม่มี duplicate input/ปลายทางใหม่อัตโนมัติ; reauthorize data flow เมื่อผู้ใช้เปลี่ยน |
 | PRV-011 | P0 | request timeout/cancellation, response size limit, TLS fixed/configured trusted endpoints และ no unsafe redirects; parser strict | ฉีด timeout/HTML/extra calls และ no leaked credentials; ไม่มี late action |
 
@@ -224,7 +224,7 @@ Intent router เป็นส่วนของ central runtime; model output �
 | QAL-003 | P1 | เป้าหมาย realtime: first meaningful feedback ≤ 2s ในงานง่ายบน provider ที่รองรับ streaming; เป้าหมาย text/vision step p95 ≤ 5s ไม่รวมเวลารอแอป/มนุษย์; ไม่มีสัญญาคง latency ทุก provider | วัด end-to-end และเวลารอแยก, ไม่ skip safety/verification เพื่อให้ได้ตัวเลข; label slower provider |
 | QAL-004 | P0 | Stop admission latency เป้าหมาย ≤ 100 ms ใน local process; OS callback ที่เริ่มแล้วอาจยังสิ้นสุดช้า; target cleanup ≤ 2s เมื่อ backend ตอบสนอง; เกินให้รายงาน unconfirmed และ lock งานใหม่ | ทดสอบ pending provider, slow UI, held input, late result; no new dispatch หลัง cutoff และ cleanup truthful |
 | QAL-005 | P1 | Human takeover ตรวจจับได้รวดเร็ว เป้าหมาย ≤ 100 ms ก่อนเริ่ม input ถัดไปเมื่อ detector ใช้งานได้; prefer fail-safe ถ้า detector unverified | ทดลองต่าง input types ด้วย event trace อิสระ อยู่ใน disposable desktop; ไม่ claim safe หาก trace ไม่ครบ |
-| QAL-006 | P0 | มี timeout/step/bytes/token/request limits ต่อ task/session; idle no busy loop, no unintended streaming; worker แยกจาก GUI message loop | memory/CPU/GPU/network baseline, 30 นาที idle และ 10 นาที workload ที่ยินยอม; ไม่เพิ่ม buffers ไม่จำกัด; ปิดแอป cleanup |
+| QAL-006 | P0 | คงขอบเขตเวลา ขั้นตอน ขนาดข้อมูลและขนาดคำตอบแต่ละครั้ง แยก worker จาก GUI และหยุดเก็บข้อมูลเมื่อว่าง ไม่ตั้งโควตาจำนวนคำขอ โทเคนสะสมหรือค่าใช้จ่ายในแอป | วัด memory/CPU/GPU/network ตอนว่าง 30 นาทีและเมื่อใช้งานจริง 10 นาทีภายใต้สิทธิ์ที่อนุมัติ ตรวจการจำกัดบัฟเฟอร์และคืนทรัพยากรเมื่อปิดแอป |
 | QAL-007 | P1 | ทดสอบ stability ต่อเนื่องใน live session 30 นาทีด้วย synthetic workloads: alternating voice/text, 10 corrections, 10 stops/resumes, monitor/focus switches | ไม่มี deadlock/input leak/permission leak; show actual count/time/cost; fault injection แยกจาก live trials |
 | QAL-008 | P0 | ใช้ error messages ที่ระบุ what failed/what is known/what to do next; ไม่ log raw key/audio/screen | network unavailable, unsupported model, permission lost, UI timeout, mic unavailable มีข้อความที่แก้ได้ |
 | QAL-009 | P1 | เปรียบเทียบ cost/accuracy/latency Luna, Terra และ model ที่ได้รับอนุญาตกับงานเดียวกัน ใช้ profile ที่รายงานจริง | เลือก default จาก success rate, unsafe attempts, mean cost/task, p50/p95 และ interventions ไม่ใช่ราคา token อย่างเดียว; ข้อมูลไม่พอไม่สรุป |
@@ -305,6 +305,21 @@ These decisions supersede conflicting earlier examples. The signed-in user contr
 | GUI-005 | P0 | Mic off initially. One consented toggle supports multiple VAD-separated Thai and English turns, partial display, automatic clear final submission, temporary follow-ups, interruptible speech and priority correction during work. State staged transport limits explicitly. | UX-31. Test real noise, overlap, ambiguity and cleanup. Never act on partials or echoed output. |
 | GUI-006 | P0 | Preserve Launcher, Fetch Models, credential source, taskbar access, animation and compact bar. Launch requires actual selected-model readiness. Return to compact presentation with a retrievable result. | UX-27 and UX-32. Retain one taskbar entry, independent Stop and Revoke, and no production Offline Demo or manual mode. |
 
+### 2.20 Performance, service tier, cursor and sharing
+
+Keep the existing GUI, real readiness, discovery, permission model and voice behavior. Further voice work is deferred for this iteration. The new rows supplement GUI-001 through GUI-006. The previous 156 IDs and 32 scenarios remain in force.
+
+| ID | Priority | Requirement | Acceptance test |
+|---|---|---|---|
+| LAT-001 | P0 | Use monotonic task and step timings. Separate first visible feedback, bind, UIA, capture, masking, encoding, preparation, connection, transport, first delta, complete proposal, presentation, dispatch, verification, renewed observation and approval. Include totals, model, effort, tier, requests, tokens and cost without content or secrets. | UX-33. Report individual cold and warm measurements and verified outcomes. Distinguish nested spans and unavailable measurements. |
+| LAT-002 | P0 | Reuse transport within session, endpoint, model and account boundaries. Bound model output and perception work. Eliminate redundant planning only when intent is safe. Retain current permissions, exact target checks, serialized complete proposals, immediate feedback and responsive cancellation. | UX-33/36. Aim for 15–20 seconds for six verified actions. Never trade correctness for latency. |
+| FST-001 | P0 | Model Setup defaults to Standard. Explicit paid Fast opt-in uses Responses service_tier=fast. Standard uses default. Persist the selection and bind readiness to provider, model, account, tier and effort. Disclose higher cost before paid calls. Never change project billing. | UX-34. Guard unsupported selections, report the actual served tier, and stop on Fast rejection or downgrade without automatic retry. |
+| FST-002 | P0 | Price usage by verified model and actual tier. Mark uncertain charges and unavailable usage. Keep reasoning effort independent. Respect provider limits and explicitly approved spending. | UX-34. Compare equal effort first, then vary effort alone. Confirm model, spend and non-sensitive scope before any live test. |
+| CUR-001 | P0 | Animate a non-activating click-through visual cursor at the verified physical target. Represent hover, clicks, scrolling, selection, typing, UIA and each drag phase accurately. Exclude overlays from selection and capture where supported. Retire them on every exit. | UX-35. Check physical path, readback, negative coordinates, DPI changes and teardown. Windows has one shared hardware pointer. |
+| CUR-002 | P0 | Distinguish Orbit-tagged input from user activity. Interrupt on intervention, invalidate the action epoch, release held input, report interruption and reject delayed results. | UX-35/36. Physical keyboard and mouse testing by a human is mandatory for acceptance. |
+| OBS-001 | P0 | Require separate bounded, provider-specific Share across apps consent. Sample only relevant active surfaces during authorized work, following verified switches and new eligible windows. Bound buffering and apply backpressure. Keep sharing visible with Stop and Revoke. | UX-36. Establish one grant for three eligible applications. Independently inspect outbound frames. |
+| OBS-002 | P0 | Bind each observation and proposal to job, epoch, destination, scope and current target. Re-evaluate masks and sensitivity at every transition. Block unknown or protected content or require fresh review. No idle capture or transmission. | UX-36. Verify changed targets, no inherited masks, no new capture, egress or dispatch after revocation, and possible charge disclosure for in-flight requests. |
+
 ## 3. Architecture and contract requirements
 
 ### 3.1 Logical modules (Rust core; native Windows frontend)
@@ -314,7 +329,7 @@ Setup Launcher (configuration only) → Launch → Floating Command Bar / Tray /
         │ Session + consent + observable events
         ▼
 Session Coordinator ── Ephemeral Context ── Internal Job Queue
-        │ (intent revision, job epoch, token/time budget)
+        │ (intent revision, job epoch, step/time bounds)
         ▼
 Agent Orchestrator ───── Capability Registry ── Provider Adapters
         │                                 ├─ OpenAI Responses / verified live adapter
@@ -380,7 +395,7 @@ End/Exit: clear session context, grants and queues; Settings → new launch afte
 | UX-13 | App มี slow load / popup / action uncertain | งานหลายขั้นยังไม่ยืนยันผล | wait bounded, reobserve ไม่ retry blindly; partial status |
 | UX-14 | ผู้ใช้เปิด Live Session และยอม share เฉพาะ window A | A อัปเดตต่อเนื่องและผู้ใช้สลับไป B | frames ใน A scope เท่านั้น; การอ่าน B ต้องรับสิทธิ์ใหม่; indicator/status ตรงและ no frame leak |
 | UX-15 | Voice response กำลังเล่นและ job รอ | ผู้ใช้พูดแก้คำสั่ง | playback หยุดหรือเบาลงตามที่ออกแบบ; คำแก้มี priority; ไม่ dispatch old intent |
-| UX-16 | ค่าใช้จ่ายจำกัดและ user ใช้ provider ที่คิดเงิน | ถึง threshold, response ยัง pending หรือ rate limit | แสดง actual/estimated usage; pause ก่อน call ถัดไป; no automatic purchase/fallback |
+| UX-16 | ผู้ใช้เลือกบริการที่มีค่าใช้จ่าย | ยอดเกิน 64,000 โทเคนหรือ USD 2 มีคำขอค้าง หรือผู้ให้บริการจำกัดอัตรา | แอปรายงานยอดที่ทราบและยังอนุญาตคำขอถัดไปเมื่อยอดเกินเพดานเดิม ป้องกันการส่งซ้อน เคารพข้อผิดพลาดจากผู้ให้บริการ ไม่ซื้อเครดิตหรือลองซ้ำเอง |
 | UX-17 | target app มี destructive / send / privilege dialog | model เสนอ action นั้น | exact confirmation หรือ manual handoff ตาม policy; ข้อเสนอจาก UI ไม่ใช่ consent |
 | UX-18 | ผู้ใช้ถาม “เปิด Notepad แล้วพิมพ์…” | แอปเปิดหลายแท็บหรือ restore เดิม | ไม่แตะเอกสารเดิม; ask/abort; test profile สำหรับ blank scratch doc |
 | UX-19 | ใช้ภาพที่ได้รับ consent และ Luna medium | mock Responses endpoint ส่ง zero/2/malformed tool calls | ไม่มี OS input; store false, foreground, strict schema, one call parse; แสดง blocked/error |
@@ -402,6 +417,15 @@ End/Exit: clear session context, grants and queues; Settings → new launch afte
 | UX-30 | D · Animated pointer, user takeover, movement and display change | Position evidence, cursor cleanup, real physical intervention and topology measurements |
 | UX-31 | E · Simultaneous changing screen, Thai and English voice, correction and Stop | Capture and transport bounds, actual utterance and playback interruption, idle and cleanup evidence |
 | UX-32 | F · Unavailable services, wrong target, stale dialog, malformed response, risk and exhaustion | No unintended effect, no hidden fallback or automatic retry of uncertain dispatch |
+
+### 4.2 Performance and desktop safety scenarios
+
+| ID | Scenario | Expected evidence |
+|---|---|---|
+| UX-33 | Identical disposable editor, Explorer New Folder and three-app six-action workflows on baseline and optimized Standard | Matched model, state and effort, stage timings, independent readback, success counts, failures and cost per completed task |
+| UX-34 | Terra Standard and Fast at the same effort, then low and medium at a fixed tier | Explicit spend and scope, actual tier and usage, rejected and downgraded responses, no hidden retry |
+| UX-35 | Visible drag and physical mouse and keyboard intervention during work | Silent evidence, path and selection readback, input release, interrupted state and teardown |
+| UX-36 | Share once, change applications, discover a new window, then delay the response and exercise Stop and Revoke separately | Independent frame inspection, new scope checks, no idle traffic, no late action or permission reuse |
 
 ## 5. Acceptance strategy / release gates
 

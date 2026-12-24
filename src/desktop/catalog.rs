@@ -58,6 +58,8 @@ fn page(s: Service, v: &Value) -> Fallible<Vec<String>> {
     let mut rows = Vec::new();
     for (id, name) in models {
         if !(Choice {
+            fast: false,
+            low: false,
             service: s,
             model: id.clone(),
         })
@@ -121,26 +123,36 @@ pub fn fetch(service: Option<Service>, stop: &StopToken) -> Fallible<Catalog> {
         if Key::current(s) != key {
             return Err("Credential changed. Fetch again.");
         }
-        request_with_limit(stop, 2_097_152, |client| {
-            let mut r = client.get(s.endpoint(true));
-            if matches!(s, Service::OpenAI | Service::Anthropic) {
-                r = r.bearer_auth(s.key()?);
-            }
-            if s == Service::Anthropic {
-                r = r.header("anthropic-version", "2026-10-21");
-            }
-            if let Some(id) = cursor {
-                r = r.query(&[(
-                    if s == Service::Anthropic {
-                        "after_id"
-                    } else {
-                        "after"
-                    },
-                    id,
-                )]);
-            }
-            Ok(r)
-        })
+        request_with_limit(
+            Some(&Choice {
+                service: s,
+                model: "catalog".into(),
+                fast: false,
+                low: false,
+            }),
+            stop,
+            2_097_152,
+            |client| {
+                let mut r = client.get(s.endpoint(true));
+                if matches!(s, Service::OpenAI | Service::Anthropic) {
+                    r = r.bearer_auth(s.key()?);
+                }
+                if s == Service::Anthropic {
+                    r = r.header("anthropic-version", "2026-10-21");
+                }
+                if let Some(id) = cursor {
+                    r = r.query(&[(
+                        if s == Service::Anthropic {
+                            "after_id"
+                        } else {
+                            "after"
+                        },
+                        id,
+                    )]);
+                }
+                Ok(r)
+            },
+        )
         .map(|p| p.0)
         .map_err(legacy_error)
     })?;

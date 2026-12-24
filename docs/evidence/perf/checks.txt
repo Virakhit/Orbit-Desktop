@@ -1,0 +1,70 @@
+HEAD b6d9c3d85aab6f6faa016f9487fb181e53c89adf
+Source manifest SHA256 b3149a3ce2e54a89d1b6e6525b24f1609bceebf648b534120986c870f13fbbf3
+Release SHA256 32f5c9831563cbff1a285aa80a14fb5c824a21e9464319b34f67289ecf46dc4d
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+baseline CONNECTIONS 31
+rejected_compression CONNECTIONS 1
+final CONNECTIONS 1
+
+archived baseline
+PASS cargo fmt --all -- --check
+PASS cargo clippy --locked --offline --release --all-targets -j 3 -- -D warnings
+PASS cargo build --locked --offline --release -j 3
+PASS cargo test --locked --offline --release -j 3  (473 + 1 doctest, 9 ignored)
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+test result: ok. 116 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+final
+PASS cargo fmt --all -- --check
+PASS cargo clippy --locked --offline --release --all-targets -j 3 -- -D warnings
+PASS cargo build --locked --offline --release -j 3
+PASS cargo test --locked --offline --release -j 3  (481 + 1 doctest, 13 ignored)
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+test result: ok. 123 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+Explicit isolated checks
+running 6 tests
+One grant, decoded PNG sentinels [1, 2, 3], no post-revoke admission or late result.
+test desktop::core_live::tests::three_frames_one_grant_then_revoke ... ok
+native EDIT x=36 y=36 selected=0
+native EDIT x=163 y=36 selected=13
+native EDIT x=290 y=36 selected=28
+test desktop::marks::cursor_fixture::isolated_drag ... ok
+test desktop::services::binding_rotation_and_delivery_fence ... ok
+test desktop::services::tests::mock_cancel_in_flight ... ok
+test desktop::services::tests::mock_stream_cancel_in_flight ... ok
+test desktop::ui::product::glass::tests::native_setup_fields ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 130 filtered out; finished in 1.37s
+
+
+Profile
+
+test desktop::services::profile_local_stages ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 135 filtered out; finished in 0.54s
+
+Isolated composite SHA256 1b6288b57cf8406c7b59052485107f1b46e4c4817565f4389f6b88f991d506f1

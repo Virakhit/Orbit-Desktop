@@ -1,5 +1,4 @@
 mod agent;
-mod budget;
 mod command;
 mod control;
 mod emergency;
@@ -11,6 +10,7 @@ mod marks;
 mod model;
 mod native;
 mod notepad;
+mod perf;
 mod semantic;
 mod services;
 mod session;

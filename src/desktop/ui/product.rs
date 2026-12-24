@@ -33,6 +33,8 @@ const SETTINGS: i32 = 200;
 const FORGET: i32 = 202;
 const TEXT_ONLY: i32 = 203;
 const STREAM: i32 = 204;
+const PROCESSING: i32 = 234;
+const EFFORT: i32 = 233;
 const LAST: i32 = 205;
 const CLEAR: i32 = 206;
 const EXIT: i32 = 207;
@@ -42,7 +44,6 @@ const SHARE_DESKTOP: i32 = 231;
 const SAMPLE: i32 = 210;
 const REPOSITION: i32 = 211;
 const HINT: i32 = 212;
-const LIMIT: i32 = 213;
 const RESUME: i32 = 215;
 const TITLE: i32 = 214;
 const MINIMIZE: i32 = 226;
@@ -784,12 +785,29 @@ impl Surface {
             add(
                 STREAM,
                 w!("BUTTON"),
-                "Check text streaming",
+                "Check streaming",
                 tab | BS_AUTOCHECKBOX as u32,
                 [236, 370, 184, 28],
                 1,
             )?;
-            add(STATUS, w!("STATIC"), "", 0, [78, 415, 336, 78], 4)?;
+            for (id, x, items) in [
+                (PROCESSING, 44, ["Standard", "Fast Mode · 2×"]),
+                (EFFORT, 236, ["Default effort", "Low effort · Terra"]),
+            ] {
+                add(
+                    id,
+                    w!("COMBOBOX"),
+                    "",
+                    tab | CBS_DROPDOWNLIST as u32,
+                    [x, 400, 184, 100],
+                    0,
+                )?;
+                for item in items {
+                    send(w, id, CB_ADDSTRING, 0, wide(item).as_ptr() as _);
+                }
+                send(w, id, CB_SETCURSEL, 0, 0);
+            }
+            add(STATUS, w!("STATIC"), "", 0, [44, 435, 376, 62], 4)?;
             add(RUN, w!("BUTTON"), "Launch", button, [44, 498, 376, 46], 1)?;
             add(DENY, w!("BUTTON"), "Decline", button, [44, 498, 120, 46], 1)?;
             add(
@@ -1014,7 +1032,7 @@ impl Drop for Surface {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Config {
     choice: Choice,
     text_only: bool,
@@ -1025,6 +1043,8 @@ impl Config {
         let index = send(w, SERVICE, CB_GETCURSEL, 0, 0) as usize;
         Self {
             choice: Choice {
+                fast: index == 0 && send(w, PROCESSING, CB_GETCURSEL, 0, 0) == 1,
+                low: index == 0 && send(w, EFFORT, CB_GETCURSEL, 0, 0) == 1,
                 service: SERVICES[index.min(SERVICES.len() - 1)],
                 model: get(w, MODEL)
                     .split("  ·  ")
@@ -1088,7 +1108,7 @@ impl Config {
         }
         let mut usage = services::Usage::default();
         let mut timing = String::new();
-        for mode in [Mode::TextProbe, Mode::VisualProbe, Mode::StreamProbe] {
+        for mode in [Mode::TextProbe, Mode::StreamProbe, Mode::VisualProbe] {
             if (mode == Mode::VisualProbe && self.text_only)
                 || (mode == Mode::StreamProbe && !self.stream)
             {
@@ -1111,7 +1131,12 @@ impl Config {
                 ui.status("Checking a synthetic scroll proposal · no input")?;
                 admit("synthetic action", &dest)?;
                 let before = Instant::now();
-                services::action_probe(&mut usage, c, &ui.stop)?;
+                services::action_probe(
+                    &mut usage,
+                    c,
+                    &ui.stop,
+                    c.terra() && self.stream && core.streaming(c),
+                )?;
                 timing.push_str(&format!(
                     "Scroll proposal {} ms  ",
                     before.elapsed().as_millis()
@@ -1187,11 +1212,11 @@ struct App {
     recheck: Option<(String, Option<Window>)>,
     speech: bool,
     paused: Option<String>,
-    limit: u32,
     recall: bool,
     stop_key: &'static str,
     done: bool,
     confirm: bool,
+    confirmed_choice: Option<Config>,
 }
 impl App {
     fn fill(&self, query: &str, open: bool) {
@@ -1337,6 +1362,10 @@ impl App {
         for n in [TEXT_ONLY, STREAM] {
             show(w, n, service != Service::Go)
         }
+        for id in [PROCESSING, EFFORT] {
+            show(w, id, openai);
+            enable(w, id, enabled && openai);
+        }
         show(w, FETCH, true);
         for n in [SERVICE, MODEL, KEY, FORGET, TEXT_ONLY, STREAM, FETCH] {
             enable(w, n, enabled)
@@ -1357,6 +1386,20 @@ impl App {
         let w = self.setup.w;
         text(w, KEY, "");
         self.clear_catalog();
+        send(
+            w,
+            PROCESSING,
+            CB_SETCURSEL,
+            usize::from(saved.as_ref().is_some_and(|c| c.fast)),
+            0,
+        );
+        send(
+            w,
+            EFFORT,
+            CB_SETCURSEL,
+            usize::from(saved.as_ref().is_some_and(|c| c.low)),
+            0,
+        );
         text(w, MODEL, &saved.map(|c| c.model).unwrap_or_default());
         let service = Config::read(w).choice.service;
         self.credential = catalog::Key::current(service);
@@ -1409,10 +1452,16 @@ impl App {
         self.confirm = false;
         let cfg = Config::read(w);
         let c = &cfg.choice;
+        if approved && self.confirmed_choice.take().as_ref() != Some(&cfg) {
+            return Err("Processing settings changed. Review the cost and launch again.");
+        }
         self.check_credential(c.service)?;
         if self.catalog.len() > 0 && !self.catalog.matches(&catalog::Key::current(c.service)) {
             self.clear_catalog();
             return Err("Credential changed. Review the ID or fetch again.");
+        }
+        if (c.fast || c.low) && !c.terra() {
+            return Err("Fast Mode and reasoning selection require OpenAI GPT-6.1 Terra. Use Standard and default reasoning.");
         }
         if !c.valid() {
             return Err("Enter a supported model ID for this provider.");
@@ -1421,6 +1470,9 @@ impl App {
             let key = get(w, KEY);
             text(w, KEY, "");
             if !key.is_empty() {
+                if approved {
+                    return Err("Key changed. Enter it again and review the cost before launch.");
+                }
                 self.clear_catalog();
                 c.service.store(key)?;
                 self.credential = catalog::Key::current(c.service);
@@ -1431,9 +1483,15 @@ impl App {
             }
         }
         if !approved {
+            self.confirmed_choice = Some(cfg.clone());
             self.confirm = true;
             let calls = 1 + 2 * u8::from(!cfg.text_only) + u8::from(cfg.stream);
-            let notice=format!("Allow metadata + {calls} synthetic checks? May cost money. No screen/audio. Task calls · {} per session, {} per UTC day.",self.limit,self.limit*3);
+            let price = if c.fast {
+                "Fast Mode · 2× Standard for checks and tasks."
+            } else {
+                "Paid checks and tasks possible."
+            };
+            let notice = format!("{price} Metadata + {calls} synthetic checks. No screen/audio. No Orbit spending cap.");
             self.setup(if c.service == Service::Go {
                 "Allow one catalog request? No inference."
             } else {
@@ -1442,7 +1500,6 @@ impl App {
             return Ok(());
         }
         coordinator().new_session()?;
-        crate::desktop::budget::begin(self.limit)?;
         self.config = cfg;
         self.start(Job::Readiness, Mode::Connection, None, None)?;
         self.setup("Checking model…");
@@ -1723,7 +1780,7 @@ impl App {
                 if play {
                     "Speaking · microphone interrupts"
                 } else {
-                    "Understanding…"
+                    "Thinking…"
                 },
             );
             self.layout(false);
@@ -1731,6 +1788,7 @@ impl App {
         Ok(())
     }
     fn submit(&mut self, raw: String) -> Fallible<()> {
+        let entered = Instant::now();
         let s = raw.replace("\r\n", "\n");
         let mut goal = s.trim_start().to_owned();
         let mut intent = command::route(&goal);
@@ -1794,6 +1852,20 @@ impl App {
         if self.config.text_only && mode != Mode::Answer {
             return Err("Text only. Open Settings to check vision and actions first.");
         }
+        crate::desktop::perf::begin(self.seq + 1, entered, &self.config.choice);
+        text(self.bar.w, STATUS, "Thinking…");
+        unsafe {
+            self.bar.place(
+                self.display,
+                if coordinator().full() { 450 } else { 360 },
+                74,
+                true,
+            );
+            show(self.bar.w, STATUS, true);
+            let _ = UpdateWindow(self.bar.w);
+            let _ = UpdateWindow(control(self.bar.w, STATUS));
+        }
+        crate::desktop::perf::elapsed("ack", entered);
         let target = if mode != Mode::Answer && (!plan || candidate().is_some()) {
             let t = candidate().ok_or(WHY.get())?;
             if !self.restore(&t) {
@@ -1888,6 +1960,7 @@ impl App {
             self.next = None;
             return Err("Cleanup unconfirmed. Work locked. Check devices and partial effects.");
         }
+        let timing = crate::desktop::perf::finish();
         let t = outcome.text;
         let discovery = self.discovery.take();
         if let Some(action) = self.after.take() {
@@ -1955,7 +2028,9 @@ impl App {
                 }
                 return self.submit(s);
             }
-            let status = if self.paused.is_some() {
+            let status = if coordinator().snapshot().1 == core_live::State::UserTakeover {
+                "Interrupted · user took control."
+            } else if self.paused.is_some() {
                 "Paused · Resume restores the draft only."
             } else {
                 "Stopped · cleanup confirmed."
@@ -1963,6 +2038,9 @@ impl App {
             self.result(&format!(
                 "{status} Check earlier edits or sends. They may remain.\r\n{t}"
             ));
+            if !timing.is_empty() {
+                self.last.push_str(&format!("\r\n{timing}"));
+            }
         } else if p.play {
             let last = self.last.clone();
             self.result(if t.is_empty() { &last } else { &t });
@@ -2010,6 +2088,9 @@ impl App {
                 self.prior_goal = p.goal.chars().take(360).collect();
             }
             self.result(&report);
+            if !timing.is_empty() {
+                self.last.push_str(&format!("\r\n{timing}"));
+            }
             if self.speech && coordinator().snapshot().1 == core_live::State::Completed {
                 if let Some(c) = self.conversation.as_mut() {
                     c.say(&report);
@@ -2199,6 +2280,9 @@ impl App {
                 } => {
                     PROMPT.set(PROMPT.get().wrapping_add(1));
                     PAINTED.set(false);
+                    if preview.is_some() {
+                        p.sharing = false;
+                    }
                     PREVIEW.replace(preview);
                     p.reply = Some(reply);
                     if foreground() != id(b) {
@@ -2383,11 +2467,6 @@ impl App {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let menu = CreatePopupMenu().map_err(|_| "Menu unavailable.")?;
-                let usage = format!(
-                    "Request limits · {} per session / {} per UTC day",
-                    self.limit,
-                    self.limit * 3
-                );
                 let lang = format!(
                     "Speech language · {} (click to cycle)",
                     self.language.code()
@@ -2399,7 +2478,6 @@ impl App {
                     (PAUSE, "Pause task"),
                     (RESUME, "Resume draft"),
                     (SPEED, &pace),
-                    (LIMIT, &usage),
                     (CLEAR, "Clear context"),
                     (READ_ALOUD, "Read results aloud · Windows voice"),
                     (SETTINGS, "Settings"),
@@ -2512,21 +2590,6 @@ impl App {
                 self.confirm = false;
                 self.setup("Checks declined. Nothing sent.")
             }
-            LIMIT if !self.launched && !self.confirm && self.active.is_none() => {
-                self.limit = match self.limit {
-                    12 => 36,
-                    36 => 72,
-                    _ => 12,
-                };
-                self.setup(&format!(
-                    "Request limits · {} per session, {} per UTC day. Up to {} per job.",
-                    self.limit,
-                    self.limit * 3,
-                    crate::desktop::session::MAX_TASK_CALLS.min(self.limit)
-                ));
-            }
-            LIMIT if self.launched && self.active.is_none() => self
-                .result("Open Settings, then use the tray to change request limits before Launch."),
             _ if !self.launched || self.locked => (),
             SPEED if self.active.is_none() => {
                 let speed = cycle_speed();
@@ -2688,11 +2751,11 @@ pub(super) unsafe fn run() -> Fallible<bool> {
         recheck: None,
         speech: false,
         paused: None,
-        limit: 36,
         recall,
         stop_key,
         done: false,
         confirm: false,
+        confirmed_choice: None,
     };
     a.select(saved);
     if !a.recall || a.stop_key != "Ctrl+Alt+End" {

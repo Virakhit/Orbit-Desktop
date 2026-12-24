@@ -1,3 +1,106 @@
+# Orbit Desktop v3 · provider usage limits · 24 December 2026
+
+**Current local preview.** This update supersedes the local 64,000-token and USD 2 per-task checks described below. Readiness and desktop inference use the same quota-free admission path. The provider governs request counts, cumulative tokens and spending. Orbit still reports observed usage, actual processing tier and estimated charges. Missing usage remains unknown. Model Setup discloses that Orbit has no spending cap before approval.
+
+The generic provider library retains explicit budget checks for callers that request them. The app checks concurrent delivery, task duration, action steps and payload sizes independently. The default library token quota of 24,000 does not apply to desktop requests. Per-response output bounds, image-sharing scope, Stop and Revoke remain active. No provider settings or credentials were changed.
+
+- Local working tree on `b6d9c3d85aab6f6faa016f9487fb181e53c89adf`. The [manifest](evidence/usage/source.sha256) of 89 source inputs matched before and after the build. SHA-256 `7934238b5b25a566065a1bb07ed8b9b80d52cc265351d95830ff078d633881d1`.
+- Unsigned release `%LOCALAPPDATA%\OrbitDesktop\build\usage-75a27fc58ba4\orbit-desktop.exe` matched `target\release\orbit-desktop.exe`. SHA-256 `75a27fc58ba454133daa05751f0651c04d5bc45a864b19e0357dbf155a7979aa`. The personal desktop remained undisturbed. No foreground launch or paid API trial.
+- [Verification](evidence/usage/checks.txt) passed locked release build, formatting, Clippy with warnings denied, 482 regression tests and one doctest. Of 13 ignored by default, five isolated checks were run separately and passed. Two admission regressions from the suite were also rerun explicitly.
+- The offline Terra fixture accumulated 800,000 synthetic tokens across four replies, with a USD 2.40 Standard or USD 4.80 Fast estimate. Both the readiness ledger and the desktop task ledger allowed the next request. A reply without usage data also allowed continuation while displaying unknown cost. The fixture rejected overlapping calls and oversized prompts. These are simulated amounts. No API credit was spent.
+- G0 passes. G1 and G3 remain partial. G2 still needs authorized live data, model and test spend in the appropriate environment. G4 and G5 remain blocked. G6 is deferred. Previous builds and measurements below are historical.
+
+---
+
+# Orbit Desktop v3 · API request quota removal · 24 December 2026
+
+**Current local preview.** The owner removed application request-count quotas after the performance run. This supersedes the earlier daily-counter blocker. Neither readiness nor desktop work has a request-count ceiling per task, session or UTC day. The tray quota selector and on-disk reservation code were removed. The old counter stayed at 108 and was neither reset nor deleted. No OpenAI project or account settings were changed.
+
+Orbit still reports calls, tokens and estimated charges. Provider rate limits apply. Existing consent, Stop/Revoke, one in-flight request, screen-sharing scope, time, step and payload checks remain. The main desktop task retains its 64,000-token safety check and, where pricing is available, the USD 2 estimated cost preflight. These checks cannot guarantee the final bill. No live requests were authorized or made in this update.
+
+- Base `b6d9c3d85aab6f6faa016f9487fb181e53c89adf` with local changes. [Source manifest](evidence/requests/source.sha256) SHA-256 `7ba6d6223b8a30ec9b11fa617d2c64e7d6c0389169a30a411ac5fe27ef0878b2` verified before and after the build. The manifest covers 89 input files.
+- Unsigned x64 release `%LOCALAPPDATA%\OrbitDesktop\build\requests-299db00a9614\orbit-desktop.exe` matched `target\release\orbit-desktop.exe`. SHA-256 `299db00a9614be83e516b72a38aa6787c0341915c1de2d74ae3930b76f347947`. No foreground launch on the personal desktop.
+- [Offline checks](evidence/requests/checks.txt) passed formatting, locked release build, Clippy with warnings denied, 481 regression tests and one doctest, with 13 ignored by default. Five isolated tests also passed. The new regression, counted in the suite and rerun separately, admitted 250 sequential synthetic calls, recorded 500 tokens, refused overlapping calls and rejected an oversized prompt. It did not contact a provider.
+- G0 passes. G1 and G3 remain partial. G2 still needs a confirmed model, approved spend and external data scope on an authorized disposable desktop. G4 and G5 remain blocked. G6 is deferred. Earlier timings, binaries and quota observations below are historical.
+
+---
+
+# Orbit Desktop v3 · latency, processing tier, cursor and sharing · 24 December 2026
+
+**Local engineering preview. Release withheld.** The [matrix](V3_MATRIX.md) covers 164 requirements and 36 scenarios. Earlier reports below retain their original revision and test conditions. No production window was launched on the owner's personal desktop. The owner authorized isolated tests without taking focus. All new HTTP traffic from the test cases went to a local listener. No project, credential, account, voice feature or budget configuration was changed.
+
+## Build identity and regression
+
+- Local working tree on `b6d9c3d85aab6f6faa016f9487fb181e53c89adf`. No commit or publication. [Source manifest](evidence/perf/source.sha256) SHA-256 `b3149a3ce2e54a89d1b6e6525b24f1609bceebf648b534120986c870f13fbbf3` matched before and after the final checks. Sorted paths cover raw bytes of 90 files in src, assets, fixtures and tests plus Cargo.toml, Cargo.lock, build.rs and rust-toolchain.toml. Documentation and build outputs are outside the manifest.
+- Unsigned x64 MSVC release SHA-256 `32f5c9831563cbff1a285aa80a14fb5c824a21e9464319b34f67289ecf46dc4d`. The freshly built `target\release\orbit-desktop.exe` and standard-user copy `%LOCALAPPDATA%\OrbitDesktop\build\perf-32f5c9831563\orbit-desktop.exe` matched. The isolated tests ran in the Rust test binaries built from this source. They do not demonstrate an interactive launch of this executable.
+- [Check summary](evidence/perf/checks.txt). Exact baseline from a separate git archive passed locked offline release build, formatting, release Clippy across all targets with warnings denied, 473 tests and one doctest, with nine ignored. Current source passed the same checks with 481 tests plus one doctest, 13 ignored by default. Six selected opt-in tests passed serially and the profile passed separately. No unfiltered run of ignored tests.
+- A native test found a control ID collision between the processing selector and branding. The selector now has a distinct ID. The interruption regression caught missing possible-charge wording. Both fixes are included. No voice development or launcher or command bar redesign.
+
+## Measurements
+
+[Individual samples](evidence/perf/stages.csv) record microseconds on the same machine. Each column below is in ms. Cold is the first iteration in a process, warm is the median of the next 30 serial iterations. Serial local iterations cannot establish live job reliability. The baseline was profiled before changing production logic. The comparison uses the same synthetic 1280 × 720 BGRA grid, cloned frame, strict validation and Terra tool request construction. The HTTP measurement is a separate tiny GET with an empty JSON object as the response. No screenshot upload, TLS, remote network, model work or UI delay is in that number.
+
+| Local stage | Before cold | After cold | Before warm | After warm |
+|---|---:|---:|---:|---:|
+| Exact frame equality | 0.813 | 0.540 | 0.853 | 0.780 |
+| Validate reviewed pixels | 2.051 | 0.498 | 1.074 | 0.675 |
+| Lossless PNG | 32.592 | 12.483 | 19.960 | 14.472 |
+| Base64, payload and JSON | 1.027 | 0.561 | 0.334 | 0.219 |
+| Loopback GET | 4.115 | 2.974 | 1.470 | 0.388 |
+| Combined fixture | 40.598 | 17.056 | 23.743 | 16.670 |
+
+The listener counted 31 TCP connections before pooling and one after. The largest measured local stage was encoding. Large frames now use lossless PNG Up filtering and keep the 1:1 pixel map. Serialized body size changed from 25,311 to 26,024 bytes, including the revised request fields and instructions. A faster compression trial produced 141,284 bytes and was rejected. The frame comparison and validation algorithms were retained. Timing changes there can include ordinary scheduling noise. The warm combined row is the median of individual sums, a reduction of 29.8% on this fixture. These results cannot explain the full 29.810 s historical workflow or establish the 15–20 s target.
+
+**Reproduction.** Run `cargo test --locked --offline --release --bin orbit-desktop profile_local_stages -- --ignored --nocapture` in a clean process. For baseline measurement append just that test function and its attributes to the baseline services module in a disposable tree and expect 31 connections instead of one. For the independent targeted suite use `cargo test --locked --offline --release --bin orbit-desktop -- --ignored --test-threads=1 --nocapture binding_rotation_and_delivery_fence native_setup_fields isolated_drag three_frames_one_grant mock_cancel_in_flight mock_stream_cancel_in_flight`. The latter writes only the isolated drag evidence under this evidence directory.
+
+**Production instrumentation.** The tray's Last result includes the job, observation step, monotonic elapsed times and counts. Times overlap. Automatic wall time subtracts explicit decision waits. The acknowledgment measures submit-handler entry through a synchronous Thinking repaint request, excluding keyboard queue and compositor latency. Separate spans cover binding, semantic UIA enumeration, capture, settling, exact comparisons, masking and validation, PNG, request preparation, cold client setup, new connections including DNS/TLS, response headers and full transport, first text or tool argument delta for SSE, complete parsed replies, pacing, cursor, action dispatch and verification. Client time to first delta includes network time. Buffered responses expose no token timing. Some native actions include their own readback. The trace is volatile, groups by provider, recognized model, requested processing and reasoning, and records the actual tier and cumulative usage on received replies. Arbitrary model names are grouped as custom. No credentials, pixels, prompt, titles or raw responses in stage data.
+
+**Execution changes.** The pooled runtime and client are bound to provider, fixed endpoint, model, processing options and credential revision. A new session retires the pool. Redirects and automatic retries remain disabled. Requests are cancelable with bounded bodies and responses. Clear affirmative imperatives can start with an authorized visual proposal. Questions and ambiguous instructions retain planning checks. Visual output is capped at 1,024 tokens. Streaming remains opt-in after a synthetic challenge. Terra's structured streaming path also requires the action check. Only a complete validated proposal reaches review. Window and UIA readiness use bounded condition polling, with exact settling samples after 32, 64, 112 and 192 ms as needed. No cached frame authorizes a later action. Effects on model round trips, UIA, repeated capture and end-to-end completion remain unmeasured on a live workflow.
+
+## Standard and actual Fast
+
+OpenAI Standard sends `service_tier=default`. Explicit Fast Mode sends `service_tier=fast` on readiness and inference via the same builder. The API can serve a different tier. Orbit displays the returned value, including `priority` for Fast. A Fast request served at default records Standard usage and stops. Missing or unsupported Fast service, rejection and access errors stop without resubmission. A user can select Standard and repeat readiness. Model discovery alone cannot establish entitlement. [Fast Mode guide](https://developers.openai.com/api/docs/guides/fast-mode) and [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create.md).
+
+This build enables Fast and independent low or medium reasoning selection for GPT-6.1 Terra only. Medium is the Terra default. The higher cost is disclosed before paid checks and work. The confirmed configuration is compared at launch and the choice is persisted on successful checks. Verified short-context list rates per million tokens are USD 1 input, 0.05 cached input and 5 output on Standard, and USD 2, 0.10 and 10 on Fast. The multiplier applies to pricing. No latency ratio is promised. [Terra model](https://developers.openai.com/api/docs/models/gpt-6.1-terra) and [Fast pricing](https://developers.openai.com/api/docs/guides/fast-mode).
+
+The offline accounting fixture used 100 input and 10 output tokens. Default estimated USD 0.000150, priority USD 0.000300, and priority with all 100 input tokens cached USD 0.000110. These are arithmetic tests. Missing or unsupported tier data, cache writes and long-context charges may leave the estimate unknown. A delivered request may incur cost after Stop or Revoke. No billing settings were changed.
+
+**No new paid requests.** The persisted UTC-day counter read 108 of 108 (day 20811) before and after verification. The previous report ended at 107. No reset, bypass or increase. There is also no current approved test spend and external data scope for this candidate. No live account capability, Standard vs served Fast latency or cost, or separate low vs medium comparison can be reported. When authorized on a disposable desktop, reset the fixtures between tasks, hold Terra, medium effort, streaming selection, permissions, data and goal fixed, verify returned tier for each call and discard mixed-tier comparisons. Compare low separately at a fixed tier. Include readiness charges separately. Report outcomes and cost across attempts per independently verified completion. There are no current live completions for a denominator, median or p95.
+
+## Workflow evidence and gaps
+
+| Workflow | Historical observation on earlier binary | Current build scope |
+|---|---|---|
+| Simple editor | Ask 7.056 s, 2 calls, 2,162 tokens, USD 0.002958 | No live instruction. Isolated EDIT path below. |
+| Explorer New Folder | 15.3 s, 3 calls, 4,681 tokens, USD 0.005845 | No live folder creation. Existing GUI accelerator and readback retained. |
+| Three applications, six actions | Full 29.810 s, 8 calls, 12,173 tokens, USD 0.015093. Ask 28.842 s, 8 calls, USD 0.015201 | Earlier estimates lack served-tier evidence. No matched new run. |
+| One grant and new window | Previous run required three image grants | Synthetic identities, two verified coordinator transitions and three decoded payloads. No live three-app trial. |
+| Drag | Cursor stills in older trials | Isolated native selection and renderer composite. No foreground drag through the final executable. |
+| Physical takeover | Unverified | Hook classification and cancellation tests only. No human intervention or hardware evidence. |
+| Delayed replies | Earlier interruption evidence | Loopback cancellation for buffered HTTP and SSE, pre-delivery stop and post-send revocation. No remote cancellation acknowledgment. |
+
+**Cursor and takeover.** The visual cursor animates on a separate thread with an 85 ms approach, overlaps pacing and waits for the verified hotspot before input. A switch indicates destination focus after activation. Keyboard and shortcut cues identify the focused control or caret. These operations do not depict a click. The overlay requests capture exclusion and stays click-through and non-activating. Targeted EDIT messages use a bounded preflighted drag path and release on completion or cleanup. The hook watches active visual jobs outside approval interactions and distinguishes Orbit's tagged keyboard injection from user and other input. Orbit mouse operations use targeted window messages. Windows still has one hardware pointer.
+
+[Isolated drag evidence](evidence/perf/isolated-drag.png) combines the test EDIT's WM_PRINTCLIENT image with the real GDI cursor renderer at checked hotspots. The off-input desktop was never switched to. Readback at (36,36), (163,36) and (290,36) returned 0, 13 and 28 selected characters. The overlay HWND was destroyed. The three-state composite provides no foreground recording. The fixture directly drives EDIT messages along the path, so full production target binding, mixed DPI, physical motion, immediate release and cleanup under intervention remain open.
+
+**Observation and revocation.** Full local permission alone does not grant external images. Desktop sampling requires a separate reviewed unmasked preview for the destination, with up to 15 observations, 48 MiB of raw preview data and 180 s per visual task. No idle producer. Only one provider request is in flight. Local change checks back off from 350 ms to 1.5 s and stop on a difference. The final exact pixel comparison runs after serialization at the delivery boundary. Proposals require renewed state and authorization checks. Rebinding requires a verified transition. Discovery filters inactive windows to unambiguous process names in the goal. Automatic follow is deliberately narrow, covering ordinary blank or goal-matching editors with fresh geometry masks, and the originally reviewed local browser origin on the same window and process instance. Other eligible windows need review. Protected or detected sensitive content blocks processing. Pixel-only secrets cannot be reliably classified by these checks.
+
+The independent loopback receiver parsed three canonical Responses JSON bodies and decoded the sole PNG in each. Pixel sentinels were 1, 2 and 3. Each successor entered the synthetic window catalog on a later iteration. Revoke after receiving frame three blocked capture, sampling, new image permission and proposal review. The late result was suppressed and the listener saw no fourth connection. A separate fence test stopped both transports before delivery. These tests cover the coordinator and transport with synthetic targets. Independent egress inspection of a running three-app session remains open.
+
+## Acceptance decision
+
+| Gate | Status on this source |
+|---|---|
+| G0 | PASS · locked archived baseline and current release build, formatting, Clippy, offline suites and targeted tests |
+| G1 | PARTIAL · isolated native setup and EDIT controls only. No standard-user launch and complete interactive suite |
+| G2 | BLOCKED · daily counter, approved spend and external data scope, no fresh live model comparison |
+| G3 | PARTIAL · isolated overlay, permissions and cancellation. No broad real sharing trial or human takeover. Voice unchanged |
+| G4 | BLOCKED · mixed displays, protected surfaces and elevated handoff need an authorized disposable environment |
+| G5 | BLOCKED · prerequisites and attended sustained trial outstanding |
+| G6 | DEFERRED · unsigned local preview, no distribution or release decision |
+
+---
+
 # Orbit Desktop v3 · GUI session · 24 December 2026
 
 **Local preview. Release decision withheld.** This report covers the working branch `orbit/gui-session-v3` based on `efb94db1d8b54e17224585187de1df8c64f78a9c`. The [matrix](V3_MATRIX.md) distinguishes earlier results from the current run.

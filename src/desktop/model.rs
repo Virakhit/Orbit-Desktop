@@ -30,9 +30,13 @@ pub fn selection(choice: Option<&Choice>) -> ProviderSelection {
 }
 
 pub fn encode(frame: &ScreenFrame) -> Fallible<ModelImage> {
+    let _encode = super::perf::span("PNG");
     let mut data = vec![];
     let mut encoder = png::Encoder::new(&mut data, frame.width, frame.height);
     encoder.set_color(png::ColorType::Rgb);
+    if frame.width.saturating_mul(frame.height) >= 512 * 512 {
+        encoder.set_filter(png::Filter::Up);
+    }
     let rgb: Vec<_> = frame
         .bytes
         .as_chunks::<4>()

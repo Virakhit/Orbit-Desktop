@@ -124,6 +124,13 @@ pub fn create(
             {
                 return Err("New folder rename selection or address not confirmed.");
             }
+            let cursor = super::marks::Cursor::typing(&now, &ui.stop, base)?;
+            cursor.pulse()?;
+            if now.read()? != original
+                || send(now.edit, 0xb0, 0, 0)? != original.encode_utf16().count() << 16
+            {
+                return Err(BAD);
+            }
             for code in name.encode_utf16() {
                 now.current(&ui.stop)?;
                 if interaction()? != base {
@@ -135,6 +142,7 @@ pub fn create(
             if now.read()? != name || interaction()? != base {
                 return Err(BAD);
             }
+            now.current(&ui.stop)?;
             let sent = unsafe {
                 PostMessageW(
                     Some(super::native::handle(now.edit)),

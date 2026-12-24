@@ -1,0 +1,37 @@
+HEAD b6d9c3d85aab6f6faa016f9487fb181e53c89adf
+Source manifest SHA256 7ba6d6223b8a30ec9b11fa617d2c64e7d6c0389169a30a411ac5fe27ef0878b2
+Release SHA256 299db00a9614be83e516b72a38aa6787c0341915c1de2d74ae3930b76f347947
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+PASS cargo fmt --all -- --check
+PASS cargo clippy --locked --offline --release --all-targets -j 3 -- -D warnings
+PASS cargo build --locked --offline --release -j 3
+PASS cargo test --locked --offline --release -j 3  (481 + 1 doctest, 13 ignored)
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+test result: ok. 123 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+targeted
+One grant, decoded PNG sentinels [1, 2, 3], no post-revoke admission or late result.
+test desktop::core_live::tests::three_frames_one_grant_then_revoke ... ok
+test desktop::services::binding_rotation_and_delivery_fence ... ok
+test desktop::services::tests::mock_cancel_in_flight ... ok
+test desktop::services::tests::mock_stream_cancel_in_flight ... ok
+test desktop::ui::product::glass::tests::native_setup_fields ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 1.15s
+
+quota
+test desktop::services::tests::desktop_meters_calls_without_a_request_quota ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 135 filtered out; finished in 0.00s
+
+Verified release contains the new quota disclosure and no references to the old tray selector, daily counter filename or quota rejection.

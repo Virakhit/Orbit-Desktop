@@ -305,7 +305,7 @@ unsafe fn title(h: HWND, dc: HDC, mut rect: RECT, color: COLORREF, center: bool)
     SetTextColor(dc, color);
     let flags = if center {
         DT_CENTER
-    } else if GetDlgCtrlID(h) == SERVICE {
+    } else if matches!(GetDlgCtrlID(h), SERVICE | PROCESSING | EFFORT) {
         rect.left += px(13);
         rect.right -= px(36);
         DT_LEFT
@@ -350,7 +350,16 @@ pub(super) unsafe fn button(d: &DRAWITEMSTRUCT) {
 }
 
 pub(super) unsafe fn style_selectors(w: HWND) -> Fallible<()> {
-    for id in [SERVICE, MODEL, ENV_SOURCE, VAULT_SOURCE, TEXT_ONLY, STREAM] {
+    for id in [
+        SERVICE,
+        MODEL,
+        ENV_SOURCE,
+        VAULT_SOURCE,
+        TEXT_ONLY,
+        STREAM,
+        PROCESSING,
+        EFFORT,
+    ] {
         if !SetWindowSubclass(control(w, id), Some(selector), 1, 0).as_bool() {
             return Err("Could not initialize the model selector.");
         }
@@ -489,7 +498,7 @@ unsafe extern "system" fn selector(
         return LRESULT(0);
     }
     panel(dc, r.right, r.bottom, x, y, Style::Field, focus);
-    if GetDlgCtrlID(h) == SERVICE {
+    if matches!(GetDlgCtrlID(h), SERVICE | PROCESSING | EFFORT) {
         title(
             h,
             dc,
@@ -523,7 +532,7 @@ mod tests {
     #[test]
     #[ignore = "Interactive Windows test of the native Setup surface with synthetic fields"]
     fn native_setup_fields() {
-        unsafe {
+        crate::desktop::interactive::isolated(|| unsafe {
             let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let instance = GetModuleHandleW(None).unwrap().into();
             register_test_class(instance);
@@ -564,7 +573,21 @@ mod tests {
             GetWindowRect(control(w, MODEL), &mut model).unwrap();
             GetWindowRect(control(w, FETCH), &mut fetch).unwrap();
             assert_eq!((model.top, model.bottom), (fetch.top, fetch.bottom));
-        }
+            assert!(!Config::read(w).choice.fast);
+            text(w, MODEL, "gpt-6.1-terra");
+            send(w, PROCESSING, CB_SETCURSEL, 1, 0);
+            assert!(Config::read(w).choice.fast);
+            assert!(!Config::read(w).choice.low);
+            send(w, EFFORT, CB_SETCURSEL, 1, 0);
+            assert!(Config::read(w).choice.low);
+            send(w, SERVICE, CB_SETCURSEL, 1, 0);
+            assert!(!Config::read(w).choice.fast);
+            let mut speed = RECT::default();
+            let mut status = RECT::default();
+            GetWindowRect(control(w, PROCESSING), &mut speed).unwrap();
+            GetWindowRect(control(w, STATUS), &mut status).unwrap();
+            assert!(speed.bottom <= status.top);
+        })
     }
 
     #[test]

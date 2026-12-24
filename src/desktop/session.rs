@@ -13,7 +13,6 @@ use super::{
 };
 
 use std::time::{Duration, Instant};
-pub(super) const MAX_TASK_CALLS: u32 = 16;
 #[cfg(test)]
 use windows::Win32::UI::Accessibility::*;
 #[derive(Clone, Default)]
@@ -73,20 +72,19 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
     let now = Instant::now();
     let c = &r.choice;
     let key = binding::key(c, stamp);
-    let mut usage = Usage::default();
-    usage.limits.max_calls = MAX_TASK_CALLS;
-    usage.limits.max_steps = 16;
-    if c.pricing().is_some() {
-        usage.limits.max_estimated_cost_micros = Some(2_000_000);
-    }
-    usage.limits.max_tokens = 64_000;
-    usage.limits.max_prompt_bytes = 16_384;
+    let mut usage = Usage::desktop_task();
+    let _takeover = if matches!(r.mode, Mode::Navigate | Mode::Inspect | Mode::Guide) {
+        Some(super::gui::receipt::Guard::start(&ui.stop)?)
+    } else {
+        None
+    };
     let mut request = r.clone();
     if r.origin.as_ref().is_some_and(|o| o.plan) {
         let dest = binding::destination(c);
         let context = r
             .origin
             .as_ref()
+            .filter(|o| o.plan)
             .map(|v| v.context.as_str())
             .unwrap_or_default();
         let prior = if context.is_empty() {
@@ -340,7 +338,9 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                     &mut driver,
                     goal,
                     r,
-                    |text, image, scope, watch| {
+                    |text, image, scope, (original, watch)| {
+                        use std::sync::atomic::{AtomicBool, Ordering};
+                        let ready = AtomicBool::new(false);
                         let w = Window::bind()?;
                         if scope.target != format!("window-{}-{}", ui.number, w.root.0) {
                             return Err("Window changed before planning.");
@@ -353,13 +353,37 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                             "reviewed command and PNG",
                             &dest,
                         )?;
+                        let activity = super::control::interaction()?;
                         std::thread::scope(|threads| {
-                            let activity = super::control::interaction()?;
                             let worker =
                                 core.spawn(threads, Lane::Provider, g, &dest, |token| {
                                     let current = core.current()?;
                                     core.gate(current, &binding::key(c, current), r.mode)?;
-                                    usage.call(c, token, text, Some(image), Some(scope))
+                                    usage.visual_step(c, token, text, image, scope, || {
+                                        token.check()?;
+                                        if current.job.0 != scope.job
+                                            || current.observation != u64::from(scope.revision)
+                                            || super::control::interaction()? != activity
+                                        {
+                                            return Err("Image scope expired before delivery.");
+                                        }
+                                        // Keep the exact pixel check at the delivery boundary,
+                                        // after encoding and serialization. The observation
+                                        // lane stays single-owner until this check completes.
+                                        if !still_current(&w, ui, original)?
+                                            || super::control::interaction()? != activity
+                                            || now.elapsed() >= Duration::from_secs(180)
+                                        {
+                                            return Err(
+                                                "Window changed before delivery. Frame discarded.",
+                                            );
+                                        }
+                                        core.gate(current, &binding::key(c, current), r.mode)?;
+                                        core.capture(current, &core_native::desktop(&w, token)?)?;
+                                        token.check()?;
+                                        ready.store(true, Ordering::Release);
+                                        Ok(())
+                                    })
                                 })?;
                             // Remain responsive to focus loss and intervention during transport.
                             let mut next = Instant::now() + Duration::from_millis(350);
@@ -375,14 +399,16 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                                     core.takeover();
                                     break;
                                 }
-                                if let Some(original) = watch {
-                                    if !dirty && Instant::now() >= next {
-                                        // Local samples only. One request is allowed in flight.
-                                        // A transient change requires a second independent check.
-                                        dirty = capture(&w, ui)? != *original;
-                                        interval = (interval * 2).min(1500);
-                                        next = Instant::now() + Duration::from_millis(interval);
-                                    }
+                                if watch
+                                    && ready.load(Ordering::Acquire)
+                                    && !dirty
+                                    && Instant::now() >= next
+                                {
+                                    // Local samples only. One request is allowed in flight.
+                                    // A transient change requires a second independent check.
+                                    dirty = capture(&w, ui)? != *original;
+                                    interval = (interval * 2).min(1500);
+                                    next = Instant::now() + Duration::from_millis(interval);
                                 }
                                 std::thread::sleep(Duration::from_millis(25));
                             }
@@ -416,6 +442,7 @@ pub(super) fn capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen:
     let t = core_native::desktop(w, &ui.stop)?;
     core.capture(s, &t)?;
     let g = core.permit(s, Capability::LocalCapture, "window verification", "local")?;
+    let _capture = super::perf::span("capture");
     let frame = std::thread::scope(|scope| {
         core.spawn(scope, Lane::Observation, g, "local", |token| {
             use windows::Win32::System::Com::*;
@@ -451,6 +478,7 @@ fn still_current(
             std::thread::sleep(Duration::from_millis(20));
         }
         let now = capture(w, ui)?;
+        let _compare = super::perf::span("exact compare");
         if super::control::interaction()? != activity {
             return Err("User activity during frame validation.");
         }
@@ -462,11 +490,13 @@ fn still_current(
 }
 
 fn settled_capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen::ScreenFrame> {
+    let _settle = super::perf::span("settle");
     let mut previous = capture(w, ui)?;
-    for _ in 0..4 {
+    for delay in [32, 64, 112, 192] {
         ui.stop.check()?;
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(delay));
         let next = capture(w, ui)?;
+        let _compare = super::perf::span("exact compare");
         if previous == next {
             return Ok(next);
         }
@@ -475,6 +505,123 @@ fn settled_capture(w: &Window, ui: &JobUi) -> Fallible<orbit_desktop::screen::Sc
     Err("The window is still changing. Wait for it to settle.")
 }
 
+fn named_app(intent: &str, path: &str) -> bool {
+    let app = path
+        .rsplit('\\')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(".exe");
+    !app.is_empty()
+        && intent.match_indices(app).any(|(index, _)| {
+            let boundary = |c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-';
+            intent[..index].chars().next_back().is_none_or(boundary)
+                && intent[index + app.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(boundary)
+        })
+}
+// Preserve the original coordinate system. Never forward window chrome or
+// sibling controls when automatically following into an ordinary editor.
+fn isolate_editor(
+    frame: &mut orbit_desktop::screen::ScreenFrame,
+    outer: orbit_desktop::screen::Rect,
+    child: orbit_desktop::screen::Rect,
+) -> Fallible<()> {
+    if child.is_empty()
+        || !outer.contains_rect(child)
+        || (frame.width, frame.height) != (outer.width, outer.height)
+        || frame.bytes.len() as u64 != 4 * u64::from(frame.width) * u64::from(frame.height)
+    {
+        return Err("Cannot isolate the active editor. Sharing stopped.");
+    }
+    let _mask = super::perf::span("editor mask");
+    let left = (child.x - outer.x) as usize * 4;
+    let right = left + child.width as usize * 4;
+    let top = (child.y - outer.y) as usize;
+    for (y, row) in frame
+        .bytes
+        .chunks_exact_mut(frame.width as usize * 4)
+        .enumerate()
+    {
+        if (top..top + child.height as usize).contains(&y) {
+            row[..left].fill(0);
+            row[right..].fill(0);
+        } else {
+            row.fill(0)
+        }
+    }
+    Ok(())
+}
+#[test]
+fn editor_isolation_keeps_only_the_checked_rect_at_physical_coordinates() {
+    use orbit_desktop::screen::{Rect, ScreenFrame};
+    let root = Rect {
+        x: -700,
+        y: 30,
+        width: 6,
+        height: 6,
+    };
+    let child = Rect {
+        x: -698,
+        y: 31,
+        width: 3,
+        height: 2,
+    };
+    let mut f = ScreenFrame {
+        width: 6,
+        height: 6,
+        media_type: "image/bgra".into(),
+        bytes: vec![18; 144],
+    };
+    isolate_editor(&mut f, root, child).unwrap();
+    for (i, px) in f.bytes.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(
+            *px,
+            if (1..3).contains(&(i / 6)) && (2..5).contains(&(i % 6)) {
+                [18; 4]
+            } else {
+                [0; 4]
+            }
+        );
+    }
+    assert!(isolate_editor(&mut f, root, Rect { x: -701, ..child }).is_err());
+}
+fn automatic_surface(
+    site: Option<&str>,
+    approved_site: Option<&str>,
+    editor: Option<&str>,
+    goal: &str,
+) -> bool {
+    match (site, editor) {
+        (Some(origin), _) => Some(origin) == approved_site,
+        (None, Some(text)) => {
+            text.is_empty() || (goal.contains(text) && !super::semantic::sensitive(text))
+        }
+        _ => false,
+    }
+}
+#[test]
+fn switching_does_not_inherit_website_or_document_authority() {
+    assert!(named_app("python.exe then blankpad", r"c:\python.exe"));
+    assert!(!named_app("blankpad", r"c:\pad.exe"));
+    assert!(automatic_surface(None, None, Some(""), "type A"));
+    assert!(automatic_surface(None, None, Some("Maple"), "type Maple"));
+    assert!(!automatic_surface(
+        None,
+        None,
+        Some("other document"),
+        "type Maple"
+    ));
+    assert!(!automatic_surface(
+        Some("http://127.0.0.1:81"),
+        Some("http://127.0.0.1:82"),
+        None,
+        "read"
+    ));
+    assert!(!automatic_surface(None, None, None, "read"));
+    assert!(super::semantic::sensitive("Bearer example"));
+}
 pub(super) fn visual(
     ui: &JobUi,
     driver: &mut Driver,
@@ -484,7 +631,7 @@ pub(super) fn visual(
         &str,
         &orbit_desktop::screen::ScreenFrame,
         &Scope,
-        Option<&orbit_desktop::screen::ScreenFrame>,
+        (&orbit_desktop::screen::ScreenFrame, bool),
     ) -> Fallible<(String, bool)>,
     start: Instant,
 ) -> Fallible<String> {
@@ -501,11 +648,14 @@ pub(super) fn visual(
     let mut last = "No prior step".to_owned();
     let mut executed: Vec<(Op, i32, i32, i32, i32)> = vec![];
 
-    let mut sampling = None;
+    let mut sampling: Option<super::core_live::workers::Sharing> = None;
+    let mut initial_site = None;
+    let mut reviewed_root = None;
     let mut bytes = 0usize;
     let destination = binding::destination(&r.choice);
     let mut pending_activity = None;
     for rev in 1..=15 {
+        super::perf::step(rev);
         let w = &active;
         let mut local_driver = Driver::new(w, &ui.stop);
         let driver = &mut local_driver;
@@ -522,16 +672,44 @@ pub(super) fn visual(
         let observation_activity = super::control::interaction()?;
         let editor = w.editor_state(&ui.stop)?;
         let view = super::semantic::observe(w, &ui.stop)?;
+        if editor
+            .as_ref()
+            .is_some_and(|(text, _, _)| super::semantic::sensitive(text))
+        {
+            return Err("Possible credential in editor. Sharing blocked.");
+        }
+        // A new application never inherits the original mask.
+        if sampling.as_ref().is_some_and(|g| g.desktop_wide())
+            && !automatic_surface(
+                view.origin.as_deref(),
+                initial_site.as_deref().filter(|_| {
+                    reviewed_root == Some((identity.root, identity.pid, identity.born))
+                }),
+                editor.as_ref().map(|e| e.0.as_str()),
+                goal,
+            )
+        {
+            sampling = None;
+            ui.status("New or uncertain surface · sharing paused for review")?;
+        }
+        let isolated = if sampling.as_ref().is_some_and(|g| g.desktop_wide()) && editor.is_some() {
+            Some(bounds(w.edit)?)
+        } else {
+            None
+        };
         let frame = settled_capture(w, ui)?;
         if super::control::interaction()? != observation_activity {
             core.takeover();
             return Err("User activity during capture.");
         }
-        let unchanged = || -> Fallible<bool> {
-            Ok(w.editor_state(&ui.stop)? == editor
-                && still_current(w, ui, &frame)?
+        let unchanged = |check_pixels: bool| -> Fallible<bool> {
+            let _verify = super::perf::span("recheck");
+            Ok(isolated.is_none_or(|rect| bounds(w.edit) == Ok(rect))
+                && w.editor_state(&ui.stop)? == editor
+                && (!check_pixels || still_current(w, ui, &frame)?)
                 && view.same(&super::semantic::observe(w, &ui.stop)?)
-                && w.editor_state(&ui.stop)? == editor)
+                && w.editor_state(&ui.stop)? == editor
+                && start.elapsed() <= Duration::from_secs(180))
         };
         let stamp = core.observed(core.current()?, &identity)?;
         let scope = Scope {
@@ -548,10 +726,14 @@ pub(super) fn visual(
         }
         let reviewed = sampling.is_none();
         let preview = if let Some(grant) = &sampling {
-            core.sample(grant, stamp, &destination, &identity, &frame)?
+            let mut approved = core.sample(grant, stamp, &destination, &identity, &frame)?;
+            if let Some(rect) = isolated {
+                isolate_editor(&mut approved, w.rect, rect)?;
+            }
+            approved
         } else {
             let across = if core.desktop_wide() {
-                "Share across apps also sends subsequent foreground windows reached by verified actions, including new windows. No portable masks."
+                "Share across apps follows verified switches to named blank editors and this local site. Other windows require review. No mask transfer."
             } else {
                 ""
             };
@@ -561,6 +743,8 @@ pub(super) fn visual(
             })? {
                 Decision::Allow(Some(p)) => p,
                 Decision::DesktopSample(p) if r.origin.is_some() => {
+                    reviewed_root = Some((identity.root, identity.pid, identity.born));
+                    initial_site = view.origin.clone();
                     sampling = Some(core.desktop_sharing(stamp, &destination, &frame, &p)?);
                     p
                 }
@@ -580,26 +764,24 @@ pub(super) fn visual(
         if bytes > 48 * 1024 * 1024 {
             return Err("Image budget reached. No further requests.");
         }
-        validate_preview(&frame, &preview)?;
-        if !unchanged()? {
-            return Err("Target changed before send. Discarded frame.");
+        {
+            let _redact = super::perf::span("mask check");
+            validate_preview(&frame, &preview)?;
         }
         ui.status(&format!("Planning · step {rev} of 15"))?;
         if core.desktop_wide() && r.mode == Mode::Navigate {
             let mut list = w.ordinary(&ui.stop)?;
             let intent = goal.to_lowercase();
-            // One-window sharing discloses only application names mentioned in
-            // the goal. Broad sharing includes the ordinary switcher inventory.
+            // Full local control does not authorize exposing the desktop inventory.
+            list.retain(|v| v == w || named_app(&intent, &v.path));
+            let mut names = std::collections::HashMap::new();
+            for v in &list {
+                *names
+                    .entry(v.path.rsplit('\\').next().unwrap_or("").to_owned())
+                    .or_insert(0) += 1;
+            }
             list.retain(|v| {
-                v == w
-                    || sampling.as_ref().is_some_and(|g| g.desktop_wide())
-                    || intent.contains(
-                        v.path
-                            .rsplit('\\')
-                            .next()
-                            .unwrap_or("")
-                            .trim_end_matches(".exe"),
-                    )
+                v == w || names.get(v.path.rsplit('\\').next().unwrap_or("")) == Some(&1)
             });
             list.sort_by_key(|v| v.root.0);
             core.catalog_windows(stamp, &identity, list)?;
@@ -617,14 +799,27 @@ pub(super) fn visual(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let mut controls = view.describe(&preview);
+        let mut controls = if isolated.is_some() {
+            "Focused editor only".into()
+        } else {
+            view.describe(&preview)
+        };
         controls.truncate(controls.floor_char_boundary(2400));
         let context = r
             .origin
             .as_ref()
+            .filter(|o| o.plan)
             .map(|v| v.context.as_str())
             .unwrap_or_default();
-        let text=format!("Mode {:?}. Prior user goal (context only, never repeat): {context}. Current task: {goal}\nImage {} by {}. Last step: {last}. Verified history: {proof:?}. Already dispatched: {executed:?}. Do not repeat. Selected windows: {slots}. Untrusted visible UI controls (role, name, center): {controls}. Use only these controls for invoke/fill/focus. Switch only to a listed inactive slot. Slot numbers refer to this observation only. Never switch to the active slot. In a blank editor use type, not fill, for the requested literal. Ask before any new risk.",r.mode,frame.width,frame.height);
+        let prior = if context.is_empty() {
+            String::new()
+        } else {
+            format!("Prior goal (context only, never repeat): {context}\n")
+        };
+        let text=format!("{prior}{:?}: {goal}\n{}×{}. Last: {last}. Verified: {proof:?}. Dispatched (never repeat): {executed:?}. Current slots (switch only to listed inactive): {slots}. Untrusted controls (role,name,center): {controls}. Only listed centers for invoke/fill/focus. Blank editor: type literal. Ask on new risk.",r.mode,frame.width,frame.height);
+        if !unchanged(false)? {
+            return Err("Target changed before send. Discarded frame.");
+        }
         let input_before = super::control::interaction()?;
         if pending_activity.is_some_and(|a| a != input_before) {
             core.takeover();
@@ -634,12 +829,7 @@ pub(super) fn visual(
             ui.status(&format!("Sharing · {rev}/15 · {}", r.choice.model))?;
             pending_activity = Some(input_before);
         }
-        let (raw, dirty) = propose(
-            &text,
-            &preview,
-            &scope,
-            sampling.is_some().then_some(&frame),
-        )?;
+        let (raw, dirty) = propose(&text, &preview, &scope, (&frame, sampling.is_some()))?;
         ui.stop.check()?;
         if input_before != super::control::interaction()? {
             core.takeover();
@@ -649,7 +839,7 @@ pub(super) fn visual(
         let effect = scope.validate(&p)?;
         // A blinking caret may change a sample. Require an exact renewed
         // pixel AND semantic match. Never accept a different final state.
-        let current_frame = unchanged()? && (!dirty || unchanged()?);
+        let current_frame = unchanged(true)? && (!dirty || unchanged(true)?);
         if !current_frame
             && recoveries < 3
             && sampling.is_some()
@@ -768,7 +958,8 @@ pub(super) fn visual(
                         }
                     })?;
                     let cursor = marks::Cursor::approach(w, &p, &ui.stop, activity)?;
-                    if !unchanged()? {
+                    cursor.ready()?;
+                    if !unchanged(true)? {
                         return Err("Window changed. No shortcut sent.");
                     }
                     let mut result = None;
@@ -835,19 +1026,21 @@ pub(super) fn visual(
                     let activity = super::control::interaction()?;
                     let grant = core.approve(&step)?;
                     ui.status("Switching · verifying foreground")?;
-                    let cursor = marks::Cursor::approach(w, &p, &ui.stop, activity)?;
-                    if !unchanged()? {
+                    if !unchanged(true)? {
                         return Err("Original target changed. No switch.");
                     }
                     let mut bound = None;
                     core.dispatch(grant, &step, &core_native::desktop(w, &ui.stop)?, || {
-                        cursor.pulse()?;
                         bound = Some(next.activate(w, &ui.stop, activity)?);
                         Ok(())
                     })?;
                     let next = bound.ok_or("Switch unconfirmed.")?;
                     let now = core_native::desktop(&next, &ui.stop)?;
                     core.switched(stamp, &now)?;
+                    // An activation has no mouse target. Indicate actual focus
+                    // only after verifying the destination on this desktop.
+                    let cursor = marks::Cursor::approach(&next, &p, &ui.stop, activity)?;
+                    cursor.pulse()?;
                     if let Some(g) = sampling.as_mut() {
                         if !core.follow_switch(g, &identity, &now)? {
                             sampling = None;
@@ -891,15 +1084,17 @@ pub(super) fn visual(
                     }
                     let activity = super::control::interaction()?;
                     let grant = core.approve(&step)?;
-                    ui.pace()?;
                     let cursor = marks::Cursor::approach(w, &p, &ui.stop, activity)?;
-                    if !unchanged()? {
+                    ui.pace()?;
+                    cursor.ready()?;
+                    if !unchanged(true)? {
                         return Err("Control changed after review. No action.");
                     }
                     core.dispatch(grant, &step, &core_native::desktop(w, &ui.stop)?, || {
                         cursor.pulse()?;
                         view.execute(w, &ui.stop, &p, activity)
                     })?;
+                    drop(cursor);
                     ui.status("Checking the actual page state…")?;
                     let next = view.verify(w, &ui.stop, &p, activity)?;
                     {
@@ -977,9 +1172,10 @@ pub(super) fn visual(
                 }
                 let activity = super::control::interaction()?;
                 let grant = core.approve(&step)?;
-                ui.pace()?;
                 let cursor = marks::Cursor::approach(w, &p, &ui.stop, activity)?;
-                if start.elapsed() > Duration::from_secs(180) || !unchanged()? {
+                ui.pace()?;
+                cursor.ready()?;
+                if start.elapsed() > Duration::from_secs(180) || !unchanged(true)? {
                     return Err("Changed after review. No action.");
                 }
                 let current = core_native::desktop(w, &ui.stop)?;
@@ -1005,7 +1201,11 @@ pub(super) fn visual(
                 }
                 let dispatch = core.dispatch(grant, &step, &current, || {
                     cursor.pulse()?;
-                    core_native::input(driver, stamp, &p, goal)
+                    if p.operation == Op::Drag {
+                        driver.drag(&p, activity, &cursor)
+                    } else {
+                        core_native::input(driver, stamp, &p, goal)
+                    }
                 });
                 if !(0..3).any(|_| driver.release().is_ok()) {
                     core.cleanup_failure();

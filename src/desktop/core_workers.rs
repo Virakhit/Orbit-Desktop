@@ -362,7 +362,11 @@ impl SessionCoordinator {
                 issued: g.permit.issued,
             };
             Self::validate(a, &renewed, Lane::Provider, destination)?;
-            if a.target.as_ref() != Some(current) {
+            if a.target.as_ref() != Some(current)
+                || a.observation.is_none()
+                || a.uncertain
+                || (g.desktop && !i.access.desktop)
+            {
                 return Err(STALE);
             }
             a.token.clone()
@@ -375,6 +379,7 @@ impl SessionCoordinator {
         {
             return Err(STALE);
         }
+        let _mask = crate::desktop::perf::span("mask");
         let mut masked = frame.clone();
         for (p, hide) in masked.bytes.as_chunks_mut::<4>().0.iter_mut().zip(&g.mask) {
             if *hide {

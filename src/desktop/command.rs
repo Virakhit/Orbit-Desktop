@@ -241,8 +241,32 @@ pub fn literal(goal: &str) -> Option<&str> {
     }
     (safe_text(value) && value.len() <= 512 && !value.contains('\r')).then_some(value)
 }
-/// Only local session controls and conservative safety refusals skip intent planning.
-pub fn needs_plan(intent: Intent, _goal: &str) -> bool {
+/// Only clear, affirmative imperatives use the first authorized visual
+/// proposal as their plan. Ambiguous verbs and questions stay text-first.
+pub fn needs_plan(intent: Intent, goal: &str) -> bool {
+    let lower = goal.trim().to_lowercase();
+    let head = lower.strip_prefix("please ").unwrap_or(&lower);
+    if intent == Intent::Act
+        && !head.contains('?')
+        && check_local_intent(goal).is_ok()
+        && [
+            "click ",
+            "drag ",
+            "scroll ",
+            "type ",
+            "type:",
+            "write ",
+            "write:",
+            "คลิก",
+            "เลื่อน",
+            "พิมพ์",
+            "ช่วยพิมพ์",
+        ]
+        .iter()
+        .any(|prefix| head.starts_with(prefix))
+    {
+        return false;
+    }
     matches!(
         intent,
         Intent::Answer | Intent::Act | Intent::Inspect | Intent::Guide | Intent::Display
@@ -338,18 +362,20 @@ pub fn edit_loop(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
         }
         core.review(&step)?;
         let one = core.approve(&step)?;
+        let cursor = super::marks::Cursor::approach(w, &p, &ui.stop, activity)?;
         ui.pace()?;
+        cursor.ready()?;
         ui.status(&format!("Checking editor · step {n}"))?;
         let current = core_native::desktop(w, &ui.stop)?;
         if interaction()? != activity || issued.elapsed() >= Duration::from_secs(60) {
             core.takeover();
             return Err("User activity or expired edit. Check the document.");
         }
-        let cursor = super::marks::Cursor::approach(w, &p, &ui.stop, activity)?;
         core.dispatch(one, &step, &current, || {
             cursor.pulse()?;
             d.append_verified(&prefix, &p.text, activity)
         })?;
+        let _verify = super::perf::span("verify");
         prefix.push_str(&p.text);
         w.current(&ui.stop)?;
         if w.read()? != prefix {
@@ -368,6 +394,21 @@ pub fn edit_loop(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_first_observation_only_for_explicit_actions() {
+        for goal in ["click Details then fill Title", "type: spring", "พิมพ์: สวัสดี"]
+        {
+            assert!(!needs_plan(route(goal), goal))
+        }
+        for goal in [
+            "can I click this?",
+            "what is visible",
+            "type this?",
+            "click or scroll",
+        ] {
+            assert!(needs_plan(route(goal), goal) || mode(route(goal)).is_err())
+        }
+    }
     #[test]
     fn intent_is_not_authority() {
         for s in [

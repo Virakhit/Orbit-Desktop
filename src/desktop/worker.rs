@@ -44,6 +44,7 @@ pub struct JobUi {
 }
 impl JobUi {
     pub(super) fn pace(&self) -> Fallible<()> {
+        let _time = super::perf::span("pacing");
         let delay = super::ui::action_speed().delay_ms();
         if self.request.origin.is_none() {
             self.status(&format!(
@@ -73,6 +74,8 @@ impl JobUi {
         preview: Option<ScreenFrame>,
         target: Option<&Target>,
     ) -> Fallible<Decision> {
+        let _pause = super::gui::receipt::approval();
+        let _wait = super::perf::span("approval");
         let started = Instant::now();
         let (reply, rx) = channel();
         self.tell(Message::Ask {
@@ -525,6 +528,11 @@ pub fn work(mut ui: JobUi, mut command: String) -> Outcome {
         },
     };
     if !success {
+        if core.snapshot().1 == super::core_live::State::UserTakeover {
+            outcome
+                .text
+                .insert_str(0, "Interrupted · user took control. ");
+        }
         let prior = core.prior_effects();
         if !prior.is_empty() {
             outcome.text.push_str("\r\n");

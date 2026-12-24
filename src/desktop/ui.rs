@@ -533,6 +533,8 @@ impl Ui {
     }
     fn choice(&self) -> Choice {
         Choice {
+            fast: false,
+            low: false,
             service: self.service(),
             model: self.get(MODEL).trim().to_string(),
         }
@@ -2453,6 +2455,8 @@ unsafe fn app() -> Fallible<()> {
     ui.msg(POINTER, BM_SETCHECK, 1, 0);
     ui.text(USAGE, "Usage & cost unknown until reported in result");
     let saved = Choice::load().unwrap_or(Choice {
+        fast: false,
+        low: false,
         service: Service::OpenAI,
         model: String::new(),
     });

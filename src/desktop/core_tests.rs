@@ -866,3 +866,171 @@ fn continuous_voice_interrupts_old_proposal_and_cannot_resume_after_stop() {
     c.interrupt_voice_turn(s);
     assert_eq!(c.current().unwrap(), next);
 }
+
+#[test]
+#[ignore = "Loopback-only independent frame receiver, synthetic windows"]
+fn three_frames_one_grant_then_revoke() {
+    use crate::desktop::agent::Scope;
+    use crate::desktop::{agent::Op, control::Window, services};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::{
+        io::{BufRead, BufReader, Cursor, Read, Write},
+        net::TcpListener,
+    };
+    let c = SessionCoordinator::new();
+    c.grant_desktop().unwrap();
+    let mut active = target();
+    let mut s = c.begin(JobId(98), StopToken::default()).unwrap();
+    c.bind(s, active.clone(), Route::Desktop(Mode::Navigate))
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut sharing = None;
+    let mut signals = Vec::new();
+    for i in 1..=3u8 {
+        s = c.observed(s, &active).unwrap();
+        let frame = ScreenFrame {
+            width: 640,
+            height: 480,
+            media_type: "image/bgra".into(),
+            bytes: vec![i; 640 * 480 * 4],
+        };
+        if i == 1 {
+            sharing = Some(c.desktop_sharing(s, &url, &frame, &frame).unwrap());
+        }
+        let grant = sharing.as_mut().unwrap();
+        let approved = c.sample(grant, s, &url, &active, &frame).unwrap();
+        let png = crate::desktop::model::encode(&approved).unwrap();
+        let observation = Scope {
+            job: 98,
+            revision: s.observation as _,
+            width: 640,
+            height: 480,
+            target: format!("window-98-{}", active.root.0),
+            mode: Mode::Navigate,
+        };
+        let body = services::payload(
+            &services::Choice {
+                model: "gpt-6.1-terra".into(),
+                ..Default::default()
+            },
+            "Synthetic fixture",
+            Some(&STANDARD.encode(&png.bytes)),
+            Some(observation.schema()),
+        )
+        .unwrap();
+        let mut next = active.clone();
+        next.root.0 += 10;
+        next.focus.0 += 10;
+        next.pid += 1;
+        next.born += 1;
+        // Each subsequent target is first discovered on its own iteration.
+        c.catalog_windows(
+            s,
+            &active,
+            vec![Window::fixture(&active), Window::fixture(&next)],
+        )
+        .unwrap();
+        let proposal = StepProposal {
+            stamp: s,
+            target: active.clone(),
+            action: Action::Desktop(Step {
+                version: 1,
+                job: 98,
+                observation: s.observation as _,
+                target: format!("window-98-{}", active.root.0),
+                operation: Op::Switch,
+                x: 1,
+                y: 0,
+                end_x: 0,
+                end_y: 0,
+                text: String::new(),
+                precondition: "current".into(),
+                evidence: "changed".into(),
+            }),
+        };
+        let g = c
+            .permit(s, Capability::RemoteImage, "synthetic PNG", &url)
+            .unwrap();
+        std::thread::scope(|scope| {
+            let h = c
+                .spawn(scope, Lane::Provider, g, &url, |token| {
+                    services::request(token, |client| {
+                        c.capture(s, &active)?;
+                        Ok(client
+                            .post(&url)
+                            .header("Content-Type", "application/json")
+                            .body(serde_json::to_vec(&body).unwrap()))
+                    })
+                })
+                .unwrap();
+            let (conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(conn);
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(size) = line.to_lowercase().strip_prefix("content-length: ") {
+                    len = size.trim().parse::<usize>().unwrap();
+                }
+            }
+            assert!((1..1_000_000).contains(&len));
+            let mut bytes = vec![0; len];
+            reader.read_exact(&mut bytes).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request["service_tier"], "default");
+            assert_eq!(request["input"].as_array().unwrap().len(), 1);
+            let content = request["input"][0]["content"].as_array().unwrap();
+            assert_eq!(content.len(), 2);
+            assert_eq!(content[1]["type"], "input_image");
+            let image = content[1]["image_url"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("data:image/png;base64,")
+                .unwrap();
+            let mut decoder = png::Decoder::new(Cursor::new(STANDARD.decode(image).unwrap()))
+                .read_info()
+                .unwrap();
+            let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+            decoder.next_frame(&mut pixels).unwrap();
+            assert!(pixels.iter().all(|p| *p == i));
+            signals.push(i);
+            if i == 3 {
+                c.revoke();
+                assert!(c.capture(s, &active).is_err());
+                assert!(c.sample(grant, s, &url, &active, &frame).is_err());
+                assert!(c
+                    .permit(s, Capability::RemoteImage, "post revoke", &url)
+                    .is_err());
+                assert!(c.review(&proposal).is_err());
+            }
+            let _ = reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            assert_eq!(h.join().unwrap().is_ok(), i != 3);
+        });
+        if i < 3 {
+            c.review(&proposal).unwrap();
+            c.dispatch(c.approve(&proposal).unwrap(), &proposal, &active, || Ok(()))
+                .unwrap();
+            c.switched(s, &next).unwrap();
+            assert!(c.follow_switch(grant, &active, &next).unwrap());
+            active = next;
+            s = c.current().unwrap();
+        }
+    }
+    assert_eq!(signals, [1, 2, 3]);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(c.finish(true, false));
+    eprintln!(
+        "One grant, decoded PNG sentinels {signals:?}, no post-revoke admission or late result."
+    );
+}

@@ -25,7 +25,7 @@ pub(super) mod provider;
 #[path = "core_tests.rs"]
 mod tests;
 #[path = "core_workers.rs"]
-mod workers;
+pub(super) mod workers;
 pub(super) use workers::validate_preview;
 
 const STALE: &str =
@@ -275,6 +275,8 @@ impl SessionCoordinator {
         i.stream = None;
         i.events.clear();
         i.state = State::Idle;
+        drop(i);
+        super::services::reset_transport();
         Ok(())
     }
     pub fn select_windows(&self, windows: Vec<super::control::Window>, full: bool) -> Fallible<()> {
@@ -854,7 +856,10 @@ impl SessionCoordinator {
             token
         };
         token.check()?;
-        action()?;
+        {
+            let _time = super::perf::span("action");
+            action()?;
+        }
         self.phase(p.stamp, State::Verifying)
     }
     pub(super) fn verified(&self, s: Stamp) -> Fallible<()> {
@@ -885,7 +890,7 @@ impl SessionCoordinator {
             ));
         }
         if a.sent {
-            report.push_str("A request may have reached the selected destination. Check usage before retrying. ");
+            report.push_str("A request may have reached the selected destination and incurred a charge. Check usage before retrying. ");
         }
         report
     }

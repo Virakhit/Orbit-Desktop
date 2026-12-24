@@ -17,10 +17,9 @@ use windows::{
 const FAILED: &str =
     "Unexpected foreground or user intervention. Verify any partial action. No retry.";
 
-// Only during the fixed shortcut batch. Windows may stamp the injected
-// input with a different tick. Detect intervening human input without
-// inspecting keys, text or coordinates, and always forward every event.
-mod receipt {
+// One job watcher plus a short receipt for a tagged shortcut batch.
+// Hooks never suppress input. Approval UI suspends only the job watcher.
+pub(super) mod receipt {
     use super::*;
     use std::{cell::Cell, sync::mpsc, thread};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -28,20 +27,115 @@ mod receipt {
         static OURS:Cell<usize>=const{Cell::new(0)};
         static TAG:Cell<usize>=const{Cell::new(0)};
     }
+    use orbit_desktop::runtime::StopToken;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    thread_local! {
+        // Hook thread only. No key codes, coordinates or text are retained.
+        static WATCH:std::cell::RefCell<Option<(StopToken,Arc<AtomicBool>)>>=const{std::cell::RefCell::new(None)};
+        // Job owner only. Approval responses are expected interactions.
+        static OWNER:std::cell::RefCell<Option<Arc<AtomicBool>>>=const{std::cell::RefCell::new(None)};
+        static ENTER_HELD:Cell<bool>=const{Cell::new(false)};
+    }
+    pub struct Approval(Option<Arc<AtomicBool>>);
+    impl Drop for Approval {
+        fn drop(&mut self) {
+            if let Some(flag) = &self.0 {
+                flag.store(false, Ordering::Release)
+            }
+        }
+    }
+    pub fn approval() -> Approval {
+        let flag = OWNER.with_borrow(Clone::clone);
+        if let Some(f) = &flag {
+            f.store(true, Ordering::Release)
+        }
+        Approval(flag)
+    }
+    fn own(injected: bool, extra: usize, tag: usize) -> bool {
+        injected && tag != 0 && extra == tag
+    }
+    fn foreign() {
+        WATCH.with_borrow(|watch| {
+            if let Some((token, paused)) = watch {
+                if paused.load(Ordering::Acquire) {
+                    return;
+                }
+                token.request_stop();
+            }
+            FOREIGN.set(true)
+        })
+    }
+    pub fn tag(seed: u32) -> usize {
+        if TAG.get() != 0 {
+            return TAG.get();
+        }
+        (std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), seed)
+            as usize)
+            .max(1)
+    }
+    pub struct Guard(Option<Monitor>);
+    impl Guard {
+        pub fn start(stop: &StopToken) -> Fallible<Self> {
+            let paused = Arc::new(AtomicBool::new(false));
+            let tag = tag(interaction()?);
+            let monitor = Monitor::watch(tag, Some((stop.clone(), paused.clone())))?;
+            OWNER.replace(Some(paused));
+            TAG.set(tag);
+            Ok(Self(Some(monitor)))
+        }
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            OWNER.take();
+            TAG.set(0);
+            if let Some(mut monitor) = self.0.take() {
+                let _ = monitor.end.send(());
+                if !matches!(monitor.join.take().unwrap().join(), Ok((false, _))) {
+                    super::super::core_live::coordinator().takeover();
+                }
+            }
+        }
+    }
+    #[test]
+    fn hardware_and_foreign_injection_always_interrupt() {
+        assert!(own(true, 17, 17));
+        assert!(!own(false, 17, 17));
+        assert!(!own(true, 18, 17));
+        assert!(!own(true, 0, 0));
+        let stop = StopToken::default();
+        let paused = Arc::new(AtomicBool::new(true));
+        WATCH.replace(Some((stop.clone(), paused.clone())));
+        foreign();
+        assert!(!stop.cancelled());
+        paused.store(false, Ordering::Release);
+        foreign();
+        assert!(stop.cancelled());
+        WATCH.take();
+    }
     unsafe extern "system" fn key(n: i32, k: WPARAM, l: LPARAM) -> LRESULT {
         if n >= 0 {
             let e = &*(l.0 as *const KBDLLHOOKSTRUCT);
-            if e.flags.contains(LLKHF_INJECTED) && e.dwExtraInfo == TAG.get() {
+            if own(e.flags.contains(LLKHF_INJECTED), e.dwExtraInfo, TAG.get()) {
                 OURS.set(OURS.get() + 1)
             } else {
-                FOREIGN.set(true)
+                // Ignore only the release of the Enter that submitted the task.
+                if !(e.vkCode == VK_RETURN.0 as u32
+                    && e.flags.contains(LLKHF_UP)
+                    && ENTER_HELD.replace(false))
+                {
+                    foreign()
+                }
             }
         }
         CallNextHookEx(None, n, k, l)
     }
     unsafe extern "system" fn mouse(n: i32, k: WPARAM, l: LPARAM) -> LRESULT {
         if n >= 0 {
-            FOREIGN.set(true)
+            // Current Orbit pointer operations are HWND messages, never global injection.
+            foreign()
         }
         CallNextHookEx(None, n, k, l)
     }
@@ -51,10 +145,15 @@ mod receipt {
     }
     impl Monitor {
         pub fn start(tag: usize) -> Fallible<Self> {
+            Self::watch(tag, None)
+        }
+        fn watch(tag: usize, watch: Option<(StopToken, Arc<AtomicBool>)>) -> Fallible<Self> {
             let (tx, rx) = mpsc::channel();
             let (end, done) = mpsc::channel();
             let join = thread::spawn(move || unsafe {
                 TAG.set(tag);
+                ENTER_HELD.set(watch.is_some() && GetAsyncKeyState(VK_RETURN.0.into()) < 0);
+                WATCH.replace(watch);
                 let Ok(keyboard) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key), None, 0) else {
                     return (true, 0);
                 };
@@ -124,10 +223,7 @@ pub fn shortcut(w: &Window, ui: &JobUi, activity: u32, keys: &[VIRTUAL_KEY]) -> 
         if interaction()? != activity {
             return Err("Intervention before the shortcut. No input sent.");
         }
-        let tag = std::hash::BuildHasher::hash_one(
-            &std::collections::hash_map::RandomState::new(),
-            activity,
-        ) as usize;
+        let tag = receipt::tag(activity);
         let monitor = receipt::Monitor::start(tag)?;
         w.current(&ui.stop)?;
         if interaction()? != activity {
@@ -255,7 +351,9 @@ pub fn open(w: &Window, ui: &JobUi, activity: u32, app: &str) -> Fallible<(Windo
             if !next.app_matches(app) {
                 return Err(FAILED);
             }
-            std::thread::sleep(Duration::from_millis(280));
+            if next.inspect(&ui.stop).is_err() {
+                continue;
+            }
             next.current(&ui.stop)?;
             if app == "notepad" {
                 next.blank(&ui.stop)?

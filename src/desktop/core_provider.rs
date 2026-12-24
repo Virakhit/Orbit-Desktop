@@ -21,6 +21,9 @@ pub(crate) fn key(choice: &Choice, stamp: Stamp) -> ReadinessKey {
 pub(crate) fn destination(choice: &Choice) -> String {
     let disclosure = match choice.service {
         Service::Ollama => OLLAMA_LOOPBACK_CAVEAT,
+        Service::OpenAI if choice.fast => {
+            "Fast Mode · 2× Standard. Foreground, store=false. Retention possible."
+        }
         Service::OpenAI => "Foreground, store=false. This does not guarantee zero retention.",
         _ => "",
     };
@@ -139,7 +142,10 @@ pub(crate) fn usage_text(usage: &Usage) -> String {
             |n| format!("estimated USD {}.{:06}", n / 1_000_000, n % 1_000_000),
         );
     format!(
-        " · {} requests · {tokens} tokens · {cost} · {} ms · {} uncertain",
-        u.calls, u.elapsed_ms, u.uncertain_calls
+        "{} · {} requests · {tokens} tokens · {cost} · {} ms · {} uncertain",
+        usage.tier_report(),
+        u.calls,
+        u.elapsed_ms,
+        u.uncertain_calls
     )
 }

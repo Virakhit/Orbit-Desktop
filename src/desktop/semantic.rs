@@ -63,7 +63,29 @@ fn origin(url: &str) -> Fallible<String> {
     }
     Ok(parsed.origin().ascii_serialization())
 }
+pub(super) fn sensitive(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "sk-",
+        "bearer ",
+        "private key",
+        "password",
+        "passcode",
+        "one-time code",
+        "api key",
+        "api_key",
+        "secret",
+        "access token",
+        "credit card",
+        "รหัสผ่าน",
+        "รหัสลับ",
+        "บัตรเครดิต",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+}
 pub fn observe(w: &Window, stop: &StopToken) -> Fallible<View> {
+    let _uia = super::perf::span("UIA");
     w.inspect(stop)?;
     let browser = w.path.ends_with("\\chrome.exe") || w.path.ends_with("\\msedge.exe");
     let mut result = View::default();
@@ -130,10 +152,7 @@ pub fn observe(w: &Window, stop: &StopToken) -> Fallible<View> {
             bounds.x -= w.rect.x;
             bounds.y -= w.rect.y;
             let name = e.CurrentName().map_err(|_| BAD)?.to_string();
-            if name.to_lowercase().contains("sk-proj-")
-                || name.contains("-----BEGIN PRIVATE KEY")
-                || name.to_lowercase().contains("bearer ")
-            {
+            if sensitive(&name) {
                 return Err("Possible credential in visible UI. Sharing blocked.");
             }
             if !safe_text(&name)
@@ -158,7 +177,11 @@ pub fn observe(w: &Window, stop: &StopToken) -> Fallible<View> {
                     focused,
                     selected,
                     local_value: if browser && role == "edit" {
-                        Some(read_value(&e)?)
+                        let value = read_value(&e)?;
+                        if sensitive(&value) {
+                            return Err(BAD);
+                        }
+                        Some(value)
                     } else {
                         None
                     },
@@ -377,9 +400,11 @@ impl View {
         p: &Step,
         activity: u32,
     ) -> Fallible<Window> {
-        for _ in 0..12 {
+        let _verification = super::perf::span("verify");
+        for delay in [0, 16, 32, 64, 96, 100, 100, 100, 120, 140, 150, 162] {
             stop.check()?;
-            std::thread::sleep(std::time::Duration::from_millis(90));
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            stop.check()?;
             let current = Window::bind()?;
             let mut expected_window = w.clone();
             if matches!(p.operation, Op::Fill | Op::Focus | Op::Select) || self.origin.is_none() {

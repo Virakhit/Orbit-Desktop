@@ -43,6 +43,10 @@ pub const SERVICES: [Service; 4] = [
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Choice {
+    #[serde(default)]
+    pub fast: bool,
+    #[serde(default)]
+    pub low: bool,
     pub service: Service,
     pub model: String,
 }
@@ -50,6 +54,8 @@ pub struct Choice {
 impl Default for Choice {
     fn default() -> Self {
         Self {
+            fast: false,
+            low: false,
             service: Service::OpenAI,
             model: "gpt-6-luna".into(),
         }
@@ -92,7 +98,29 @@ impl LaunchPreferences {
 }
 
 impl Choice {
+    pub fn terra(&self) -> bool {
+        self.service == Service::OpenAI && self.model == "gpt-6.1-terra"
+    }
+    pub fn effort(&self) -> &'static str {
+        if !self.terra() {
+            "model default"
+        } else if self.low {
+            "low"
+        } else {
+            "medium"
+        }
+    }
+    pub fn processing(&self) -> &'static str {
+        if self.fast {
+            "fast"
+        } else {
+            "default"
+        }
+    }
     pub fn valid(&self) -> bool {
+        if (self.fast || self.low) && !self.terra() {
+            return false;
+        }
         !self.model.is_empty()
             && !self.model.starts_with("sk-")
             && self.model.len() <= 100
@@ -144,12 +172,21 @@ impl Choice {
             self.provider_kind().id(),
             &self.model,
             self.service.endpoint(false),
-            account,
+            &format!("{account}|{}|{}", self.processing(), self.effort()),
             self.service.credential_revision(),
             session,
         )
     }
-    /// Documented standard list-price estimate for OpenAI models, else unknown.
+    /// Verified Terra Fast multiplier for short-context list prices.
+    fn fast_price(&self) -> Option<TokenPricing> {
+        if !self.terra() {
+            return None;
+        }
+        let mut price = self.pricing()?;
+        price.input_micros_per_million_tokens *= 2;
+        price.output_micros_per_million_tokens *= 2;
+        Some(price)
+    }
     pub fn pricing(&self) -> Option<TokenPricing> {
         if self.service == Service::OpenAI {
             orbit_desktop::provider::documented_openai_model(&self.model)
@@ -365,6 +402,20 @@ impl Service {
 static CREDENTIAL_REVISIONS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 const BAD: &str = "Unexpected, partial or multiple provider outputs. No action.";
 
+fn inference_error(c: &Choice, error: ProviderError) -> &'static str {
+    if c.fast
+        && matches!(
+            error,
+            ProviderError::AuthenticationRejected
+                | ProviderError::RequestRejected
+                | ProviderError::ServiceUnavailable
+        )
+    {
+        "Fast request rejected or unavailable. Check the model and account or choose Standard. No retry."
+    } else {
+        legacy_error(error)
+    }
+}
 fn legacy_error(error: ProviderError) -> &'static str {
     match error {
         ProviderError::InvalidRequest(message) | ProviderError::Local(message) => message,
@@ -431,10 +482,15 @@ fn build_body(
 ) -> Fallible<Value> {
     let tool = schema.is_some();
     let options = CompletionOptions {
-        reasoning: None,
+        fast: c.fast,
+        reasoning: c.terra().then_some(if c.low {
+            orbit_desktop::provider::ReasoningEffort::Low
+        } else {
+            orbit_desktop::provider::ReasoningEffort::Medium
+        }),
         stream,
         tool_schema: schema,
-        max_output_tokens: 1536,
+        max_output_tokens: if tool { 1024 } else { 1536 },
         instructions: Some(instructions(tool).into()),
     };
     plan_completion(c.provider_kind(), &c.model, prompt, png, &options)
@@ -443,7 +499,12 @@ fn build_body(
 }
 
 #[allow(dead_code)] // baseline payload seam retained for compatibility tests
-fn payload(c: &Choice, prompt: &str, png: Option<&str>, schema: Option<Value>) -> Fallible<Value> {
+pub(super) fn payload(
+    c: &Choice,
+    prompt: &str,
+    png: Option<&str>,
+    schema: Option<Value>,
+) -> Fallible<Value> {
     build_body(c, prompt, png, schema, false)
 }
 
@@ -511,28 +572,72 @@ fn send_error(error: reqwest::Error) -> ProviderError {
     }
 }
 
+struct Transport {
+    binding: Option<(Choice, u64)>,
+    client: reqwest::Client,
+    runtime: tokio::runtime::Runtime,
+}
+use std::sync::{Arc, Mutex};
+static POOL: Mutex<Option<Arc<Transport>>> = Mutex::new(None);
+pub(super) fn reset_transport() {
+    if let Ok(mut slot) = POOL.lock() {
+        *slot = None;
+    }
+}
+fn transport(binding: Option<(Choice, u64)>) -> Result<Arc<Transport>, ProviderError> {
+    let err = ProviderError::Local("Transport unavailable");
+    let mut slot = POOL.lock().map_err(|_| err.clone())?;
+    if let Some(pool) = slot.as_ref().filter(|p| p.binding == binding) {
+        return Ok(pool.clone());
+    }
+    let _cold = super::perf::span("cold setup");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| err.clone())?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .pool_max_idle_per_host(1)
+        .pool_idle_timeout(Duration::from_secs(60))
+        .connector_layer(super::perf::Connect)
+        .timeout(Duration::from_secs(35))
+        .build()
+        .map_err(|_| err)?;
+    let pool = Arc::new(Transport {
+        binding,
+        client,
+        runtime,
+    });
+    // Legacy unbound callers (including speech) keep one-shot clients.
+    // Only the offline loopback fixture may pool without a credential.
+    if pool.binding.is_some() || cfg!(test) {
+        *slot = Some(pool.clone());
+    }
+    Ok(pool)
+}
+
 fn request_with_limit(
+    choice: Option<&Choice>,
     stop: &StopToken,
     max_response_bytes: usize,
     make: impl FnOnce(reqwest::Client) -> Fallible<reqwest::RequestBuilder>,
 ) -> Result<(Value, usize), ProviderError> {
     stop.check().map_err(|_| ProviderError::Cancelled)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| ProviderError::Local("Transport unavailable"))?;
-    rt.block_on(async {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(35))
-            .build()
-            .map_err(|_| ProviderError::Local("Transport unavailable"))?;
-        let req = make(client).map_err(ProviderError::Local)?;
+    let revision = choice.map(|c| c.service.credential_revision());
+    let pool = transport(choice.cloned().zip(revision))?;
+    pool.runtime.block_on(async {
+        let req = make(pool.client.clone()).map_err(ProviderError::Local)?;
+        if choice.map(|c| c.service.credential_revision()) != revision {
+            return Err(ProviderError::Local("Credential changed before delivery."));
+        }
+        let _http = super::perf::span("transport");
         let run = async {
             stop.check().map_err(|_| ProviderError::Cancelled)?;
+            let headers = super::perf::span("headers");
             let mut resp = req.send().await.map_err(send_error)?;
+            drop(headers);
             ensure_success_status(resp.status().as_u16())?;
             let mut bytes = Vec::new();
             while let Some(chunk) = resp.chunk().await.map_err(send_error)? {
@@ -558,28 +663,26 @@ fn request_with_limit(
 }
 
 fn request_stream_with_limit(
+    choice: Option<&Choice>,
     stop: &StopToken,
     max_response_bytes: usize,
     make: impl FnOnce(reqwest::Client) -> Fallible<reqwest::RequestBuilder>,
     on_chunk: &mut dyn FnMut(&[u8]) -> Fallible<()>,
 ) -> Result<(), ProviderError> {
     stop.check().map_err(|_| ProviderError::Cancelled)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| ProviderError::Local("Transport unavailable"))?;
-    rt.block_on(async {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(35))
-            .build()
-            .map_err(|_| ProviderError::Local("Transport unavailable"))?;
-        let req = make(client).map_err(ProviderError::Local)?;
+    let revision = choice.map(|c| c.service.credential_revision());
+    let pool = transport(choice.cloned().zip(revision))?;
+    pool.runtime.block_on(async {
+        let req = make(pool.client.clone()).map_err(ProviderError::Local)?;
+        if choice.map(|c| c.service.credential_revision()) != revision {
+            return Err(ProviderError::Local("Credential changed before delivery."));
+        }
+        let _http = super::perf::span("transport");
         let run = async {
             stop.check().map_err(|_| ProviderError::Cancelled)?;
+            let headers = super::perf::span("headers");
             let mut resp = req.send().await.map_err(send_error)?;
+            drop(headers);
             ensure_success_status(resp.status().as_u16())?;
             let mut total = 0usize;
             loop {
@@ -627,14 +730,14 @@ pub fn request_stream(
     make: impl FnOnce(reqwest::Client) -> Fallible<reqwest::RequestBuilder>,
     on_chunk: &mut dyn FnMut(&[u8]) -> Fallible<()>,
 ) -> Fallible<()> {
-    request_stream_with_limit(stop, max_response_bytes, make, on_chunk).map_err(legacy_error)
+    request_stream_with_limit(None, stop, max_response_bytes, make, on_chunk).map_err(legacy_error)
 }
 
 pub fn request(
     stop: &StopToken,
     make: impl FnOnce(reqwest::Client) -> Fallible<reqwest::RequestBuilder>,
 ) -> Fallible<Value> {
-    request_with_limit(stop, 1_048_576, make)
+    request_with_limit(None, stop, 1_048_576, make)
         .map(|(value, _)| value)
         .map_err(legacy_error)
 }
@@ -642,7 +745,8 @@ pub fn request(
 fn query_raw(
     c: &Choice,
     stop: &StopToken,
-    data: Option<Value>,
+    data: Option<Vec<u8>>,
+    pre_send: Option<&dyn Fn() -> Fallible<()>>,
     max_response_bytes: usize,
 ) -> Result<(Value, usize), ProviderError> {
     if !c.valid() {
@@ -655,17 +759,23 @@ fn query_raw(
             "Go requires coding-agent traffic. Desktop inference disabled.",
         ));
     }
-    request_with_limit(stop, max_response_bytes, |client| {
+    request_with_limit(Some(c), stop, max_response_bytes, |client| {
         let url = c.service.endpoint(data.is_none());
         let mut r = match data {
             None => client.get(url),
-            Some(v) => client.post(url).json(&v),
+            Some(v) => client
+                .post(url)
+                .header("Content-Type", "application/json")
+                .body(v),
         };
         if matches!(c.service, Service::OpenAI | Service::Anthropic) {
             r = r.bearer_auth(c.service.key()?);
         }
         if c.service == Service::Anthropic {
             r = r.header("anthropic-version", "2026-10-21");
+        }
+        if let Some(check) = pre_send {
+            check()?;
         }
         Ok(r.header(
             "User-Agent",
@@ -674,9 +784,17 @@ fn query_raw(
     })
 }
 fn query(c: &Choice, stop: &StopToken, data: Option<Value>) -> Fallible<Value> {
-    query_raw(c, stop, data, 1_048_576)
-        .map(|(value, _)| value)
-        .map_err(legacy_error)
+    query_raw(
+        c,
+        stop,
+        data.map(|v| serde_json::to_vec(&v))
+            .transpose()
+            .map_err(|_| BAD)?,
+        None,
+        1_048_576,
+    )
+    .map(|(value, _)| value)
+    .map_err(legacy_error)
 }
 
 /// Honest metadata-only rendering for one public Go catalog entry.
@@ -723,7 +841,7 @@ pub fn launch_metadata(c: &Choice, stop: &StopToken) -> Fallible<bool> {
     if c.service == Service::Go {
         return metadata(c, stop).map(|_| true);
     }
-    match query_raw(c, stop, None, 2_097_152) {
+    match query_raw(c, stop, None, None, 2_097_152) {
         Ok((v, _)) => Ok(v["data"].is_array()),
         Err(ProviderError::RequestRejected) => Ok(false),
         Err(error) => Err(legacy_error(error)),
@@ -762,6 +880,9 @@ pub fn metadata(c: &Choice, stop: &StopToken) -> Fallible<String> {
 /// observed time, input/output/cost estimates, unknown flags, and in-flight state.
 #[derive(Default)]
 pub struct Usage {
+    pub tiers: Vec<&'static str>,
+    pub requested: &'static str,
+    pub effort: &'static str,
     pub calls: u32,
     pub tokens: Option<u64>,
     pub input_tokens: Option<u64>,
@@ -777,7 +898,7 @@ pub struct Usage {
     pub bytes_received: u64,
     pub limits: BudgetLimits,
     pub pricing: Option<TokenPricing>,
-    pricing_explicit: bool,
+    explicit_budget: bool,
     usage_recorded: u32,
     started: Option<Instant>,
 }
@@ -805,12 +926,22 @@ struct CallReply {
     events: Vec<orbit_desktop::provider::ProviderEvent>,
 }
 impl Usage {
-    /// Sets configurable budgets and pricing; `None` pricing means unknown cost.
-    #[allow(dead_code)] // additive configuration seam for the coordinator/runtime
+    pub fn desktop_task() -> Self {
+        Self {
+            limits: BudgetLimits {
+                max_steps: 16,
+                max_prompt_bytes: 16_384,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    /// Explicit provider contract fixtures opt into all budget categories.
+    #[cfg(test)]
     pub fn configure(&mut self, limits: BudgetLimits, pricing: Option<TokenPricing>) {
         self.limits = limits;
         self.pricing = pricing;
-        self.pricing_explicit = true;
+        self.explicit_budget = true;
     }
     /// Observed aggregate snapshot; unknown values are never coerced to zero.
     pub fn snapshot(&self) -> UsageSnapshot {
@@ -837,9 +968,82 @@ impl Usage {
             .unwrap_or(0);
         self.elapsed_ms.max(live)
     }
+    fn account_reply(
+        &mut self,
+        c: &Choice,
+        actual: Option<&str>,
+        usage: TokenUsage,
+        cache: (Option<u64>, Option<u64>),
+    ) -> Fallible<()> {
+        if c.service != Service::OpenAI {
+            self.record_usage(usage);
+            super::perf::usage(self);
+            return Ok(());
+        }
+        let served = match actual {
+            Some("default") => "default",
+            Some("priority") => "priority",
+            Some("fast") => "fast",
+            Some("flex") => "flex",
+            Some("scale") => "scale",
+            Some("ultrafast") => "ultrafast",
+            _ => "unknown",
+        };
+        self.requested = c.processing();
+        self.effort = c.effort();
+        self.tiers.push(served);
+        let reserved = self.pricing;
+        let fast = matches!(served, "priority" | "fast");
+        if !self.explicit_budget {
+            self.pricing =
+                if usage.input_tokens.is_some_and(|n| n > 272_000) || cache.1.unwrap_or(0) > 0 {
+                    None
+                } else if served == "default" {
+                    c.pricing()
+                } else if fast && c.terra() {
+                    c.fast_price()
+                } else {
+                    None
+                };
+        }
+        let cached = cache.0.unwrap_or_default();
+        let input = usage.input_tokens.unwrap_or_default();
+        self.record_usage(usage);
+        if cached > 0 && !self.explicit_budget {
+            // Terra cache reads cost 5% of input. Round up to whole micro-USD.
+            self.estimated_cost_micros = if c.terra() && cached <= input && input <= 272_000 {
+                let discount = cached * 95 * if fast { 2 } else { 1 } / 100;
+                self.estimated_cost_micros
+                    .and_then(|n| n.checked_sub(discount))
+            } else {
+                None
+            };
+        }
+        self.pricing = reserved;
+        super::perf::usage(self);
+        match (c.fast,served){
+            (true,"default")=>Err("Fast requested, Standard (default) served. Check charges. Choose Standard explicitly to continue."),
+            (true,"priority"|"fast")|(false,"default")=>Ok(()),
+            (false,"unknown")=>Ok(()),
+            (true,_)=>Err("Fast access unconfirmed. Actual tier unsupported or missing. Check charges and select Standard."),
+            _=>Err("Unexpected processing tier for Standard. Check charges. No retry.")
+        }
+    }
+    pub fn tier_report(&self) -> String {
+        if self.tiers.is_empty() {
+            return String::new();
+        }
+        let first = self.tiers[0];
+        let served = if self.tiers.iter().all(|&s| s == first) {
+            first.to_owned()
+        } else {
+            self.tiers.join("/")
+        };
+        format!(" · {} → {served} · {}", self.requested, self.effort)
+    }
     fn ensure_pricing(&mut self, c: &Choice) {
-        if !self.pricing_explicit && self.pricing.is_none() {
-            self.pricing = c.pricing();
+        if !self.explicit_budget && self.pricing.is_none() {
+            self.pricing = if c.fast { c.fast_price() } else { c.pricing() };
         }
     }
     fn admit(
@@ -855,14 +1059,24 @@ impl Usage {
             pricing
                 .rough_in_flight_micros(prompt_bytes.saturating_add(image_bytes), max_output_tokens)
         });
-        orbit_desktop::provider::preflight_budget(
-            &self.limits,
-            &snapshot,
-            prompt_bytes,
-            image_bytes,
-            structured_step,
-            estimate,
-        )
+        if self.explicit_budget {
+            orbit_desktop::provider::preflight_budget(
+                &self.limits,
+                &snapshot,
+                prompt_bytes,
+                image_bytes,
+                structured_step,
+                estimate,
+            )
+        } else {
+            orbit_desktop::provider::preflight_task_safety(
+                &self.limits,
+                &snapshot,
+                prompt_bytes,
+                image_bytes,
+                structured_step,
+            )
+        }
         .map_err(|_| "Task budget exhausted. No retry.")?;
         if self.started.is_none() {
             self.started = Some(Instant::now());
@@ -954,8 +1168,10 @@ impl Usage {
         png: Option<&[u8]>,
         scope: Option<&Scope>,
         decision: orbit_desktop::provider::TransportDecision,
+        pre_send: Option<&dyn Fn() -> Fallible<()>>,
         mut on_delta: Option<DeltaSink<'_>>,
     ) -> Fallible<CallReply> {
+        let prepare = super::perf::span("prepare");
         self.ensure_pricing(c);
         let mode = if scope.is_some() {
             ReplyMode::StructuredStep
@@ -965,7 +1181,7 @@ impl Usage {
         let schema = scope.map(Scope::schema);
         let encoded = png.map(|bytes| STANDARD.encode(bytes));
         let image_b64_bytes = encoded.as_ref().map_or(0, String::len);
-        let max_output_tokens = 1536u32;
+        let max_output_tokens = if scope.is_some() { 1024 } else { 1536 };
         let body = build_body(
             c,
             prompt,
@@ -980,29 +1196,39 @@ impl Usage {
             max_output_tokens,
         )?;
         stop.check()?;
-        if let Err(e) = super::budget::reserve() {
-            self.end_call();
-            return Err(e);
-        }
-        stop.check()?;
-        let sent_bytes = serde_json::to_vec(&body)
-            .map(|v| v.len())
-            .unwrap_or(usize::MAX);
+        let body = serde_json::to_vec(&body).map_err(|_| BAD)?;
+        let sent_bytes = body.len();
+        drop(prepare);
+        let _reply = super::perf::span(if scope.is_some() { "proposal" } else { "reply" });
         self.bytes_sent = self.bytes_sent.saturating_add(sent_bytes as u64);
         if decision.mode == TransportMode::NonStreaming {
-            let result = query_raw(c, stop, Some(body), self.limits.max_response_bytes);
+            let result = query_raw(
+                c,
+                stop,
+                Some(body),
+                pre_send,
+                self.limits.max_response_bytes,
+            );
             self.end_call();
             let (value, received) = match result {
                 Ok(pair) => pair,
                 Err(error) => {
                     self.record_transport_error(&error);
-                    return Err(legacy_error(error));
+                    return Err(inference_error(c, error));
                 }
             };
             self.bytes_received = self.bytes_received.saturating_add(received as u64);
             let protocol = protocol_for(c.service).ok_or(BAD)?;
             let observed = extract_usage(protocol, &value);
-            self.record_usage(observed.clone());
+            self.account_reply(
+                c,
+                value["service_tier"].as_str(),
+                observed.clone(),
+                (
+                    value["usage"]["input_tokens_details"]["cached_tokens"].as_u64(),
+                    value["usage"]["input_tokens_details"]["cache_write_tokens"].as_u64(),
+                ),
+            )?;
             if stop.cancelled() {
                 self.record_transport_error(&ProviderError::Cancelled);
                 return Err(legacy_error(ProviderError::Cancelled));
@@ -1043,15 +1269,24 @@ impl Usage {
         };
         let mut parser_error: Option<ProviderError> = None;
         let mut events = Vec::new();
+        let first = std::cell::Cell::new(Instant::now());
+        let mut first_seen = false;
         let transport_result = {
             let make = |client: reqwest::Client| -> Fallible<reqwest::RequestBuilder> {
-                let mut r = client.post(c.service.endpoint(false)).json(&body);
+                let mut r = client
+                    .post(c.service.endpoint(false))
+                    .header("Content-Type", "application/json")
+                    .body(body);
                 if matches!(c.service, Service::OpenAI | Service::Anthropic) {
                     r = r.bearer_auth(c.service.key()?);
                 }
                 if c.service == Service::Anthropic {
                     r = r.header("anthropic-version", "2026-10-21");
                 }
+                if let Some(check) = pre_send {
+                    check()?;
+                }
+                first.set(Instant::now());
                 Ok(r.header(
                     "User-Agent",
                     concat!("orbit-desktop/", env!("CARGO_PKG_VERSION")),
@@ -1059,6 +1294,7 @@ impl Usage {
             };
             let mut chunk_error: Option<&'static str> = None;
             let result = request_stream_with_limit(
+                Some(c),
                 stop,
                 self.limits.max_response_bytes,
                 make,
@@ -1067,8 +1303,18 @@ impl Usage {
                         chunk_error = Some("Streaming callback missing");
                         return Err("Streaming callback missing");
                     };
-                    match parser.feed(chunk, stop, callback) {
+                    match parser.feed(chunk, stop, &mut |delta| {
+                        if !first_seen && !delta.is_empty() {
+                            super::perf::elapsed("first text", first.get());
+                            first_seen = true
+                        }
+                        callback(delta)
+                    }) {
                         Ok(mut next) => {
+                            if !first_seen && parser.received_tool_delta() {
+                                super::perf::elapsed("first argument", first.get());
+                                first_seen = true;
+                            }
                             events.append(&mut next);
                             Ok(())
                         }
@@ -1090,7 +1336,7 @@ impl Usage {
                 return Err(legacy_error(parser_failure));
             }
             self.record_transport_error(&error);
-            return Err(legacy_error(error));
+            return Err(inference_error(c, error));
         }
         if let Some(parser_failure) = parser_error {
             self.record_stream_failure(&parser_failure);
@@ -1098,7 +1344,12 @@ impl Usage {
         }
         match parser.finish() {
             Ok(summary) => {
-                self.record_usage(summary.usage.clone());
+                self.account_reply(
+                    c,
+                    summary.service_tier.as_deref(),
+                    summary.usage.clone(),
+                    (summary.cached_input, summary.cache_writes),
+                )?;
                 let (raw, text, proposal) = if let Some(proposal) = summary.proposal.clone() {
                     (proposal.arguments_json.clone(), None, Some(proposal))
                 } else {
@@ -1122,6 +1373,32 @@ impl Usage {
         }
     }
 
+    pub fn visual_step(
+        &mut self,
+        c: &Choice,
+        stop: &StopToken,
+        prompt: &str,
+        image: &ScreenFrame,
+        scope: &Scope,
+        check: impl Fn() -> Fallible<()>,
+    ) -> Fallible<String> {
+        stop.check()?;
+        let png = encode(image)?;
+        stop.check()?;
+        let stream = c.terra() && super::core_live::coordinator().streaming(c);
+
+        self.call_inner(
+            c,
+            stop,
+            prompt,
+            Some(&png.bytes),
+            Some(scope),
+            select_transport(stream, stream),
+            Some(&check),
+            Some(&mut |_| Err(BAD)),
+        )
+        .map(|r| r.raw)
+    }
     pub fn call(
         &mut self,
         c: &Choice,
@@ -1156,6 +1433,7 @@ impl Usage {
             scope,
             select_transport(false, false),
             None,
+            None,
         )
         .map(|reply| reply.raw)
     }
@@ -1175,6 +1453,7 @@ impl Usage {
             None,
             None,
             decision,
+            None,
             Some(&mut |delta| {
                 if observed.len() + delta.len() > 256 {
                     return Err("Excess challenge output");
@@ -1213,6 +1492,7 @@ impl Usage {
             png,
             scope,
             select_transport(true, streaming_verified),
+            None,
             Some(on_delta),
         )
         .map(|reply| StreamOutcome {
@@ -1228,7 +1508,7 @@ impl Usage {
 }
 
 /// Synthetic proposal only. This code has no window or dispatch authority.
-pub fn action_probe(usage: &mut Usage, c: &Choice, stop: &StopToken) -> Fallible<()> {
+pub fn action_probe(usage: &mut Usage, c: &Choice, stop: &StopToken, stream: bool) -> Fallible<()> {
     let x = 10 + (RandomState::new().hash_one(7) % 200) as i32;
     let scope = Scope {
         job: 1,
@@ -1238,7 +1518,16 @@ pub fn action_probe(usage: &mut Usage, c: &Choice, stop: &StopToken) -> Fallible
         width: 320,
         height: 200,
     };
-    let raw=usage.call(c,stop,&format!("Validate the orbit_step protocol on a simulated 320 by 200 blank editor viewport. The synthetic viewport is fully authorized. Return the single structured scroll proposal for a downward scroll at the given pixel x={x}, y=80. Set operation=scroll, text=down, evidence=changed and both end coordinates to 0. This is a protocol test only. No real action or screenshot is involved."),None,Some(&scope))?;
+    let prompt=format!("Validate the orbit_step protocol on a simulated 320 by 200 blank editor viewport. The synthetic viewport is fully authorized. Return the single structured scroll proposal for a downward scroll at the given pixel x={x}, y=80. Set operation=scroll, text=down, evidence=changed and both end coordinates to 0. This is a protocol test only. No real action or screenshot is involved.");
+    let raw = if stream {
+        usage
+            .call_stream_png(c, stop, &prompt, None, Some(&scope), true, &mut |_| {
+                Err(BAD)
+            })?
+            .reply
+    } else {
+        usage.call(c, stop, &prompt, None, Some(&scope))?
+    };
     let p: Step = serde_json::from_str(&raw).map_err(|_| BAD)?;
     scope.validate(&p)?;
     if p.operation != Op::Scroll || p.x != x || p.y != 80 || p.text != "down" {
@@ -1296,6 +1585,8 @@ mod tests {
     use serde_json::json;
     fn choice(service: Service, model: &str) -> Choice {
         Choice {
+            fast: false,
+            low: false,
             service,
             model: model.into(),
         }
@@ -1344,6 +1635,80 @@ mod tests {
     }
     fn luna() -> Choice {
         Choice::default()
+    }
+    #[test]
+    fn actual_tier_controls_accounting_and_readiness() {
+        let mut c = choice(Service::OpenAI, "gpt-6.1-terra");
+        let standard = c.readiness_key("fixture", 1);
+        let old: Choice =
+            serde_json::from_str(r#"{"service":"OpenAI","model":"gpt-6.1-terra"}"#).unwrap();
+        assert_eq!(c, old);
+        c.fast = true;
+        assert_ne!(standard, c.readiness_key("fixture", 1));
+        let fast = c.readiness_key("fixture", 1);
+        c.low = true;
+        assert_ne!(fast, c.readiness_key("fixture", 1));
+        assert_eq!(
+            serde_json::from_slice::<Choice>(&serde_json::to_vec(&c).unwrap()).unwrap(),
+            c
+        );
+        for (tier, micros, valid) in [
+            (Some("priority"), Some(300), true),
+            (Some("fast"), Some(300), true),
+            (Some("default"), Some(150), false),
+            (None, None, false),
+            (Some("unknown"), None, false),
+        ] {
+            let mut u = Usage::default();
+            u.ensure_pricing(&c);
+            assert_eq!(
+                u.account_reply(
+                    &c,
+                    tier,
+                    TokenUsage::from_counts(Some(100), Some(10)),
+                    (None, None)
+                )
+                .is_ok(),
+                valid
+            );
+            assert_eq!(u.estimated_cost_micros, micros);
+            assert!(u.tier_report().contains(tier.unwrap_or("unknown")));
+        }
+        let mut cached = Usage::default();
+        cached
+            .account_reply(
+                &c,
+                Some("priority"),
+                TokenUsage::from_counts(Some(100), Some(10)),
+                (Some(100), Some(0)),
+            )
+            .unwrap();
+        assert_eq!(cached.estimated_cost_micros, Some(110));
+        cached
+            .account_reply(
+                &c,
+                Some("priority"),
+                TokenUsage::from_counts(Some(100), Some(10)),
+                (None, Some(50)),
+            )
+            .unwrap();
+        assert_eq!(cached.estimated_cost_micros, None);
+        let body = payload(&c, "probe", None, None).unwrap();
+        assert_eq!(body["service_tier"], "fast");
+        assert_eq!(body["reasoning"]["effort"], "low");
+        assert!(inference_error(&c, http_error(403)).contains("Standard"));
+    }
+    #[test]
+    fn no_silent_processing_upgrade() {
+        let c = choice(Service::OpenAI, "gpt-6.1-terra");
+        let body = payload(&c, "test", None, None).unwrap();
+        assert_eq!(body["service_tier"], "default");
+        assert_eq!(body["reasoning"]["effort"], "medium");
+        let mut u = Usage::default();
+        assert!(u
+            .account_reply(&c, Some("priority"), TokenUsage::unknown(), (None, None))
+            .is_err());
+        assert_eq!(u.estimated_cost_micros, None);
     }
     #[test]
     fn protocols() {
@@ -1429,10 +1794,8 @@ mod tests {
                 ..Usage::default()
             },
         ] {
-            assert!(u
-                .call(&luna(), &StopToken::default(), "test", None, None)
-                .unwrap_err()
-                .contains("budget"))
+            u.configure(BudgetLimits::default(), None);
+            assert!(u.admit(4, 0, false, 1536).unwrap_err().contains("budget"))
         }
     }
     #[test]
@@ -1447,6 +1810,8 @@ mod tests {
         stop.request_stop();
         assert!(request(&stop, |_| panic!()).is_err());
         let go = Choice {
+            fast: false,
+            low: false,
             service: Service::Go,
             model: super::super::model::MODEL.into(),
         };
@@ -1528,6 +1893,65 @@ mod tests {
         assert_eq!(snap.estimated_cost_micros, None);
     }
     #[test]
+    fn desktop_meters_calls_without_a_request_quota() {
+        let mut usage = Usage::default();
+        // Exercise admission only. No credential, network or local usage file.
+        for n in 1..=250 {
+            usage.admit(8, 0, false, 32).unwrap();
+            assert_eq!(usage.snapshot().calls, n);
+            assert!(usage.admit(8, 0, false, 32).is_err());
+            usage.end_call();
+            usage.record_usage(TokenUsage::from_counts(Some(1), Some(1)));
+        }
+        assert_eq!(usage.snapshot().tokens, Some(500));
+        assert!(usage.admit(usize::MAX, 0, false, 32).is_err());
+        assert_eq!(usage.calls, 250);
+    }
+    #[test]
+    fn desktop_meters_tokens_and_cost_without_blocking_the_next_request() {
+        for fast in [false, true] {
+            let c = Choice {
+                fast,
+                ..choice(Service::OpenAI, "gpt-6.1-terra")
+            };
+            for mut usage in [Usage::default(), Usage::desktop_task()] {
+                usage.ensure_pricing(&c);
+                let tier = if fast { "priority" } else { "default" };
+                // Synthetic replies only. Cross both the old provider default
+                // and the former task ceilings, then admit another proposal.
+                for _ in 0..4 {
+                    usage.admit(128, 32, true, 1024).unwrap();
+                    usage.end_call();
+                    usage
+                        .account_reply(
+                            &c,
+                            Some(tier),
+                            TokenUsage::from_counts(Some(100_000), Some(100_000)),
+                            (None, None),
+                        )
+                        .unwrap();
+                }
+                assert_eq!(usage.snapshot().tokens, Some(800_000));
+                assert_eq!(
+                    usage.snapshot().estimated_cost_micros,
+                    Some(if fast { 4_800_000 } else { 2_400_000 })
+                );
+                usage.admit(128, 32, true, 1024).unwrap();
+                usage.end_call();
+                usage
+                    .account_reply(&c, Some(tier), TokenUsage::unknown(), (None, None))
+                    .unwrap();
+                assert!(usage.snapshot().unknown_usage);
+                assert_eq!(usage.snapshot().estimated_cost_micros, None);
+                usage.admit(128, 32, true, 1024).unwrap();
+                assert!(usage.admit(128, 32, true, 1024).is_err());
+                usage.end_call();
+                assert!(usage.admit(usize::MAX, 32, false, 1024).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn usage_budgets_are_enforced_before_network() {
         let mut u = Usage::default();
         u.configure(
@@ -1568,6 +1992,7 @@ mod tests {
             tokens: Some(24_000),
             ..Usage::default()
         };
+        u.configure(BudgetLimits::default(), None);
         assert!(u.admit(4, 0, false, 1536).unwrap_err().contains("budget"));
         let mut u = Usage::default();
         u.configure(
@@ -1713,4 +2138,172 @@ mod tests {
         assert!(result.unwrap_err().contains("Cancelled"));
         worker.join().unwrap()
     }
+}
+
+#[test]
+#[ignore = "Synthetic pixels and HTTP loopback only"]
+fn profile_local_stages() {
+    use std::{
+        hint::black_box,
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut n = 0;
+        for stream in listener.incoming() {
+            n += 1;
+            let mut r = BufReader::new(stream.unwrap());
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                while line != "\r\n" {
+                    line.clear();
+                    assert!(r.read_line(&mut line).unwrap() > 0);
+                }
+                r.get_mut()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .unwrap();
+                if n > 31 {
+                    panic!()
+                }
+                // Last request ends the loop even if the connection stays pooled.
+                if TOTAL.fetch_add(1, Ordering::Relaxed) == 30 {
+                    return n;
+                }
+            }
+        }
+        unreachable!()
+    });
+    static TOTAL: AtomicU64 = AtomicU64::new(0);
+    let frame = ScreenFrame {
+        width: 1280,
+        height: 720,
+        media_type: "image/bgra".into(),
+        bytes: (0..1280 * 720)
+            .flat_map(|i| {
+                if (i / 1280) % 28 < 2 || i % 120 < 3 {
+                    [66, 87, 140, 255]
+                } else {
+                    [255; 4]
+                }
+            })
+            .collect(),
+    };
+    let copy = frame.clone();
+    let c = Choice {
+        model: "gpt-6.1-terra".into(),
+        ..Default::default()
+    };
+    let scope = Scope {
+        job: 1,
+        revision: 1,
+        target: "fixture".into(),
+        width: 1280,
+        height: 720,
+        mode: Mode::Navigate,
+    };
+    for n in 0..31 {
+        let a = Instant::now();
+        assert!(black_box(&frame) == black_box(&copy));
+        let b = Instant::now();
+        super::core_live::validate_preview(&frame, &copy).unwrap();
+        let e = Instant::now();
+        let png = encode(&copy).unwrap();
+        let f = Instant::now();
+        let body = payload(
+            &c,
+            "Fixture",
+            Some(&STANDARD.encode(&png.bytes)),
+            Some(scope.schema()),
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&body).unwrap().len();
+        let g = Instant::now();
+        request(&StopToken::default(), |client| Ok(client.get(&url))).unwrap();
+        eprintln!(
+            "PROFILE {n} {} {} {} {} {} {bytes}",
+            (b - a).as_micros(),
+            (e - b).as_micros(),
+            (f - e).as_micros(),
+            (g - f).as_micros(),
+            g.elapsed().as_micros()
+        );
+    }
+    let connections = server.join().unwrap();
+    eprintln!("CONNECTIONS {connections}");
+    assert_eq!(connections, 1);
+}
+
+#[test]
+#[ignore = "Serial loopback delivery fence and pool rotation"]
+fn binding_rotation_and_delivery_fence() {
+    let c = Choice {
+        model: "gpt-6.1-terra".into(),
+        ..Default::default()
+    };
+    for (changed, revision) in [
+        (
+            Choice {
+                fast: true,
+                ..c.clone()
+            },
+            1,
+        ),
+        (
+            Choice {
+                low: true,
+                ..c.clone()
+            },
+            1,
+        ),
+        (Choice::default(), 1),
+        (
+            Choice {
+                service: Service::Ollama,
+                ..c.clone()
+            },
+            1,
+        ),
+        (c.clone(), 2),
+    ] {
+        let pool = transport(Some((c.clone(), 1))).unwrap();
+        assert!(Arc::ptr_eq(
+            &pool,
+            &transport(Some((c.clone(), 1))).unwrap()
+        ));
+        assert!(!Arc::ptr_eq(
+            &pool,
+            &transport(Some((changed, revision))).unwrap()
+        ));
+    }
+    let old = transport(Some((c.clone(), 1))).unwrap();
+    reset_transport();
+    assert!(!Arc::ptr_eq(&old, &transport(Some((c, 1))).unwrap()));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    for stream in [false, true] {
+        let stop = StopToken::default();
+        let make = |client: reqwest::Client| {
+            let request = client.post(&url).body("synthetic");
+            stop.request_stop();
+            Ok(request)
+        };
+        let result = if stream {
+            request_stream_with_limit(None, &stop, 4096, make, &mut |_| panic!())
+        } else {
+            request_with_limit(None, &stop, 4096, make).map(|_| ())
+        };
+        assert!(matches!(result, Err(ProviderError::Cancelled)));
+    }
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    reset_transport();
 }

@@ -1,4 +1,45 @@
-# Orbit Desktop v3 traceability · GUI session
+# Orbit Desktop v3 traceability · performance and desktop control
+
+[Current evidence and historical reports](V3_RESULTS.md) · Local changes on `b6d9c3d`. Total 164 requirements and 36 scenarios. This section supersedes older status claims for this build. Previous results document their own revisions only. No new live or physical acceptance is claimed.
+
+| ID | Priority | Source | Current | Evidence and remaining scope |
+|---|---|---|---|---|
+| LAT-001 | P0 | perf, ui, session, services, control, semantic | PARTIAL | UX-33. Monotonic job and step spans, transport events and local release microbenchmark. Fresh real-provider stage distributions unavailable. |
+| LAT-002 | P0 | services, command, gui, session, model | PARTIAL | UX-33/36. Loopback connection reuse and lossless encoder measured. First visual proposal for explicit imperatives, conditional readiness and shorter prompts need matched live results. |
+| FST-001 | P0 | ui/product, services, provider/live | PARTIAL | UX-34. Standard default, paid Fast opt-in, Terra gating, readiness binding and actual tier checks. Account eligibility and served Fast unverified. |
+| FST-002 | P0 | services, provider/live, provider_v2_contract | PARTIAL | UX-34. Returned tier, cache accounting, unknown cost, rejection and independent effort contracts. Actual fees and paired trial outstanding. |
+| CUR-001 | P0 | marks, control, folder, session, cursor_fixture | PARTIAL | UX-35, GUI-003. Isolated EDIT selection, per-point tracking, geometry and teardown. Full visible dispatch, mixed DPI and cancellation during drag remain open. |
+| CUR-002 | P0 | gui, control, worker, core_live | PARTIAL | UX-35/36, GUI-002/003. Input tagging, stop token and stale epochs tested. Human movement, typing, key release and recovery need attended testing. |
+| OBS-001 | P0 | session, core_workers, ui, core_tests | PARTIAL | UX-36, GUI-004. One desktop grant, verified transitions and three synthetic frames over loopback. New eligible windows are rebound. Three real applications with one share approval untested. |
+| OBS-002 | P0 | session, core_workers, control, core_tests | PARTIAL | UX-36. Isolated editor mask, changed destinations and targets, revocation during delivery and late result suppression. Real outbound and protected-surface audit pending. |
+
+| ID | Scenario | Current evidence |
+|---|---|---|
+| UX-33 | Matched cold and warm tasks | BLOCKED for live runs. Local comparison covers specific computation and HTTP stages only. |
+| UX-34 | Standard, Fast and reasoning | PARTIAL. Native isolated controls and offline contracts. No paid trial. |
+| UX-35 | Cursor and physical input | PARTIAL. [Isolated Win32 evidence](evidence/perf/isolated-drag.png) is a renderer composite. No physical takeover test. |
+| UX-36 | Three applications, new target, Stop and Revoke | PARTIAL. Synthetic target and local receiver evidence, no live-provider acceptance. |
+
+## Owner update · provider usage limits
+
+The provider governs request, cumulative token and spending limits. The desktop app still meters usage and validates permissions, individual payloads and task lifetime. This section supersedes local quota rules in earlier reports.
+
+| Scope | Current status | Evidence |
+|---|---|---|
+| PRV-009 and UX-16 | PARTIAL | [Offline checks](evidence/usage/checks.txt) cover readiness and task admission with 800,000 cumulative tokens and estimates above USD 2 at both Terra rates. Missing usage stays unknown. Live billing remains unverified. |
+| QAL-006 and FST-002 | PARTIAL | The same tests retain concurrent request rejection and payload checks. Provider errors, explicit paid approval and Stop/Revoke remain. No sustained provider run. |
+
+## Historical update · API request counts
+
+This update supersedes earlier quota requirements and historical counter evidence. See the [request-count build checks](evidence/requests/checks.txt).
+
+| Scope | Current status | Evidence |
+|---|---|---|
+| PRV-009 and UX-16 | PARTIAL | Desktop readiness and tasks share the default usage ledger. No application request-count quota. Offline admission across 250 calls retains usage and blocks concurrent delivery. No live billing trial. |
+| QAL-006 and FST-002 | PARTIAL | No persistent request counter, setup quota or tray selector. Per-task safeguards, consent and provider errors remain active. Sustained live measurement is outstanding. |
+
+## Historical GUI session
+
 
 [Current Windows run and historical reports](V3_RESULTS.md) · efb94db + local source fingerprint in the report. All 150 original IDs and 26 scenarios are retained. The six GUI requirements and UX-27 through UX-32 bring the totals to 156 and 32. Evidence from older revisions remains historical, including v2 and the scoped agent results. The new run takes precedence on overlapping checks. A working subcase never qualifies an entire requirement. MOCK ONLY describes simulated model responses.
 
