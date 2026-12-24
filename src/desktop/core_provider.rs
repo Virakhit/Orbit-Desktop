@@ -7,8 +7,9 @@ use orbit_desktop::provider::{
 };
 
 fn account(choice: &Choice) -> &'static str {
-    // Only one credential slot per service exists in this binary.
-    if choice.service == Service::Ollama {
+    if choice.service.uses_environment() {
+        "Windows OPENAI_API_KEY"
+    } else if choice.service == Service::Ollama {
         "loopback"
     } else {
         "OrbitDesktop Windows vault slot"

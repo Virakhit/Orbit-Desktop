@@ -3,12 +3,14 @@ mod budget;
 mod command;
 mod control;
 mod emergency;
+mod folder;
 #[cfg(test)]
 mod interactive;
 mod marks;
 mod model;
 mod native;
 mod notepad;
+mod semantic;
 mod services;
 mod session;
 mod settings;

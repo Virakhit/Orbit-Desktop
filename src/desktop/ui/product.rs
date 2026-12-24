@@ -13,8 +13,19 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, ODS_FOCUS, O
 mod motion;
 use motion::{Motion, Transition};
 
+use services::catalog::{self, Catalog};
+const LANGUAGE: i32 = 225;
+const ENV_SOURCE: i32 = 228;
+const VAULT_SOURCE: i32 = 229;
+const ACCESS: i32 = 219;
+const ADD: i32 = 220;
+const FULL: i32 = 221;
+const ASK: i32 = 222;
+const REVOKE: i32 = 223;
+const FETCH: i32 = 216;
+const FILTER: i32 = 217;
+const KEY_CHANGED: i32 = 218;
 const SETTINGS: i32 = 200;
-const DIAGNOSTICS: i32 = 201;
 const FORGET: i32 = 202;
 const TEXT_ONLY: i32 = 203;
 const STREAM: i32 = 204;
@@ -29,8 +40,8 @@ const HINT: i32 = 212;
 const LIMIT: i32 = 213;
 const RESUME: i32 = 215;
 const TITLE: i32 = 214;
-const MINIMIZE: i32 = 216;
-const RESTORED: i32 = 217;
+const MINIMIZE: i32 = 226;
+const RESTORED: i32 = 227;
 const ACCENT: COLORREF = COLORREF(0x715123);
 const PAPER: COLORREF = COLORREF(0xffffff);
 const INK: COLORREF = COLORREF(0x382619);
@@ -101,7 +112,7 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     let h = d.hwndItem;
     let dc = d.hDC;
     let n = d.CtlID as i32;
-    let primary = matches!(n, RUN | ALLOW);
+    let primary = matches!(n, RUN | ALLOW | FULL);
     let bg = if d.itemState.0 & ODS_SELECTED.0 != 0 {
         COLORREF(0xf0e4db)
     } else if n == EXIT {
@@ -227,6 +238,14 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
             let _ = SetFocus(Some(control(w, EDIT)));
         }
         WM_CONTEXTMENU if bar && HWND(k.0 as _) == w => post(w, PREFS),
+        WM_COMMAND
+            if !bar && k.0 & 65535 == MODEL as usize && k.0 >> 16 == CBN_EDITCHANGE as usize =>
+        {
+            post(w, FILTER)
+        }
+        WM_COMMAND if !bar && k.0 & 65535 == KEY as usize && k.0 >> 16 == EN_CHANGE as usize => {
+            post(w, KEY_CHANGED)
+        }
         WM_COMMAND if k.0 >> 16 == 0 || (k.0 >> 16 == 1 && k.0 & 65535 == SERVICE as usize) => {
             post(w, (k.0 & 65535) as _)
         }
@@ -277,10 +296,23 @@ unsafe extern "system" fn window(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESU
                 }
                 return LRESULT(MA_NOACTIVATE as _);
             }
-            if matches!(n, ALLOW | DENY | CLOSE | EXIT | MIC | STOP | SAMPLE)
-                && IsWindowEnabled(h).as_bool()
+            if matches!(
+                n,
+                ALLOW
+                    | DENY
+                    | CLOSE
+                    | EXIT
+                    | MIC
+                    | STOP
+                    | SAMPLE
+                    | ACCESS
+                    | REVOKE
+                    | ADD
+                    | FULL
+                    | ASK
+            ) && IsWindowEnabled(h).as_bool()
             {
-                if n == MIC && !ACTIVE.get() {
+                if matches!(n, MIC | ACCESS) && !ACTIVE.get() {
                     remember()
                 }
                 if (l.0 >> 16) as u32 == WM_LBUTTONDOWN {
@@ -514,6 +546,40 @@ impl Surface {
             add(MIC, w!("BUTTON"), "\u{e720}", button, [0, 10, 28, 28], 3)?;
             add(STOP, w!("BUTTON"), "Stop", button, [0, 11, 58, 28], 1)?;
             add(
+                224,
+                w!("STATIC"),
+                "Full Permission",
+                0,
+                [20, 44, 124, 20],
+                1,
+            )?;
+            add(ACCESS, w!("BUTTON"), "Access", button, [207, 5, 69, 32], 1)?;
+            add(REVOKE, w!("BUTTON"), "Revoke", button, [356, 5, 76, 32], 1)?;
+            add(
+                ADD,
+                w!("BUTTON"),
+                "Add window",
+                button,
+                [18, 202, 110, 34],
+                1,
+            )?;
+            add(
+                ASK,
+                w!("BUTTON"),
+                "Ask Every Time",
+                button,
+                [134, 202, 123, 34],
+                1,
+            )?;
+            add(
+                FULL,
+                w!("BUTTON"),
+                "Give Full Permission",
+                button,
+                [263, 202, 170, 34],
+                1,
+            )?;
+            add(
                 EXIT,
                 w!("BUTTON"),
                 "Exit Orbit",
@@ -574,19 +640,52 @@ impl Surface {
             add(11, w!("STATIC"), "Model ID", 0, [32, 160, 220, 21], 1)?;
             add(
                 MODEL,
-                w!("EDIT"),
+                w!("COMBOBOX"),
                 "",
-                field | WS_BORDER.0,
-                [32, 184, 352, 29],
+                tab | WS_VSCROLL.0 | CBS_DROPDOWN as u32 | CBS_AUTOHSCROLL as u32,
+                [32, 184, 224, 232],
                 0,
             )?;
-            add(HINT, w!("STATIC"), "", 0, [32, 225, 355, 43], 1)?;
+            send(w, MODEL, CB_SETDROPPEDWIDTH, 352, 0);
+            add(
+                FETCH,
+                w!("BUTTON"),
+                "Fetch Models",
+                button,
+                [264, 182, 120, 30],
+                1,
+            )?;
+            add(HINT, w!("STATIC"), "", 0, [32, 225, 355, 29], 1)?;
             add(
                 12,
                 w!("STATIC"),
                 "API key · Windows Credential Manager",
                 0,
                 [32, 268, 352, 21],
+                1,
+            )?;
+            add(
+                ENV_SOURCE,
+                w!("BUTTON"),
+                "OPENAI_API_KEY",
+                tab | WS_GROUP.0 | BS_RADIOBUTTON as u32,
+                [32, 256, 177, 30],
+                1,
+            )?;
+            add(
+                VAULT_SOURCE,
+                w!("BUTTON"),
+                "Enter / saved key",
+                tab | BS_RADIOBUTTON as u32,
+                [212, 256, 172, 30],
+                1,
+            )?;
+            add(
+                13,
+                w!("STATIC"),
+                "Using the Windows environment variable.",
+                0,
+                [32, 292, 352, 32],
                 1,
             )?;
             add(
@@ -634,7 +733,6 @@ impl Surface {
             )?;
             add(STOP, w!("BUTTON"), "Cancel", button, [32, 448, 352, 44], 1)?;
             for s in [
-                "Offline demo · deterministic",
                 "OpenAI",
                 "Anthropic",
                 "Ollama · local",
@@ -744,17 +842,11 @@ impl Surface {
             COMPACT.set(height == 42);
             self.shape(IsWindowVisible(control(self.w, EXIT)).as_bool());
         }
+        let full = bar && coordinator().full();
         for p in &self.parts {
             let id = GetDlgCtrlID(p.h);
             let mut rect = p.rect;
             if bar {
-                let stop_x = width - 82;
-                // A sibling repaint must never obscure the floating close icon.
-                let mic_x = if busy {
-                    stop_x - 36
-                } else {
-                    width - EXIT_SIZE - 24
-                };
                 match id {
                     EXIT => {
                         let size = px(EXIT_SIZE);
@@ -773,15 +865,40 @@ impl Surface {
                         }
                         continue;
                     }
-                    STOP => rect[0] = stop_x,
+                    STOP => rect[0] = width - if full { 166 } else { 82 },
+                    REVOKE => rect[0] = width - 100,
                     MIC => {
-                        rect[0] = mic_x;
-                        if !busy {
-                            rect[2] = 24;
+                        rect[0] = width
+                            - if full {
+                                202
+                            } else if busy {
+                                118
+                            } else {
+                                46
+                            }
+                    }
+                    EDIT => {
+                        rect[2] = if height == 42 {
+                            182
+                        } else {
+                            width
+                                - if full {
+                                    224
+                                } else if busy {
+                                    140
+                                } else {
+                                    68
+                                }
                         }
                     }
-                    EDIT => rect[2] = mic_x - rect[0] - 6,
-                    STATUS => rect[2] = width - 36,
+                    STATUS => {
+                        if full {
+                            rect[0] = 144;
+                        }
+                        rect[2] = width - rect[0] - 16;
+                    }
+                    CONTEXT if height == 340 => rect[3] = 204,
+                    ADD | FULL | ASK if height == 340 => rect[1] = 290,
                     _ => (),
                 }
                 if height > 300 && matches!(id, ALLOW | DENY | SAMPLE) {
@@ -810,7 +927,6 @@ impl Drop for Surface {
 #[derive(Clone)]
 struct Config {
     choice: Choice,
-    offline: bool,
     text_only: bool,
     stream: bool,
 }
@@ -818,10 +934,14 @@ impl Config {
     fn read(w: HWND) -> Self {
         let index = send(w, SERVICE, CB_GETCURSEL, 0, 0) as usize;
         Self {
-            offline: index == 0,
             choice: Choice {
-                service: SERVICES[index.saturating_sub(1).min(3)],
-                model: get(w, MODEL).trim().to_string(),
+                service: SERVICES[index.min(SERVICES.len() - 1)],
+                model: get(w, MODEL)
+                    .split("  ·  ")
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
             },
             text_only: checked(w, TEXT_ONLY),
             stream: checked(w, STREAM),
@@ -829,15 +949,16 @@ impl Config {
     }
     fn ready(&self) -> Ready {
         Ready {
-            text: (!self.offline).then(|| self.choice.clone()),
-            visual: (!self.offline && !self.text_only).then(|| self.choice.clone()),
+            text: Some(self.choice.clone()),
+            visual: (!self.text_only).then(|| self.choice.clone()),
         }
     }
     fn check(&self, ui: &JobUi) -> Fallible<()> {
         self.validate_capabilities(ui)?;
         ui.stop.check()?;
         services::LaunchPreferences {
-            offline: self.offline,
+            _legacy_offline: false,
+            openai_environment: Some(Service::OpenAI.uses_environment()),
             text_only: self.text_only,
             stream: self.stream,
         }
@@ -847,9 +968,6 @@ impl Config {
         let core = coordinator();
         let s = core.current()?;
         ui.stop.check()?;
-        if self.offline {
-            return command::offline_ready(&self.choice.model);
-        }
         let c = &self.choice;
         let key = core_live::provider::key(c, s);
         let dest = core_live::provider::destination(c);
@@ -866,8 +984,11 @@ impl Config {
         };
         ui.status("Checking the selected model…")?;
         admit("metadata", c.service.endpoint(true))?;
-        services::metadata(c, &ui.stop)?;
-        core.record_probe(s, &key, Mode::Connection)?;
+        if services::launch_metadata(c, &ui.stop)? {
+            core.record_probe(s, &key, Mode::Connection)?;
+        } else {
+            ui.status("List unavailable · testing the entered ID only")?;
+        }
         if c.service == Service::Go {
             return Err("Metadata available. Go desktop inference requires service clearance.");
         }
@@ -889,6 +1010,14 @@ impl Config {
             } else {
                 services::probe(c, &ui.stop, mode == Mode::VisualProbe)?
             }
+            if mode == Mode::VisualProbe {
+                ui.status("Checking a synthetic scroll proposal · no input")?;
+                admit("synthetic action", &dest)?;
+                services::action_probe(c, &ui.stop)?;
+            }
+            if core_live::provider::key(c, s) != key {
+                return Err("Credential changed during checks. Please retry.");
+            }
             core.record_probe(s, &key, mode)?;
         }
         ui.stop.check()?;
@@ -896,6 +1025,7 @@ impl Config {
     }
 }
 enum Job {
+    Discover(Sender<Catalog>),
     Readiness,
     Voice(Receiver<()>),
     Task(String),
@@ -917,6 +1047,11 @@ struct Running {
     sharing: bool,
 }
 struct App {
+    language: voice::AsrLanguage,
+    picking: bool,
+    credential: catalog::Key,
+    catalog: Catalog,
+    discovery: Option<Receiver<Catalog>>,
     motion: Option<Motion>,
     setup: Surface,
     bar: Surface,
@@ -938,10 +1073,58 @@ struct App {
     recall: bool,
     stop_key: &'static str,
     done: bool,
-    diag: bool,
     confirm: bool,
 }
 impl App {
+    fn fill(&self, query: &str, open: bool) {
+        let w = self.setup.w;
+        let pos = send(w, MODEL, CB_GETEDITSEL, 0, 0);
+        send(w, MODEL, CB_RESETCONTENT, 0, 0);
+        for name in self.catalog.filter(if open { query } else { "" }) {
+            send(w, MODEL, CB_ADDSTRING, 0, wide(name).as_ptr() as _);
+        }
+        text(w, MODEL, query);
+        if open {
+            let count = send(w, MODEL, CB_GETCOUNT, 0, 0);
+            send(w, MODEL, CB_SHOWDROPDOWN, usize::from(count > 0), 0);
+            text(w, MODEL, query);
+            send(w, MODEL, CB_SETEDITSEL, 0, pos);
+        }
+    }
+    fn clear_catalog(&mut self) {
+        let model = Config::read(self.setup.w).choice.model;
+        self.catalog = Catalog::default();
+        self.fill(&model, false);
+        text(self.setup.w, FETCH, "Fetch Models");
+    }
+    fn discover(&mut self) -> Fallible<()> {
+        if self.launched || self.active.is_some() || self.confirm || self.locked {
+            return Ok(());
+        }
+        let w = self.setup.w;
+        let cfg = Config::read(w);
+        self.clear_catalog();
+        let service = cfg.choice.service;
+        self.check_credential(service)?;
+        if matches!(service, Service::OpenAI | Service::Anthropic) {
+            let key = get(w, KEY);
+            text(w, KEY, "");
+            if !key.is_empty() {
+                service.store(key)?;
+                self.credential = catalog::Key::current(service);
+            }
+            service.check_source()?;
+            if !service.configured() {
+                return Err("Enter an API key to fetch this catalog.");
+            }
+        }
+        let (tx, rx) = channel();
+        self.config = cfg;
+        self.start(Job::Discover(tx), Mode::Connection, None, None)?;
+        self.discovery = Some(rx);
+        self.setup("Fetching model catalog… No inference.");
+        Ok(())
+    }
     fn cancel_motion(&mut self) {
         if let Some(motion) = self.motion.take() {
             unsafe {
@@ -994,17 +1177,47 @@ impl App {
     fn setup(&mut self, status: &str) {
         let w = self.setup.w;
         let cfg = Config::read(w);
-        let remote = !cfg.offline;
-        let vault = remote && cfg.choice.service != Service::Ollama;
+        let service = cfg.choice.service;
+        let env = service.uses_environment();
+        let vault = service != Service::Ollama && !env;
         let busy = self.active.is_some();
         let enabled = !self.confirm && !busy && !self.locked;
-        for n in [KEY, FORGET, 12] {
+        let openai = service == Service::OpenAI;
+        for (button, selected) in [(ENV_SOURCE, env), (VAULT_SOURCE, !env)] {
+            show(w, button, openai);
+            enable(w, button, openai && enabled);
+            send(w, button, BM_SETCHECK, selected as usize, 0);
+        }
+        show(w, 12, !openai && service != Service::Ollama);
+        text(
+            w,
+            12,
+            if vault && service.configured() {
+                "API key · configured · type to replace"
+            } else {
+                "API key · Windows Credential Manager"
+            },
+        );
+        show(w, 13, env);
+        if env {
+            text(
+                w,
+                13,
+                if service.configured() {
+                    "Using the Windows environment variable."
+                } else {
+                    "Set OPENAI_API_KEY in Windows first."
+                },
+            );
+        }
+        for n in [KEY, FORGET] {
             show(w, n, vault)
         }
         for n in [TEXT_ONLY, STREAM] {
-            show(w, n, remote && cfg.choice.service != Service::Go)
+            show(w, n, service != Service::Go)
         }
-        for n in [SERVICE, MODEL, KEY, FORGET, TEXT_ONLY, STREAM] {
+        show(w, FETCH, true);
+        for n in [SERVICE, MODEL, KEY, FORGET, TEXT_ONLY, STREAM, FETCH] {
             enable(w, n, enabled)
         }
         show(w, RUN, !busy && !self.confirm);
@@ -1012,60 +1225,62 @@ impl App {
         show(w, ALLOW, self.confirm);
         show(w, DENY, self.confirm);
         show(w, STOP, busy);
-        text(
-            w,
-            HINT,
-            if remote {
-                cfg.choice.service.endpoint(false)
-            } else {
-                "On this PC only · no API key or network.\r\nLimited editing, guidance and UI inspection."
-            },
-        );
+        text(w, HINT, service.endpoint(false));
         text(w, STATUS, status);
         unsafe {
-            self.setup
-                .place(self.display, 416, if remote { 520 } else { 420 }, busy);
+            self.setup.place(self.display, 416, 520, busy);
         }
     }
     fn select(&mut self, saved: Option<Choice>) {
         let w = self.setup.w;
         text(w, KEY, "");
-        let i = send(w, SERVICE, CB_GETCURSEL, 0, 0) as usize;
-        let model = saved
-            .map(|c| c.model)
-            .unwrap_or_else(|| ["offline-v1", "gpt-6-luna", "", "", ""][i].into());
-        text(w, MODEL, &model);
-        let note = match i {
-            0 => "Ready for an offline session. Microphone off.",
-            3 => "Local endpoints can forward data. Launch asks before synthetic checks.",
-            4 => "Catalog only. Desktop inference unavailable.",
+        self.clear_catalog();
+        text(w, MODEL, &saved.map(|c| c.model).unwrap_or_default());
+        let service = Config::read(w).choice.service;
+        self.credential = catalog::Key::current(service);
+        let note = match service {
+            Service::Ollama => {
+                "Local endpoints can forward data. Launch asks before synthetic checks."
+            }
+            Service::Go => "Catalog only. Desktop inference unavailable.",
+            Service::OpenAI if service.uses_environment() => {
+                "Fetch Models or type an ID. Launch asks before sending test requests."
+            }
             _ => {
-                let configured = SERVICES[i - 1].configured();
-                text(
-                    w,
-                    12,
-                    if configured {
-                        "API key · configured · type to replace"
-                    } else {
-                        "API key · Windows Credential Manager"
-                    },
-                );
                 send(
                     w,
                     KEY,
                     EM_SETCUEBANNER,
                     1,
-                    if configured {
+                    if service.configured() {
                         w!("Configured · type to replace")
                     } else {
                         w!("Enter API key")
                     }
                     .as_ptr() as _,
                 );
-                "Launch saves any new key to Windows and asks before potentially billable checks."
+                if service == Service::OpenAI {
+                    if service.configured() {
+                        "Saved key available. Leave blank to reuse it. Fetch or Launch saves a replacement to Windows."
+                    } else {
+                        "Enter an API key. Fetch or Launch saves it in Windows Credential Manager."
+                    }
+                } else {
+                    "Fetch or Launch saves a new key to Windows. Type to filter or enter an ID. Checks need approval."
+                }
             }
         };
         self.setup(note);
+    }
+    fn check_credential(&mut self, service: Service) -> Fallible<()> {
+        let current = catalog::Key::current(service);
+        if current != self.credential {
+            self.credential = current;
+            self.clear_catalog();
+            text(self.setup.w, KEY, "");
+            return Err("Credential changed. Review the source, then try again.");
+        }
+        Ok(())
     }
     fn launch(&mut self, approved: bool) -> Fallible<()> {
         if self.active.is_some() || self.launched || self.locked || self.confirm != approved {
@@ -1075,60 +1290,121 @@ impl App {
         self.confirm = false;
         let cfg = Config::read(w);
         let c = &cfg.choice;
-        if !cfg.offline {
-            if !c.valid() {
-                return Err("Enter a supported model ID for this provider.");
+        self.check_credential(c.service)?;
+        if self.catalog.len() > 0 && !self.catalog.matches(&catalog::Key::current(c.service)) {
+            self.clear_catalog();
+            return Err("Credential changed. Review the ID or fetch again.");
+        }
+        if !c.valid() {
+            return Err("Enter a supported model ID for this provider.");
+        }
+        if c.service != Service::Ollama {
+            let key = get(w, KEY);
+            text(w, KEY, "");
+            if !key.is_empty() {
+                self.clear_catalog();
+                c.service.store(key)?;
+                self.credential = catalog::Key::current(c.service);
             }
-            if c.service != Service::Ollama {
-                let key = get(w, KEY);
-                text(w, KEY, "");
-                if !key.is_empty() {
-                    c.service.store(key)?;
-                }
-                if !c.service.configured() {
-                    return Err("Enter an API key and launch again.");
-                }
+            c.service.check_source()?;
+            if !c.service.configured() {
+                return Err("Enter an API key and launch again.");
             }
-            if !approved {
-                self.confirm = true;
-                let calls = 1 + u8::from(!cfg.text_only) + u8::from(cfg.stream);
-                let notice=format!("Allow metadata + {calls} synthetic checks? May cost money. No screen/audio. Task calls · {} per session, {} per UTC day.",self.limit,self.limit*3);
-                self.setup(if c.service == Service::Go {
-                    "Allow one catalog request? No inference."
-                } else {
-                    &notice
-                });
-                return Ok(());
-            }
+        }
+        if !approved {
+            self.confirm = true;
+            let calls = 1 + 2 * u8::from(!cfg.text_only) + u8::from(cfg.stream);
+            let notice=format!("Allow metadata + {calls} synthetic checks? May cost money. No screen/audio. Task calls · {} per session, {} per UTC day.",self.limit,self.limit*3);
+            self.setup(if c.service == Service::Go {
+                "Allow one catalog request? No inference."
+            } else {
+                &notice
+            });
+            return Ok(());
         }
         coordinator().new_session()?;
-        if !cfg.offline {
-            crate::desktop::budget::begin(self.limit)?;
-        }
+        crate::desktop::budget::begin(self.limit)?;
         self.config = cfg;
         self.start(Job::Readiness, Mode::Connection, None, None)?;
         self.setup("Checking model…");
         Ok(())
     }
+    fn access(&mut self, add: bool) -> Fallible<()> {
+        let core = coordinator();
+        if self.active.is_some() || !self.launched {
+            return Ok(());
+        }
+        let mut selected = core.windows();
+        if add {
+            let t = candidate().ok_or(WHY.get())?;
+            if !self.restore(&t) {
+                return Err("Refocus the intended window before adding it.");
+            }
+            crate::desktop::core_native::desktop(&t, &StopToken::default())?;
+            selected.retain(|v| v.root != t.root);
+            selected.push(t);
+            core.select_windows(selected.clone(), false)?;
+        }
+        self.picking = true;
+        let b = self.bar.w;
+        let mut summary=String::from("Focus an app, then Access → Add window. Session only.\r\nAllow local reads, switches, navigation and reversible edits. No payments, sends, secrets or admin actions. Sharing, model calls and mic require consent.\r\n");
+        for (i, t) in selected.iter().enumerate() {
+            summary.push_str(&format!(
+                "{} · {}   PID {}   window {:X}\r\n",
+                i + 1,
+                t.path.rsplit('\\').next().unwrap_or("?"),
+                t.pid,
+                t.root.0
+            ));
+        }
+        text(
+            b,
+            STATUS,
+            if core.full() {
+                "Full Permission · selected windows"
+            } else {
+                "Ask Every Time · selected windows"
+            },
+        );
+        text(b, CONTEXT, &summary);
+        enable(b, FULL, !selected.is_empty());
+        self.layout(true);
+        Ok(())
+    }
     fn layout(&mut self, card: bool) {
+        if !card || self.active.is_some() {
+            self.picking = false;
+        }
+        let full = coordinator().full();
         self.cancel_motion();
         let b = self.bar.w;
         let busy = self.active.is_some();
         let ask = self.active.as_ref().is_some_and(|p| p.reply.is_some());
         let img = PREVIEW.with_borrow(Option::is_some);
         let (a, h) = if card {
-            if img {
+            if self.picking {
+                (450, 340)
+            } else if img {
                 (492, 520)
             } else {
                 (450, 252)
             }
         } else if busy {
-            (360, 74)
+            (if full { 450 } else { 360 }, 74)
+        } else if full {
+            (450, 74)
         } else {
-            (240 + OVERHANG, 36 + OVERHANG)
+            (322 + OVERHANG, 36 + OVERHANG)
         };
         unsafe { self.bar.place(self.display, a, h, busy) }
-        show(b, STOP, busy);
+        show(b, STOP, busy || full);
+        show(b, REVOKE, full);
+        show(b, ACCESS, !card && !busy && !full);
+
+        for n in [ADD, FULL, ASK] {
+            show(b, n, self.picking);
+        }
+        show(b, 224, full);
         show(b, STATUS, card || busy);
         show(b, CONTEXT, card);
         show(b, HINT, img && card);
@@ -1139,7 +1415,7 @@ impl App {
         );
         show(b, ALLOW, card && ask);
         show(b, DENY, card && ask);
-        show(b, CLOSE, card && !ask && !busy);
+        show(b, CLOSE, card && !ask && !busy && !self.picking);
         enable(b, MIC, !self.locked);
         enable(b, EDIT, !self.locked);
         unsafe {
@@ -1150,6 +1426,7 @@ impl App {
         }
     }
     fn result(&mut self, msg: &str) {
+        self.picking = false;
         self.last = msg.into();
         text(self.bar.w, STATUS, "Orbit  ·  Result");
         text(self.bar.w, CONTEXT, msg);
@@ -1164,6 +1441,11 @@ impl App {
     ) -> Fallible<()> {
         if self.active.is_some() || self.locked {
             return Err("Waiting for confirmed cleanup.");
+        }
+        if self.launched && self.credential != catalog::Key::current(self.config.choice.service) {
+            coordinator().revoke();
+            self.clear_catalog();
+            return Err("Credential changed. Reopen Settings and Launch again.");
         }
         let root = StopToken::default();
         if !self.emergency.arm(root.clone()) {
@@ -1189,6 +1471,8 @@ impl App {
                 previous: None,
                 origin: Some(Origin {
                     window: target.clone(),
+                    plan: matches!(&job,Job::Task(s) if mode!=Mode::Local&&!config.text_only&&command::needs_plan(command::route(s),s)),
+                    language: self.language,
                 }),
             },
         };
@@ -1201,7 +1485,14 @@ impl App {
             String::new()
         };
         let (speech, utterance) = sync_channel(1);
+        let expected = self.credential.clone();
         let worker = std::thread::spawn(move || {
+            if expected != catalog::Key::current(config.choice.service) {
+                return Outcome {
+                    text: "Credential changed. Review Settings.".into(),
+                    safe: true,
+                };
+            }
             bridge.install();
             let core = coordinator();
             match job {
@@ -1221,6 +1512,21 @@ impl App {
                         };
                     }
                     let res = match other {
+                        Job::Discover(tx) => (|| {
+                            let dest = config.choice.service.endpoint(true);
+                            core.admit(
+                                core.permit(
+                                    core.current()?,
+                                    Capability::Text,
+                                    "catalog only",
+                                    dest,
+                                )?,
+                                Lane::Provider,
+                                dest,
+                            )?;
+                            let list = catalog::fetch(Some(config.choice.service), &ui.stop)?;
+                            tx.send(list).map_err(|_| "Setup closed")
+                        })(),
                         Job::Readiness => config.check(&ui),
                         Job::Playback(s) => {
                             use windows::Win32::System::Com::*;
@@ -1318,13 +1624,22 @@ impl App {
             }
             _ => (),
         }
-        let mode = command::mode(intent, self.config.offline)?;
-        let special = intent == Intent::Display
+        let folder = crate::desktop::folder::requested(&goal).is_some();
+        let plan = !folder && !self.config.text_only && command::needs_plan(intent, &goal);
+        let mode = if folder && intent == Intent::Inspect {
+            Mode::Local
+        } else if plan {
+            Mode::Navigate
+        } else {
+            command::mode(intent)?
+        };
+        let special = folder
+            || intent == Intent::Display
             || (intent == Intent::Act && crate::desktop::notepad::requested(&goal));
-        if !self.config.offline && self.config.text_only && mode != Mode::Answer {
+        if self.config.text_only && mode != Mode::Answer && !folder {
             return Err("Text only. Open Settings to check vision and actions first.");
         }
-        let target = if !special && mode != Mode::Answer {
+        let target = if !special && mode != Mode::Answer && (!plan || candidate().is_some()) {
             let t = candidate().ok_or(WHY.get())?;
             if !self.restore(&t) {
                 return Err("Original target changed. Refocus the intended window.");
@@ -1367,6 +1682,7 @@ impl App {
         text(self.bar.w, CONTEXT, "");
     }
     fn stop(&mut self) {
+        coordinator().stop();
         if self.after == Some(MIC) {
             self.after = None
         }
@@ -1407,6 +1723,7 @@ impl App {
             return Err("Cleanup unconfirmed. Work locked. Check devices and partial effects.");
         }
         let t = outcome.text;
+        let discovery = self.discovery.take();
         if let Some(action) = self.after.take() {
             return self.event(action);
         }
@@ -1417,6 +1734,24 @@ impl App {
             }
             if !t.is_empty() {
                 self.setup(&t);
+                return Ok(());
+            }
+            if self.credential != catalog::Key::current(self.config.choice.service) {
+                self.clear_catalog();
+                return Err("Credential changed. Review the source and try again.");
+            }
+            if let Some(rx) = discovery {
+                let catalog = rx
+                    .try_recv()
+                    .map_err(|_| "No catalog. Try again or type an ID.")?;
+                let cfg = Config::read(self.setup.w);
+                if !catalog.matches(&catalog::Key::current(cfg.choice.service)) {
+                    return Err("Provider changed. Fetch again.");
+                }
+                self.catalog = catalog;
+                self.fill(&cfg.choice.model, false);
+                text(self.setup.w, FETCH, "Refresh");
+                self.setup(&format!("{} models · Type to filter or enter an ID. Launch checks capabilities separately.",self.catalog.len()));
                 return Ok(());
             }
             self.launched = true;
@@ -1459,15 +1794,15 @@ impl App {
             }
             self.result(&t)
         } else {
-            let verified = matches!(
-                command::route(&p.goal),
-                Intent::Inspect | Intent::Display | Intent::Act
-            ) && coordinator().snapshot().1 == core_live::State::Completed
+            let verified = (t.starts_with("Verified ")
+                || matches!(
+                    command::route(&p.goal),
+                    Intent::Inspect | Intent::Display | Intent::Act
+                ))
+                && coordinator().snapshot().1 == core_live::State::Completed
                 && (t.starts_with("Verified ")
                     || (t.starts_with("Primary monitor (only active display)")
                         && t.contains("Verified in Settings"))
-                    || t.starts_with("Answer and completion verified")
-                    || t.starts_with("Visible fixture")
                     || t.starts_with("Editor read-back"));
             if verified {
                 self.verified = t
@@ -1480,6 +1815,8 @@ impl App {
                 };
             }
             let report = if command::route(&p.goal) == Intent::Answer
+                && !t.starts_with("Verified")
+                && (self.config.text_only || !command::needs_plan(Intent::Answer, &p.goal))
                 && coordinator().snapshot().1 == core_live::State::Completed
             {
                 format!("Model interpretation\r\n{t}")
@@ -1527,7 +1864,8 @@ impl App {
                         return Ok(());
                     }
                     if self.motion.is_none()
-                        && !unsafe { IsWindowVisible(control(self.bar.w, CLOSE)) }.as_bool()
+                        && (self.picking
+                            || !unsafe { IsWindowVisible(control(self.bar.w, CLOSE)) }.as_bool())
                     {
                         self.layout(false)
                     }
@@ -1585,6 +1923,12 @@ impl App {
         while let Ok(m) = p.rx.try_recv() {
             match m {
                 Message::Status(s) => {
+                    if s.starts_with("Working")
+                        || s.starts_with("Checking editor")
+                        || s.starts_with("Switching")
+                    {
+                        p.sharing = false;
+                    }
                     if p.sharing && !s.starts_with("Sharing") {
                         text(b, STATUS, &format!("Sharing · {s}"))
                     } else {
@@ -1601,8 +1945,12 @@ impl App {
                     PAINTED.set(false);
                     PREVIEW.replace(preview);
                     p.reply = Some(reply);
-                    if p.target.is_none() && foreground() != id(b) {
-                        p.target = Window::bind().ok();
+                    if foreground() != id(b) {
+                        if let Ok(current) = Window::bind() {
+                            if p.target.is_none() || coordinator().bound_to(&current) {
+                                p.target = Some(current);
+                            }
+                        }
                     }
                     text(
                         b,
@@ -1681,6 +2029,19 @@ impl App {
         let w = self.setup.w;
         let b = self.bar.w;
         match n {
+            ACCESS => self.access(false)?,
+            ADD if self.picking => self.access(true)?,
+            ASK | FULL if self.picking && self.active.is_none() => {
+                coordinator().select_windows(coordinator().windows(), n == FULL)?;
+                self.layout(false)
+            }
+            REVOKE if self.launched => {
+                coordinator().revoke();
+                self.stop();
+                if self.active.is_none() {
+                    self.result("Access revoked · Ask Every Time.")
+                }
+            }
             MINIMIZE if self.launched && self.active.is_none() => {
                 self.animate(Transition::Minimize)
             }
@@ -1693,7 +2054,7 @@ impl App {
                     self.stop()
                 }
             }
-            EXIT | SETTINGS | END | DIAGNOSTICS => {
+            EXIT | SETTINGS | END => {
                 if self.active.is_some() || self.paused.is_some() || !get(b, EDIT).is_empty() {
                     let ok = unsafe {
                         MessageBoxW(
@@ -1720,8 +2081,7 @@ impl App {
                 if self.locked && n != EXIT {
                     return Err("Cleanup unconfirmed. Restart after manual recovery.");
                 }
-                if n == EXIT || n == DIAGNOSTICS {
-                    self.diag = n == DIAGNOSTICS;
+                if n == EXIT {
                     self.animate(Transition::Exit);
                     return Ok(());
                 }
@@ -1756,6 +2116,10 @@ impl App {
                     self.limit,
                     self.limit * 3
                 );
+                let lang = format!(
+                    "Speech language · {} (click to cycle)",
+                    self.language.code()
+                );
                 let pace = format!("Action speed · {} ms", action_speed().delay_ms());
                 for (cmd, label) in [
                     (RECALL, "Open Command Bar    Ctrl+Alt+O"),
@@ -1768,8 +2132,10 @@ impl App {
                     (READ_ALOUD, "Read results aloud · Windows voice"),
                     (SETTINGS, "Settings"),
                     (STOP, "Stop"),
+                    (ACCESS, "Computer access…"),
+                    (REVOKE, "Revoke Full Permission"),
+                    (LANGUAGE, &lang),
                     (END, "End Session"),
-                    (DIAGNOSTICS, "Advanced · Diagnostics"),
                     (EXIT, "Exit"),
                 ] {
                     let flags = if cmd == READ_ALOUD && self.speech {
@@ -1824,6 +2190,31 @@ impl App {
                     self.layout(false)
                 } else {
                     self.setup("Display changed. Check setup.")
+                }
+            }
+            FETCH => self.discover()?,
+            KEY_CHANGED if !self.launched && self.active.is_none() && self.catalog.len() > 0 => {
+                self.clear_catalog()
+            }
+            FILTER if !self.launched && self.active.is_none() && self.catalog.len() > 0 => {
+                if self
+                    .catalog
+                    .matches(&catalog::Key::current(Config::read(w).choice.service))
+                {
+                    self.fill(&get(w, MODEL), true);
+                } else {
+                    self.clear_catalog();
+                }
+            }
+            ENV_SOURCE | VAULT_SOURCE
+                if !self.launched && !self.confirm && self.active.is_none() && !self.locked =>
+            {
+                let choice = Config::read(w).choice;
+                if choice.service == Service::OpenAI
+                    && choice.service.uses_environment() != (n == ENV_SOURCE)
+                {
+                    services::choose_openai_source(Some(n == ENV_SOURCE));
+                    self.select(Some(choice));
                 }
             }
             SERVICE if !self.launched && !self.confirm && self.active.is_none() => {
@@ -1882,6 +2273,18 @@ impl App {
                     text(b, EDIT, &s);
                     self.result("Review previous effects. Refocus the target before submitting again. Fresh permissions required.");
                 }
+            }
+            LANGUAGE if self.active.is_none() => {
+                use voice::AsrLanguage::*;
+                self.language = match self.language {
+                    Auto => Thai,
+                    Thai => English,
+                    English => Auto,
+                };
+                self.result(&format!(
+                    "Speech · {} · local staged whisper.cpp. Tap mic to start or interrupt.",
+                    self.language.code()
+                ));
             }
             READ_ALOUD => self.speech = !self.speech,
             ALLOW | DENY | SAMPLE => self.decide(n)?,
@@ -1967,19 +2370,21 @@ pub(super) unsafe fn run() -> Fallible<bool> {
         return Err("Tray unavailable. Restart Explorer and try again.");
     }
     let options = services::LaunchPreferences::load();
-    let saved = if options.offline {
-        None
-    } else {
-        Choice::load()
-    };
+    services::choose_openai_source(options.openai_environment);
+    let saved = Choice::load();
     send(w, TEXT_ONLY, BM_SETCHECK, options.text_only as usize, 0);
     send(w, STREAM, BM_SETCHECK, options.stream as usize, 0);
     let index = saved
         .as_ref()
         .and_then(|c| SERVICES.iter().position(|s| s == &c.service))
-        .map_or(0, |i| i + 1);
+        .unwrap_or_default();
     send(w, SERVICE, CB_SETCURSEL, index, 0);
     let mut a = App {
+        language: voice::AsrLanguage::Auto,
+        picking: false,
+        credential: catalog::Key::current(SERVICES[index]),
+        catalog: Catalog::default(),
+        discovery: None,
         motion: None,
         setup,
         bar,
@@ -2001,7 +2406,6 @@ pub(super) unsafe fn run() -> Fallible<bool> {
         recall,
         stop_key,
         done: false,
-        diag: false,
         confirm: false,
     };
     a.select(saved);
@@ -2043,7 +2447,26 @@ pub(super) unsafe fn run() -> Fallible<bool> {
             let id = GetDlgCtrlID(m.hwnd);
             if m.hwnd == control(b, EDIT) {
                 a.event(EDIT)
-            } else if matches!(id, RUN | DENY | ALLOW | STOP | CLOSE | EXIT | MIC | SAMPLE) {
+            } else if !a.launched && send(w, MODEL, CB_GETDROPPEDSTATE, 0, 0) != 0 {
+                send(w, MODEL, CB_SHOWDROPDOWN, 0, 0);
+                Ok(())
+            } else if matches!(
+                id,
+                ACCESS
+                    | REVOKE
+                    | FULL
+                    | ADD
+                    | ASK
+                    | FETCH
+                    | RUN
+                    | DENY
+                    | ALLOW
+                    | STOP
+                    | CLOSE
+                    | EXIT
+                    | MIC
+                    | SAMPLE
+            ) {
                 a.event(id)
             } else if !a.launched && !a.confirm {
                 a.event(RUN)
@@ -2069,5 +2492,5 @@ pub(super) unsafe fn run() -> Fallible<bool> {
     let _ = KillTimer(Some(w), 2);
     let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
     let _ = UnregisterHotKey(Some(w), RECALL);
-    Ok(a.diag)
+    Ok(false)
 }

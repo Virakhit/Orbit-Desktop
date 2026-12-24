@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 pub struct Origin {
     pub window: Option<Window>,
+    pub plan: bool,
+    pub language: super::voice::AsrLanguage,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -224,21 +226,31 @@ pub fn literal(goal: &str) -> Option<&str> {
     }
     (safe_text(value) && value.len() <= 512 && !value.contains('\r')).then_some(value)
 }
-pub fn mode(intent: Intent, offline: bool) -> Fallible<Mode> {
+/// Direct shortcuts save a planning round trip for high-confidence single
+/// operations. Everything else goes to the provider with no initial authority.
+pub fn needs_plan(intent: Intent, goal: &str) -> bool {
+    let t = goal.trim().to_lowercase();
+    match intent {
+        Intent::Answer => !(t.starts_with("what is ") && t.ends_with('?') && !t.contains("my ")),
+        Intent::Inspect => !t.starts_with("inspect ") && !t.starts_with("อ่าน"),
+        Intent::Act => {
+            literal(goal).is_none() && !t.starts_with("scroll ") && !super::notepad::requested(goal)
+        }
+        _ => false,
+    }
+}
+pub fn mode(intent: Intent) -> Fallible<Mode> {
     use Intent::*;
-    match (intent,offline) {
-        (Answer,true)=>Err("Offline demo has no language model. Ask about a visible window or choose a provider in Settings."),
-        (Inspect|Guide|Act|Display,true)=>Ok(Mode::Local),
-        (Answer,false)=>Ok(Mode::Answer),
-        (Inspect,false)=>Ok(Mode::Inspect),
-        (Guide,false)=>Ok(Mode::Guide),
-        (Act|Display,false)=>Ok(Mode::Navigate),
-        _=>Err("Please clarify the intended action and target. Nothing was sent.")
+    match intent {
+        Answer => Ok(Mode::Answer),
+        Inspect => Ok(Mode::Inspect),
+        Guide => Ok(Mode::Guide),
+        Act | Display => Ok(Mode::Navigate),
+        _ => Err("Please clarify the intended action and target. Nothing was sent."),
     }
 }
 
-// Deterministic offline next-step provider. It receives the observed prefix,
-// never an HWND, sender, consent reply or input handle.
+// Chunk a confirmed exact edit only while readback is still a matching prefix.
 fn next_edit(scope: &Scope, exact: &str, observed: &str) -> Fallible<Step> {
     let rest = exact
         .strip_prefix(observed)
@@ -265,20 +277,6 @@ fn next_edit(scope: &Scope, exact: &str, observed: &str) -> Fallible<Step> {
     scope.validate(&p)?;
     Ok(p)
 }
-pub fn offline_ready(model: &str) -> Fallible<()> {
-    if model != "offline-v1" {
-        return Err("Use offline-v1 for the offline demo.");
-    }
-    let scope = Scope {
-        job: 1,
-        revision: 1,
-        target: "synthetic".into(),
-        mode: Mode::Navigate,
-        width: 10,
-        height: 10,
-    };
-    next_edit(&scope, "abcdefg", "abc").map(|_| ())
-}
 pub fn edit_loop(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
     let exact = literal(goal).ok_or("Specify the exact text for the blank editor.")?;
     let core = coordinator();
@@ -287,13 +285,15 @@ pub fn edit_loop(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
     w.blank(&ui.stop)?;
     let initial = core.current()?;
     let prompt=format!("Type in this blank editor only?\r\n{exact}\r\n{}\r\nUp to 86 steps · 60 s · no save or submit.",w.name());
-    core.request(initial, Capability::Control, || {
-        if matches!(ui.ask(prompt, None, None)?, Decision::Allow(None)) {
-            Ok(())
-        } else {
-            Err("Edit declined. No input sent.")
-        }
-    })?;
+    if !core.covered(initial, &identity, Capability::Control)? {
+        core.request(initial, Capability::Control, || {
+            if matches!(ui.ask(prompt, None, None)?, Decision::Allow(None)) {
+                Ok(())
+            } else {
+                Err("Edit declined. No input sent.")
+            }
+        })?;
+    }
     let issued = Instant::now();
     let activity = d.begin_edit()?;
     w.blank(&ui.stop)?;
@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(route("ดูอีกที"), Intent::Recheck);
         assert_eq!(route("เห็นอะไร"), Intent::Inspect);
         assert_eq!(route("Actually, stop"), Intent::Correct);
-        assert!(mode(Intent::Clarify, false).is_err());
+        assert!(mode(Intent::Clarify).is_err());
     }
     #[test]
     fn changed_literals_and_stale_prefix() {

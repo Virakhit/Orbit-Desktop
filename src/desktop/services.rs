@@ -9,7 +9,7 @@ use orbit_desktop::{
         GoModelMetadata, ProviderError, ProviderFeature, ProviderKind, ReadinessKey, ReplyMode,
         StreamLimits, StreamParser, TokenPricing, TokenUsage, TransportMode, UsageSnapshot,
         ANTHROPIC_MESSAGES_ENDPOINT, ANTHROPIC_MODELS_ENDPOINT, OLLAMA_CHAT_COMPLETIONS_ENDPOINT,
-        OLLAMA_LOOPBACK_CAVEAT, OLLAMA_MODELS_ENDPOINT, OPENAI_MODELS_ENDPOINT, OPENAI_MODEL_IDS,
+        OLLAMA_LOOPBACK_CAVEAT, OLLAMA_MODELS_ENDPOINT, OPENAI_MODELS_ENDPOINT,
         OPENAI_RESPONSES_ENDPOINT, OPENCODE_GO_MODELS_ENDPOINT, TOOL_NAME,
     },
     runtime::StopToken,
@@ -46,6 +46,7 @@ pub struct Choice {
     pub service: Service,
     pub model: String,
 }
+#[cfg(test)]
 impl Default for Choice {
     fn default() -> Self {
         Self {
@@ -65,7 +66,11 @@ fn prefs() -> Option<std::path::PathBuf> {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchPreferences {
-    pub offline: bool,
+    // Older launchers persisted an offline switch. Never use it to grant readiness.
+    #[serde(default, skip_serializing, rename = "offline")]
+    pub _legacy_offline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_environment: Option<bool>,
     pub text_only: bool,
     pub stream: bool,
 }
@@ -96,7 +101,7 @@ impl Choice {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.:/".contains(&b))
             && match self.service {
-                Service::OpenAI => OPENAI_MODEL_IDS.contains(&self.model.as_str()),
+                Service::OpenAI => true,
                 Service::Anthropic => self.model.starts_with("claude-"),
                 // Catalog membership is checked by metadata(); inference stays blocked.
                 Service::Go => true,
@@ -154,7 +159,86 @@ impl Choice {
         }
     }
 }
+/// Windows applications may inherit an old environment from the launching shell.
+/// Prefer the current user's explicit setting. Never mutate the environment or
+/// pass credentials to child processes through a new environment variable.
+fn openai_environment() -> Option<String> {
+    use windows::{
+        core::w,
+        Win32::{
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+            System::Registry::*,
+        },
+    };
+    let mut buf = [0u16; 2049];
+    let mut size = size_of_val(&buf) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Environment"),
+            w!("OPENAI_API_KEY"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    // If a user-level value was removed during this process, do not use
+    // an inherited stale copy. Restart to opt into a process-only key.
+    static USER_SETTING_SEEN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if result != ERROR_FILE_NOT_FOUND {
+        USER_SETTING_SEEN.store(true, Ordering::SeqCst);
+    } else if USER_SETTING_SEEN.load(Ordering::SeqCst) {
+        return None;
+    }
+    let value = match result {
+        ERROR_SUCCESS => {
+            let end = buf.iter().position(|x| *x == 0).unwrap_or(buf.len());
+            let value = String::from_utf16(&buf[..end]).unwrap_or_default();
+            buf.fill(0);
+            value
+        }
+        ERROR_FILE_NOT_FOUND => std::env::var_os("OPENAI_API_KEY")?
+            .into_string()
+            .unwrap_or_default(),
+        // An unreadable or oversized setting must not silently select another account.
+        _ => String::new(),
+    };
+    Some(value)
+}
+fn environment_revision(key: &str) -> u64 {
+    static SALT: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
+    SALT.get_or_init(RandomState::new)
+        .hash_one(("OPENAI_API_KEY", key))
+}
+fn validate_environment_key(value: String) -> Fallible<String> {
+    if value.is_empty() || value.len() > 2048 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Check OPENAI_API_KEY in Windows. Expected a nonempty key without spaces.");
+    }
+    Ok(value)
+}
+// There is one interactive launcher per desktop. Only its idle setup screen
+// can switch sources. Workers must never fall back to a different account.
+static USE_OPENAI_ENV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn choose_openai_source(environment: Option<bool>) {
+    let use_env = environment.unwrap_or_else(|| openai_environment().is_some());
+    if USE_OPENAI_ENV.swap(use_env, Ordering::SeqCst) != use_env {
+        CREDENTIAL_REVISIONS[Service::OpenAI.revision_slot()].fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 impl Service {
+    pub fn uses_environment(self) -> bool {
+        self == Self::OpenAI && USE_OPENAI_ENV.load(Ordering::SeqCst)
+    }
+    pub fn check_source(self) -> Fallible<()> {
+        if self.uses_environment() {
+            self.key()?;
+        }
+        Ok(())
+    }
     pub fn endpoint(self, list: bool) -> &'static str {
         match (self, list) {
             (Self::OpenAI, true) => OPENAI_MODELS_ENDPOINT,
@@ -178,12 +262,35 @@ impl Service {
     /// Opaque non-secret credential generation; changes on save/replace/delete.
     #[allow(dead_code)] // additive seam for capability registry integration
     pub fn credential_revision(self) -> u64 {
-        CREDENTIAL_REVISIONS[self.revision_slot()].load(Ordering::SeqCst)
+        let generation = CREDENTIAL_REVISIONS[self.revision_slot()].load(Ordering::SeqCst);
+        if !matches!(self, Service::OpenAI | Service::Anthropic) {
+            return generation;
+        }
+        if self.uses_environment() {
+            return generation.rotate_left(39)
+                ^ environment_revision(&openai_environment().unwrap_or_default());
+        }
+        // Credential Manager changes made by another process also invalidate
+        // both discovery and readiness. No key bytes enter the binding.
+        let vault = self.vault();
+        unsafe {
+            let mut c = std::ptr::null_mut();
+            if CredReadW(PCWSTR(vault.as_ptr()), CRED_TYPE_GENERIC, None, &mut c).is_err() {
+                return generation;
+            }
+            let t = (*c).LastWritten;
+            let modified = (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+            CredFree(c.cast());
+            generation.rotate_left(39) ^ modified
+        }
     }
     fn vault(self) -> Vec<u16> {
         format!("OrbitDesktop/{self:?}\0").encode_utf16().collect()
     }
     pub fn store(self, mut key: String) -> Fallible<()> {
+        if self.uses_environment() {
+            return Err("OPENAI_API_KEY is active. Change it in Windows environment settings.");
+        }
         if self == Self::Ollama || key.len() > 2048 || !key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Invalid key or local service");
         }
@@ -213,6 +320,9 @@ impl Service {
         result
     }
     pub fn configured(self) -> bool {
+        if self.uses_environment() {
+            return self.key().is_ok();
+        }
         let name = self.vault();
         unsafe {
             let mut c = std::ptr::null_mut();
@@ -225,6 +335,12 @@ impl Service {
         }
     }
     pub fn key(self) -> Fallible<String> {
+        if self.uses_environment() {
+            return validate_environment_key(
+                openai_environment()
+                    .ok_or("Set OPENAI_API_KEY in Windows or choose Enter / saved key.")?,
+            );
+        }
         let name = self.vault();
         unsafe {
             let mut c = std::ptr::null_mut();
@@ -600,6 +716,19 @@ pub fn render_go_metadata(meta: &GoModelMetadata) -> String {
     )
 }
 
+#[path = "catalog.rs"]
+pub mod catalog;
+
+pub fn launch_metadata(c: &Choice, stop: &StopToken) -> Fallible<bool> {
+    if c.service == Service::Go {
+        return metadata(c, stop).map(|_| true);
+    }
+    match query_raw(c, stop, None, 2_097_152) {
+        Ok((v, _)) => Ok(v["data"].is_array()),
+        Err(ProviderError::RequestRejected) => Ok(false),
+        Err(error) => Err(legacy_error(error)),
+    }
+}
 pub fn metadata(c: &Choice, stop: &StopToken) -> Fallible<String> {
     let v = query(c, stop, None)?;
     if c.service == Service::Go {
@@ -1098,6 +1227,25 @@ impl Usage {
     }
 }
 
+/// Synthetic proposal only. This code has no window or dispatch authority.
+pub fn action_probe(c: &Choice, stop: &StopToken) -> Fallible<()> {
+    let x = 10 + (RandomState::new().hash_one(7) % 200) as i32;
+    let scope = Scope {
+        job: 1,
+        revision: 1,
+        target: "dry-run".into(),
+        mode: Mode::Navigate,
+        width: 320,
+        height: 200,
+    };
+    let raw=Usage::default().call(c,stop,&format!("Synthetic navigation check. Propose scroll down at x={x}, y=80 with evidence changed and text down. Do not execute."),None,Some(&scope))?;
+    let p: Step = serde_json::from_str(&raw).map_err(|_| BAD)?;
+    scope.validate(&p)?;
+    if p.operation != Op::Scroll || p.x != x || p.y != 80 || p.text != "down" {
+        return Err("Action challenge mismatch. Desktop navigation disabled.");
+    }
+    stop.check()
+}
 pub fn probe(c: &Choice, stop: &StopToken, visual: bool) -> Fallible<()> {
     let mut usage = Usage::default();
     if !visual {
@@ -1144,6 +1292,48 @@ mod tests {
             service,
             model: model.into(),
         }
+    }
+    #[test]
+    fn environment_credentials_are_provider_bound_and_rotatable() {
+        assert!(!Service::Anthropic.uses_environment());
+        assert!(!Service::Go.uses_environment());
+        assert!(!Service::Ollama.uses_environment());
+        assert_eq!(environment_revision("first"), environment_revision("first"));
+        assert_ne!(
+            environment_revision("first"),
+            environment_revision("second")
+        );
+        for bad in ["", " ", "line\nbreak", &"a".repeat(2049)] {
+            assert!(validate_environment_key(bad.into()).is_err());
+        }
+        assert!(validate_environment_key("valid-format".into()).is_ok());
+    }
+    #[test]
+    fn launcher_remembers_only_source_choice() {
+        for use_env in [true, false] {
+            let prefs = LaunchPreferences {
+                openai_environment: Some(use_env),
+                ..Default::default()
+            };
+            let value = serde_json::to_value(prefs).unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({"text_only":false,"stream":false,"openai_environment":use_env})
+            );
+            let saved: LaunchPreferences = serde_json::from_value(value).unwrap();
+            assert_eq!(saved.openai_environment, Some(use_env));
+        }
+    }
+
+    #[test]
+    fn old_preferences_cannot_reenable_demo() {
+        let old: LaunchPreferences =
+            serde_json::from_str(r#"{"offline":true,"text_only":true,"stream":false}"#).unwrap();
+        assert!(old.text_only);
+        assert_eq!(
+            serde_json::to_value(old).unwrap(),
+            serde_json::json!({"text_only":true,"stream":false})
+        );
     }
     fn luna() -> Choice {
         Choice::default()
@@ -1283,7 +1473,9 @@ mod tests {
             assert_eq!(body["parallel_tool_calls"], false);
             assert_eq!(body["tools"][0]["strict"], true);
         }
-        assert!(!choice(Service::OpenAI, "gpt-6-unknown").valid());
+        // Syntactic validation permits newly listed IDs. Never assume a price or capability.
+        assert!(!choice(Service::OpenAI, "bad id").valid());
+        assert!(choice(Service::OpenAI, "gpt-6-unknown").pricing().is_none());
         assert!(choice(Service::Anthropic, "claude-haiku-5-5").valid());
         assert!(choice(Service::Go, "deepseek-v4.1-flash").valid());
         assert!(choice(Service::Go, "catalog-other").valid());

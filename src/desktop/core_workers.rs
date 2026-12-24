@@ -75,7 +75,9 @@ impl SessionCoordinator {
         })
     }
     pub fn revoke(&self) {
-        self.stop()
+        let mut i = self.lock();
+        i.access = Access::default();
+        i.cancel(State::Stopping);
     }
     fn validate(a: &Active, g: &Permission, lane: Lane, destination: &str) -> Fallible<()> {
         if g.stamp != a.stamp
@@ -245,6 +247,34 @@ impl SessionCoordinator {
             media_type: source.media_type.clone(),
             mask,
         })
+    }
+    /// Only an already verified renderer focus change on this exact window
+    /// can retain the mask. Never transfer a grant across windows or jobs.
+    pub(in crate::desktop) fn follow_field(
+        &self,
+        g: &mut Sharing,
+        old: &TargetIdentity,
+        current: &TargetIdentity,
+    ) -> Fallible<()> {
+        let i = self.lock();
+        let s = i.active.as_ref().ok_or(STALE)?.stamp;
+        let a = i.check(s)?;
+        let mut expected = old.clone();
+        expected.focus = current.focus;
+        if a.target.as_ref() != Some(current)
+            || expected != *current
+            || a.uncertain
+            || a.observation.is_some()
+            || g.permit.target.as_ref() != Some(old)
+            || (Stamp {
+                observation: s.observation,
+                ..g.permit.stamp
+            }) != s
+        {
+            return Err(STALE);
+        }
+        g.permit.target = Some(current.clone());
+        Ok(())
     }
     pub fn sample(
         &self,

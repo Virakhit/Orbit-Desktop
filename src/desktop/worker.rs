@@ -262,7 +262,7 @@ impl Flow<'_> {
                     )
                 })?
             else {
-                return Err("Sharing denied. Use Scripted for local processing.");
+                return Err("Sharing denied. Display check cancelled.");
             };
             validate_preview(&image, &preview)?;
             image = preview;
@@ -280,7 +280,7 @@ impl Flow<'_> {
         self.ui.status(if self.ui.destination().is_some() {
             "Sending only the reviewed crop to the selected model"
         } else {
-            "Local scripted provider · no network"
+            "Local observation only"
         })?;
         let core = coordinator();
         let stamp = core.current()?;
@@ -577,6 +577,10 @@ fn run(ui: &JobUi, command: String) -> Fallible<Outcome> {
             && super::command::route(&command) != super::command::Intent::Display)
     {
         return super::session::run(ui, &command, req);
+    }
+    #[cfg(not(test))]
+    if ui.destination().is_none() {
+        return Err("Display requires a verified provider.");
     }
     let displays = layout()?;
     let primary = displays

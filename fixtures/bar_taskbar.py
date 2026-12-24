@@ -1,4 +1,4 @@
-"""Opt-in, serial Windows 11 taskbar smoke. Use an idle desktop and offline profile only."""
+"""Opt-in, serial Windows 11 taskbar smoke. Use an idle desktop and operator-approved model."""
 import ctypes as c
 import os
 import subprocess
@@ -60,7 +60,6 @@ def sample(stop, frames):
 
 def setup(window):
     task_button(window)
-    f.click(window, 101)
 
 
 def test():

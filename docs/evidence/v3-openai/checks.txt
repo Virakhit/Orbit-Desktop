@@ -1,0 +1,30 @@
+openai-env (744, 236, 432, 559) dpi 96
+openai-catalog 95 95 models · Type to filter or enter an ID. Launch checks capabilities separately.
+openai-catalog (744, 236, 432, 559) dpi 96
+openai-refresh 95 95 models · Type to filter or enter an ID. Launch checks capabilities separately.
+openai-refresh (744, 236, 432, 559) dpi 96
+Saved ID returned by provider True
+Search filtered catalog to 2
+openai-declined (744, 236, 432, 559) dpi 96
+openai-manual (744, 236, 432, 559) dpi 96
+Saved credential recognized and checks declined
+Masked manual entry, source change cleared unsaved draft
+PASS Windows user key, real catalog, refresh, decline, manual mode, provider isolation
+exit 0
+
+test result: ok. 218 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test desktop::services::tests::environment_credentials_are_provider_bound_and_rotatable ... ok
+test desktop::services::tests::launcher_remembers_only_source_choice ... ok
+test desktop::services::tests::old_preferences_cannot_reenable_demo ... ok
+test result: ok. 110 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s

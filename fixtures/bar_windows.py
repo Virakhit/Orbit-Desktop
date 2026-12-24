@@ -1,7 +1,7 @@
-"""Opt-in, serial interactive release smoke. Requires unoccupied Windows desktop and Pillow.
-Only disposable local windows. Never approve requests to a provider or for a microphone.
+"""Attended Windows smoke. Start with ORBIT_TEST_EXE and an unoccupied desktop.
+Only the operator may launch the chosen real model or approve sharing and costs.
 """
-import ctypes as c, ctypes.wintypes as wt, time, os, sys, subprocess, tempfile, pathlib
+import ctypes as c, ctypes.wintypes as wt, time, os, sys, subprocess, pathlib
 from PIL import Image
 u,g=c.windll.user32,c.windll.gdi32
 u.SetProcessDpiAwarenessContext(-4)
@@ -118,11 +118,6 @@ def editor():
     w=u.CreateWindowExW(0,"OrbitPad","Disposable writing pad",0xcf0000,35,310,660,400,None,None,H(h),None)
     e=u.CreateWindowExW(0x200,"EDIT","",0x50301044,20,40,590,270,H(w),301,H(h),None)
     u.CreateWindowExW(0,"STATIC","Notes",0x50000000,20,10,140,22,H(w),302,H(h),None)
-    if "addition" in sys.argv:
-        x,y=map(int,sys.argv[-2:])
-        u.CreateWindowExW(0,"STATIC","Orbit arithmetic fixture",0x50000000,165,10,208,22,H(w),303,H(h),None)
-        u.CreateWindowExW(0,"STATIC",f"{x}+{y}?",0x50000000,380,10,105,22,H(w),304,H(h),None)
-        u.CreateWindowExW(0,"STATIC","Waiting",0x50000000,490,10,105,22,H(w),305,H(h),None)
     u.ShowWindow(H(w),5)
     u.SetForegroundWindow(H(w));u.SetFocus(H(e))
     m=wt.MSG()
@@ -135,35 +130,18 @@ if __name__=="__main__" and "editor" in sys.argv:
 out=pathlib.Path("target/v3")
 out.mkdir(exist_ok=True)
 def launch(configure=None):
-    global app,setup,bar,profile
-    profile=tempfile.mkdtemp(prefix="OrbitSmoke")
-    app=subprocess.Popen([os.path.join(os.environ["LOCALAPPDATA"],"OrbitV3Build","orbit-desktop.exe")],env={**os.environ,'LOCALAPPDATA':profile})
-    time.sleep(.45)
-    print([(w,label(w),rect(w)) for w in visible(app)])
-    for w in visible(app):
-        if label(w)=="Orbit Desktop":raise RuntimeError(label(child(w,65535)) or label(child(w, -1)))
+    global app,setup,bar
+    # Keep the real per-user budget ledger. Never accept a readiness prompt.
+    app=subprocess.Popen([os.environ["ORBIT_TEST_EXE"]])
     setup=wait(lambda:next((w for w in visible(app) if label(w)=="Orbit · Model Setup"),None))
-    assert visible(app)==[setup]
+    time.sleep(.6)
     focus(setup)
-    shot(setup,"setup")
-    assert msg(child(setup,120),327)==0
     if configure:
         configure(setup)
-    else:
-        write(setup,121,'invalid')
-        click(setup,101)
-        wait(lambda:'offline-v1' in label(child(setup,107)))
-        assert visible(app)==[setup]
-        print("failed launch:",label(child(setup,107)))
-        time.sleep(.55)
-        write(setup,121,'offline-v1')
-        click(setup,101)
-    time.sleep(.2)
-    print("launch",[(w,label(w),rect(w)) for w in visible(app)],label(child(setup,107)))
-    bar=wait(lambda:next((w for w in visible(app) if label(w)=="Orbit · Command Bar"),None))
+    print("Choose the authorized model and review Launch. Waiting for operator approval.",flush=True)
+    bar=wait(lambda:next((w for w in visible(app) if label(w)=="Orbit · Command Bar"),None),180)
+    time.sleep(.6)
     assert visible(app)==[bar]
-    assert u.GetForegroundWindow()!=bar
-    shot(bar,"idle")
 def card():
     wait(lambda:u.IsWindowVisible(H(child(bar,143))))
     t=label(child(bar,143))
@@ -172,7 +150,8 @@ def card():
 def allow(expected):
     t=card()
     assert expected in t and 'http' not in t
-    click(bar,103)
+    print("Review the prompt in Orbit. Waiting for the operator.",flush=True)
+    wait(lambda: not u.IsWindowVisible(H(child(bar,103))) or label(child(bar,143))!=t,120)
 def done():
     wait(lambda:u.IsWindowVisible(H(child(bar,110))),20)
     result=card()
@@ -190,29 +169,19 @@ def edit_test():
     time.sleep(.6)
     variant=sys.argv[1] if len(sys.argv)>1 else "en"
     prefix,s={"en":("Please type: ","Native test 42 · สวัสดี"),"th":("ช่วยพิมพ์: ","ทดสอบใหม่ Thai 53"),"quote":("Write ","A third test with 309")}[variant]
-    info(w)
+    print("Review the disposable editor and decide each permission in Orbit.",flush=True)
     enter(bar,prefix+(f'"{s}"' if variant=="quote" else s))
-    print("after Enter",label(child(bar,107)),u.GetForegroundWindow()==w,flush=True)
-    info(w)
-    allow("local observation")
-    info(w)
-    time.sleep(.5)
-    info(w)
-    print("foreground",u.GetForegroundWindow(),fixture.poll())
-    print("second",label(child(bar,107)),label(child(bar,143)),u.GetForegroundWindow()==w)
-    assert "Type in" in label(child(bar,143))
-    shot(bar,"permission")
-    allow("Type in")
-    shot(bar,"active")
-    wait(lambda:u.IsWindowVisible(H(child(bar,110))),16)
-    shot(bar,"result")
-    r=done()
-    assert 'Verified' in r and label(e)==s and u.GetForegroundWindow()==w
-    assert visible(app)==[bar]
-    print("verified independently",flush=True)
+    wait(lambda:u.IsWindowVisible(H(child(bar,110))),240)
+    assert label(e)==s and u.GetForegroundWindow()==w
+    assert "Verified" in label(child(bar,143)) or "matched exactly" in label(child(bar,143))
+    print("Exact editor contents verified independently",flush=True)
 def close():
     if 'app' in globals() and app.poll() is None:
-        for h in visible(app):u.PostMessageW(H(h),16,0,0)
+        for h in visible(app):
+            if label(h)=="Orbit · Command Bar" and u.IsWindowVisible(H(child(h,102))):
+                msg(child(h,102),245)
+                time.sleep(.55)
+            u.PostMessageW(H(h),16,0,0)
         try:print("exit",app.wait(3))
         except subprocess.TimeoutExpired:print("Orbit still open, check prompt")
     if 'fixture' in globals() and fixture.poll() is None:fixture.terminate()

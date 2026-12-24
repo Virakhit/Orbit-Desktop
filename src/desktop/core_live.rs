@@ -157,6 +157,7 @@ struct Active {
     target: Option<TargetIdentity>,
     observation: Option<Instant>,
     pending: Option<StepProposal>,
+    switching: Option<StepProposal>,
     approved: bool,
     uncertain: bool,
     speech: bool,
@@ -167,7 +168,13 @@ struct Active {
     workers: [Option<StopToken>; 4],
     cleanup_failed: bool,
 }
+#[derive(Default)]
+struct Access {
+    windows: Vec<super::control::Window>,
+    full: bool,
+}
 struct Inner {
+    access: Access,
     registry: orbit_desktop::provider::CapabilityRegistry,
     stream: Option<orbit_desktop::provider::ReadinessKey>,
     session: SessionId,
@@ -201,6 +208,7 @@ impl Inner {
         self.emit(Event::State(state));
     }
     fn cancel(&mut self, state: State) {
+        self.access.full = false;
         let Some(a) = self.active.as_mut() else {
             return;
         };
@@ -223,6 +231,7 @@ impl Inner {
 impl SessionCoordinator {
     fn new() -> Self {
         Self(Mutex::new(Inner {
+            access: Access::default(),
             registry: Default::default(),
             stream: None,
             session: SessionId(IDS.fetch_add(1, Ordering::Relaxed)),
@@ -252,11 +261,147 @@ impl SessionCoordinator {
             return Err(BUSY);
         }
         i.session = SessionId(IDS.fetch_add(1, Ordering::Relaxed));
+        i.access = Access::default();
         i.registry = Default::default();
         i.stream = None;
         i.events.clear();
         i.state = State::Idle;
         Ok(())
+    }
+    pub fn select_windows(&self, windows: Vec<super::control::Window>, full: bool) -> Fallible<()> {
+        let mut i = self.lock();
+        if i.active.is_some() {
+            return Err(BUSY);
+        }
+        if windows.len() > 4
+            || full && windows.is_empty()
+            || windows.iter().enumerate().any(|(index, w)| {
+                w.path.ends_with("\\notepad.exe")
+                    || windows[..index].iter().any(|other| other.root == w.root)
+            })
+        {
+            return Err("Select 1–4 distinct windows. Restored Notepad documents are excluded.");
+        }
+        i.access = Access { windows, full };
+        Ok(())
+    }
+    pub fn bound_to(&self, w: &super::control::Window) -> bool {
+        self.lock()
+            .active
+            .as_ref()
+            .and_then(|a| a.target.as_ref())
+            .is_some_and(|t| w.matches(t))
+    }
+    pub fn windows(&self) -> Vec<super::control::Window> {
+        self.lock().access.windows.clone()
+    }
+    pub fn full(&self) -> bool {
+        self.lock().access.full
+    }
+    // Only local observation, exact editor operations and reversible navigation.
+    // Neither transport nor consequential operations can consume this grant.
+    pub fn covered(&self, s: Stamp, t: &TargetIdentity, cap: Capability) -> Fallible<bool> {
+        let i = self.lock();
+        let a = i.check(s)?;
+        if !i.access.full {
+            return Ok(false);
+        }
+        if !i.access.windows.iter().any(|w| w.matches(t)) {
+            return Err("Outside Full Permission. Revoke or select the intended window again.");
+        }
+        Ok(match cap {
+            Capability::LocalCapture => a.target.as_ref().is_none_or(|cur| cur == t),
+            Capability::Control => a.target.as_ref() == Some(t) && !a.uncertain && !a.speech,
+            _ => false,
+        })
+    }
+    pub fn switch_target(&self, s: Stamp, index: usize) -> Fallible<super::control::Window> {
+        let i = self.lock();
+        let a = i.check(s)?;
+        let w = i.access.windows.get(index).ok_or(STALE)?;
+        if a.target
+            .as_ref()
+            .is_none_or(|t| t.root == w.root || !i.access.windows.iter().any(|v| v.matches(t)))
+        {
+            return Err(STALE);
+        }
+        Ok(w.clone())
+    }
+    pub fn switched(&self, s: Stamp, t: &TargetIdentity) -> Fallible<()> {
+        let mut i = self.lock();
+        let a = i.check(s)?;
+        let Some(StepProposal {
+            action: Action::Desktop(step),
+            ..
+        }) = &a.switching
+        else {
+            return Err(STALE);
+        };
+        if step.operation != super::agent::Op::Switch
+            || !a.uncertain
+            || i.state != State::Verifying
+            || !i
+                .access
+                .windows
+                .get(step.x as usize)
+                .is_some_and(|w| w.matches(t))
+            || a.workers.iter().any(Option::is_some)
+        {
+            return Err(STALE);
+        }
+        let a = i.active.as_mut().unwrap();
+        a.target = Some(t.clone());
+        a.switching = None;
+        a.uncertain = false;
+        a.verified_steps += 1;
+        a.stamp.observation += 1;
+        i.transition(State::Observing);
+        Ok(())
+    }
+    // A UIA field operation can move HWND focus to the browser renderer.
+    // The verified element, origin and process must still be the approved ones.
+    pub fn field_verified(&self, s: Stamp, t: &TargetIdentity) -> Fallible<()> {
+        let mut i = self.lock();
+        let a = i.check(s)?;
+        let Some(StepProposal {
+            action: Action::Desktop(step),
+            target,
+            ..
+        }) = &a.switching
+        else {
+            return Err(STALE);
+        };
+        let mut expected = target.clone();
+        expected.focus = t.focus;
+        if !matches!(
+            step.operation,
+            super::agent::Op::Fill | super::agent::Op::Focus
+        ) || t.focus.0 == 0
+            || expected != *t
+            || !a.uncertain
+            || i.state != State::Verifying
+        {
+            return Err(STALE);
+        }
+        let selected = i.access.windows.iter().position(|w| w.matches(target));
+        if let Some(n) = selected {
+            i.access.windows[n].edit = t.focus;
+        }
+        let a = i.active.as_mut().unwrap();
+        a.target = Some(t.clone());
+        a.switching = None;
+        a.uncertain = false;
+        a.verified_steps += 1;
+        a.stamp.observation += 1;
+        i.transition(State::Observing);
+        Ok(())
+    }
+    pub fn cleanup_failure(&self) {
+        let mut i = self.lock();
+        if let Some(a) = i.active.as_mut() {
+            a.cleanup_failed = true;
+        }
+        i.cancel(State::Stopping);
     }
     pub fn stop(&self) {
         self.lock().cancel(State::Stopping)
@@ -303,6 +448,7 @@ impl SessionCoordinator {
             target: None,
             observation: None,
             pending: None,
+            switching: None,
             approved: false,
             uncertain: false,
             correction: None,
@@ -509,6 +655,18 @@ impl SessionCoordinator {
         let mut i = self.lock();
         let a = i.check(p.stamp)?;
         Self::check_action(a, p)?;
+        if let Action::Desktop(step) = &p.action {
+            if step.operation == super::agent::Op::Switch
+                && (!i.access.windows.iter().any(|w| w.matches(&p.target))
+                    || !i
+                        .access
+                        .windows
+                        .get(step.x as usize)
+                        .is_some_and(|w| w.root != p.target.root))
+            {
+                return Err(STALE);
+            }
+        }
         if a.pending.is_some() {
             return Err(STALE);
         }
@@ -554,6 +712,10 @@ impl SessionCoordinator {
             a.pending = None;
             a.approved = false;
             a.observation = None;
+            if matches!(&p.action, Action::Desktop(step) if matches!(step.operation,super::agent::Op::Switch|super::agent::Op::Fill|super::agent::Op::Focus))
+            {
+                a.switching = Some(p.clone());
+            }
             a.uncertain = true;
             let token = a.token.clone();
             i.transition(State::Executing);
@@ -565,7 +727,8 @@ impl SessionCoordinator {
     }
     pub(super) fn verified(&self, s: Stamp) -> Fallible<()> {
         let mut i = self.lock();
-        if !i.check(s)?.uncertain || i.state != State::Verifying {
+        if !i.check(s)?.uncertain || i.check(s)?.switching.is_some() || i.state != State::Verifying
+        {
             return Err(STALE);
         }
         let a = i.active.as_mut().unwrap();
