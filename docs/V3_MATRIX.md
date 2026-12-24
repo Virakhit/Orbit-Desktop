@@ -1,37 +1,37 @@
-# Orbit Desktop v3 traceability · e3cd645 with local changes
+# Orbit Desktop v3 traceability · d2db8ba
 
-[Current acceptance](V3_RESULTS.md) · [Evidence](evidence/acceptance-e3cd645/checks.txt) · [Safety boundaries and reproduction](evidence/acceptance-e3cd645/README.md) · [Previous review](evidence/acceptance-e9828ce/README.md)
+[Current acceptance](V3_RESULTS.md) · [Earlier evidence](evidence/acceptance-e3cd645/checks.txt) · [Safety boundaries and reproduction](evidence/acceptance-e3cd645/README.md) · [Previous review](evidence/acceptance-e9828ce/README.md)
 
-164 requirements and 36 scenarios. The following assessment takes precedence over historical rows. The reference transfer is a limited implementation of existing requirements. No new requirement or relaxation of an acceptance condition is implied.
+164 requirements and 36 scenarios. The following assessment takes precedence over historical rows. The reference transfer is a limited implementation of existing requirements. The fresh locked build is identified in [the run record](V3_RESULTS.md#attended-acceptance-at-d2db8ba). Prior isolated and offline evidence applies to matching source inputs only.
 
 | ID | Priority | Source | Current | Evidence and remaining scope |
 |---|---|---|---|---|
-| LAT-001 | P0 | perf, ui/product, services | PARTIAL | UX-33. Existing timing and usage fields. Current first visible status, full stages, human wait and completion metrics unavailable. Repaint ACK alone is insufficient. |
-| LAT-002 | P0 | session, model, command | PARTIAL | UX-33/36. No live matched completions. Prior planning and reuse measurements do not establish a faster workflow. |
-| FST-001 | P0 | ui/product, services, provider/live | PARTIAL | UX-34. Actual Standard default, Terra Medium Standard and Fast notices, both declines, unsupported Fast guard. Request fields and fallback behavior covered offline. No current served tier, downgrade or live rejection. |
-| FST-002 | P0 | services, perf, core_provider | PARTIAL | UX-34. 2× disclosure visible on Fast. No usage, cache or cost per successful GUI job on this candidate. Billing unchanged. |
-| CUR-001 | P0 | control, marks, cursor_fixture | PARTIAL | UX-35. Isolated Win32 hotspot, selection 0 → 13 → 28 and teardown. Live cursor alignment, click-through, activation, drag, capture exclusion and mixed DPI blocked. |
-| CUR-002 | P0 | gui/receipt, control, core_live | PARTIAL | UX-35. Input desktop and foreground verified. No host input detected during independent calibration. Unmatched-release and stale-activity regressions pass. Physical cutoff and live cleanup unmeasured. |
-| OBS-001 | P0 | session, semantic, transfer, core_workers | PARTIAL | UX-36. Real local source matched before and after an editor opened. No live model transition, sharing indicator audit or six-action grant. Three frames under one grant remain MOCK ONLY. |
-| OBS-002 | P0 | transfer, semantic, core_workers, core_tests | PARTIAL | UX-36. Changed Chrome document invalidated the held label. Wrong provider and revoked grant rejected locally. Real idle traffic, in-flight delivery, masks, unfamiliar windows and late actions remain open. |
+| LAT-001 | P0 | perf, ui/product, services | PARTIAL | UX-33. [Live transfer](evidence/acceptance-d2db8ba/transfer.txt) 11.733 s external, 10.173 s internal excluding approval. Status control observed at 12 ms, ACK at 8.5 ms. No independently timed pixel onset or streamed delta. |
+| LAT-002 | P0 | session, model, command | PARTIAL | UX-33/36. Two verified actions on one transfer. No matched six-action speed comparison. |
+| FST-001 | P0 | ui/product, services, provider/live | PARTIAL | UX-34. Terra Standard Medium requested and served default for all three transfer requests. No current Fast, downgrade or rejection trial. |
+| FST-002 | P0 | services, perf, core_provider | PARTIAL | UX-34. Successful transfer 3,665 input, 242 output, zero cached. Readiness estimates displayed. Transfer UI cost unknown. Served Fast comparison missing. |
+| CUR-001 | P0 | control, marks, cursor_fixture | PARTIAL | UX-35. [Live selection drag](evidence/acceptance-d2db8ba/drag.txt) 0 → 53. Both tips matched. Editor retained foreground and hit tests passed. Affinity 17 observed. Pixel exclusion, mixed DPI and remaining gesture coverage open. |
+| CUR-002 | P0 | gui/receipt, control, core_live | PARTIAL | UX-35. [Independent observer](evidence/acceptance-d2db8ba/observer.txt) registered remote mouse and modifier events, device origin unattributed. Live Stop during capture closed the gate in 5 µs from handler entry. Physical takeover and its 100 ms threshold remain untested. |
+| OBS-001 | P0 | session, semantic, transfer, core_workers | PARTIAL | UX-36. One live cross-app grant, three image requests, Chrome to BlankPad, independent exact match. New third surface, indicator audit and six-action task outstanding. |
+| OBS-002 | P0 | transfer, semantic, core_workers, core_tests | PARTIAL | UX-36. Exact source and destination checks on the live transfer. Prior changed-source refusal. Idle traffic, in-flight Revoke, masks, unfamiliar windows and suppression of late actions remain open. |
 
 | ID | Scenario | Current evidence |
 |---|---|---|
-| UX-33 | Matched cold and warm tasks | BLOCKED · No completed GUI task to benchmark. |
-| UX-34 | Standard, Fast and reasoning | PARTIAL · Both Medium preflights declined after reviewing cost. No paid calls or actual tier comparison. |
-| UX-35 | Cursor and physical input | BLOCKED · Two independent foreground probes, neither with a verified human event. No physical drag evidence. |
-| UX-36 | Three apps, new target, Stop and Revoke | PARTIAL · Real two-window local readback. Model, third app and separate live interruption trials blocked. |
+| UX-33 | Matched cold and warm tasks | BLOCKED · One Standard transfer, no matched series. |
+| UX-34 | Standard, Fast and reasoning | PARTIAL · Standard Medium paid readiness and completed task. No paired Fast data. |
+| UX-35 | Cursor and physical input | PARTIAL · Remote input delivery, approved drag and separate Stop with capture release and retirement. Owner unavailable to interrupt jobs or drag. |
+| UX-36 | Three apps, new target, Stop and Revoke | PARTIAL · Real model completed two-window transfer. Third app and separate live in-flight interruption trials outstanding. |
 
 ## Related requirements in the current review
 
 | IDs | Current | Evidence and remaining work |
 |---|---|---|
-| GUI-001, ACT-001/002/003/004/006/008/009, UX-28 | PARTIAL | Explicit reference route and exact readback checks. Production model-driven editor, Explorer and cross-app effects pending. |
-| VIS-003/005, GUI-004, AGT-003/004, UX-07/24/29 | PARTIAL | Foreground synthetic page and recheck from the approved source control with a blank editor in front. Mismatched source and replaced page refused. No general OCR or live multi-app sampling certification. |
-| GUI-002, PER-001/002/004, SCP-001–004, SAF-001/004, UX-05/29 | PARTIAL | Separate desktop and image grants required. Explicit value confirmation, job and observation binding, provider, focus and changed-target tests. Live approval and revocation races open. |
-| GUI-003, SAF-003/005, OVR-001/002/004/006, QAL-004, UX-30 | PARTIAL | Isolated capture and cancellation cleanup. No validated human input or independently timed live Stop. |
-| QAL-005/009, VIS-007, UX-04/18 | BLOCKED | Streamed input not independently detected. One monitor and no paired completed tasks. |
-| GUI-006, LAU-001–006, BAR-001–006, UX-21/22/26/27/32 | PARTIAL | Normal-user Setup and declines on exact release. Provider readiness and floating bar not reached. |
+| GUI-001, ACT-001/002/003/004/006/008/009, UX-28 | PARTIAL | Model-driven switch and exact entry through the production bar. Independent empty → 12-character match twice. Other action classes including Explorer remain open. |
+| VIS-003/005, GUI-004, AGT-003/004, UX-07/24/29 | PARTIAL | Fresh reference absent from initial text, image proposal matched the pinned source. Real switch and recheck. No general OCR or multi-app certification. |
+| GUI-002, PER-001/002/004, SCP-001–004, SAF-001/004, UX-05/29 | PARTIAL | Live Full and separate bounded image grant, editor review and exact-value consent. Changed-target tests remain isolated. Revocation races open. |
+| GUI-003, SAF-003/005, OVR-001/002/004/006, QAL-004, UX-30 | PARTIAL | Visible Stop during real drag. External capture release observed by 18.1 ms, cursor absent by 18.4 ms, result observed at 47.0 ms. No further dispatch, seven-character selection stable after 4.5 s. Physical interruption and in-flight revoke races open. |
+| QAL-005/009, VIS-007, UX-04/18 | BLOCKED | One monitor, no measured physical admission cutoff or paired completed tasks. |
+| GUI-006, LAU-001–006, BAR-001–006, UX-21/22/26/27/32 | PARTIAL | Exact Medium-integrity EXE, real Setup, paid readiness, Ctrl+Alt+O recall, visible goal, reviews and result. Direct field mouse hit intercepted by stream overlay. Broader launcher/bar cases outstanding. |
 | GUI-005, UX-31 | DEFERRED | Voice unchanged. Concurrent screen and voice trial outstanding. |
 
 ## Historical review at e9828ce

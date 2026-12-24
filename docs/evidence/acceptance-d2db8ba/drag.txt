@@ -1,0 +1,27 @@
+release 66fc5e425ff1b0680ac64a9890bfedc4e81d1b5e0e4fffbee998b416b5aa2b27 session 1 integrity 8192
+Setup OpenAI True Fetch visible True
+Terra fast/low 0 0
+readiness notice True
+Launch ms 9734
+Readiness · gpt-6.1-terra · synthetic checks only
+TextProbe 2026 ms  VisualProbe 2988 ms  Scroll proposal 3707 ms
+Input 1656 · output 175 · default → default · medium · 3 requests · 1831 tokens · estimated USD 0.002531 · 8722 ms · 0 uncertain
+start Drag length 53
+events {'local': 84.4, 'one_frame': 793.9, 'approved_drag': 4013.2, 'overlay': 4045.6, 'held': 4277.8, 'released': 4629.2, 'retired': 4639.8, 'declined_other': 4850.7, 'result': 4902.3} selection (0, 0) (0, 53) held False overlay False
+cursor unique 32 attributes {('noactivate', True, 'transparent', True, 'foreground_editor', True), ('edit_hit', True), ('affinity', 17)} approved start/end reached [True, True]
+outcome flags ['declined']
+late unchanged True released True overlay gone True
+Job 2 · OpenAI/gpt-6.1-terra · default · medium · epoch 2 · ms (nested) · total 4880 · auto 4211
+Events (first/last us/count) capture 234557/4768866/7 · dispatch 4265799/4265799/1 · image ready 919389/919389/1 · released 4626964/4626964/1 · send 919437/919437/1 · watch armed 29395/29395/1 · watch retired 4876206/4876206/1
+Capture/send/dispatch [0, 4, 0] → [7, 5, 1]
+step 1 · call 1 · default · cumulative 1311 tokens · unknown · in 1218 out 93 · call cached 0
+start Stop length 53
+events {'local': 87.9, 'one_frame': 759.1, 'approved_drag': 3954.2, 'overlay': 3986.0, 'held': 4219.8, 'stop': 4254.4, 'released': 4272.5, 'retired': 4272.8, 'result': 4301.4} selection (0, 0) (0, 7) held False overlay False
+cursor unique 12 attributes {('noactivate', True, 'transparent', True, 'foreground_editor', True), ('edit_hit', True), ('affinity', 17)} approved start/end reached [True, False]
+outcome flags ['Stopped']
+late unchanged True released True overlay gone True
+Job 3 · OpenAI/gpt-6.1-terra · default · medium · epoch 3 · ms (nested) · total 4279 · auto 3673
+Events (first/last us/count) capture 217596/4107602/5 · dispatch 4208981/4208981/1 · gate closed 4262912/4262912/1 · image ready 901220/901220/1 · released 4268282/4268282/1 · send 901289/901289/1 · stop 4262907/4262907/1 · watch armed 27299/27299/1 · watch retired 4276242/4276242/1
+Capture/send/dispatch [7, 5, 1] → [12, 6, 2]
+step 1 · call 1 · default · cumulative 1317 tokens · unknown · in 1218 out 99 · call cached 0
+exit 0

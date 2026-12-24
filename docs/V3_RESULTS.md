@@ -1,12 +1,77 @@
 # Orbit Desktop · Windows acceptance · 24 December 2026
 
-**Hold release.** Orbit can read and revalidate a constrained on-screen reference in real Windows controls. End-to-end entry by the model, physical takeover and a whole-task Fast advantage remain unproven. [Requirements](V3_MATRIX.md) · [Reproduction and limits](evidence/acceptance-e3cd645/README.md) · [Results](evidence/acceptance-e3cd645/checks.txt)
+## Attended acceptance at d2db8ba
 
-## Candidate
+**Hold release.** The real model completed one Chrome-to-editor transfer. A separate drag reached both reviewed endpoints and Stop interrupted another drag. Physical takeover remains unverified. [Requirement decisions](V3_MATRIX.md).
+
+Clean master `d2db8badfc6b39e8e65041684e17be06d25c4f33` matched all [91 recorded input hashes](evidence/acceptance-e3cd645/source.sha256). A fresh `cargo build --locked --offline --release` with Rust 1.100.1 on x86_64-pc-windows-msvc produced `target/acceptance-d2db8ba/release/orbit-desktop.exe` (4,288,512 bytes). SHA-256 `66fc5e425ff1b0680ac64a9890bfedc4e81d1b5e0e4fffbee998b416b5aa2b27`.
+
+Windows preflight found the observer and active console in session 1 on WinSta0 with matching Default thread and input desktops, a foreground window and one monitor. WTS reported active, console protocol 0. Both Windows remote flags were clear. This identifies the desktop but cannot establish whether a stream forwards physical input. The [previous zero-event probes](evidence/acceptance-e3cd645/README.md) belong to the prior run.
+
+**Remote input delivery observed before starting Orbit.** At 08:39:50 UTC on 24 December the owner had remote access only. The foreground observer waited for a client click and release before opening the 30 s movement and keyboard interval. It sampled focus 4,001 times over 34.606 s with no observer error. Times below are relative to its observation loop. No input was synthesized.
+
+| Signal | First observed | Independent corroboration |
+|---|---:|---|
+| Focused client press and release | 4,487 / 4,574 ms | Foreground and focus matched the disposable window. Session input time changed 256 times overall. |
+| Mouse move after click | 5,428 ms | 178 move messages, 207 sampled position changes and 298 Raw Input mouse headers after click |
+| Keyboard down and up | 10,797 / 11,912 ms | 20 down messages including repeats, one up, 21 Raw Input keyboard headers. Independent modifier state changed at 10,798 and 11,912 ms. |
+
+Windows supplied no device handle for either class. The [observer's stricter device-attribution flag](evidence/acceptance-d2db8ba/observer.txt) stayed false. The foreground messages, Raw Input classes and separately sampled state establish delivery to this desktop. The optional visual challenge was not confirmed in chat. These records cannot identify a local hardware device, measure network delay or establish Orbit's response to intervention.
+
+### First verified live transfer · PASS for this case
+
+The owner authorized up to USD 5 total, including interrupted requests, and limited sharing to disposable test surfaces. The byte-matched EXE ran at Medium integrity in session 1 with isolated preferences. Setup showed OpenAI and Fetch Models. QA used `gpt-6.1-terra`, Standard, Medium, streaming off. Both transfer readiness sessions reached the floating Command Bar. The first ended before goal submission when mouse hit testing missed the input field. On reproduction the field center resolved to the Skydive process. With Chrome active, the registered Ctrl+Alt+O shortcut focused the visible bar. No product or hook change was needed.
+
+1. QA prepared an empty single-control offline BlankPad and a fresh isolated Chrome app on HTTP loopback with one synthetic `Reference: REF-########` label. The original fixture value was kept out of the command and initial text context. The Command Bar received “Copy the visible reference from this local page to the blank local editor BlankPad.exe.”
+2. Full Permission was separate from Share across apps. QA reviewed the Chrome process and window, the named blank editor and its executable, then the exact non-sensitive reference and destination before approval. The narrow transfer path matched the model's visual read against the pinned source, switched foreground and entered the revalidated value. The UI reported “Verified editor and exact reference readback. Left unsaved.”
+3. An independent Win32 read of the editor was empty before submission. Two subsequent reads matched all 12 characters of the freshly generated fixture value, including case, with no extra whitespace. QA never populated this editor. The synthetic value, images, prompts containing the value and credentials are excluded from the evidence.
+
+| Standard Medium phase | Served | Model calls | Input / output | Cached | UI estimate (USD) |
+|---|---|---:|---:|---:|---:|
+| First Setup readiness | default | 3 | 1,655 / 177 | unavailable | 0.002540 |
+| Second Setup readiness | default | 3 | 1,656 / 179 | unavailable | 0.002551 |
+| Transfer, job 2, epoch 2 | default | 3 | 3,665 / 242 | 0 | unknown |
+
+One transfer submitted, one successful, no partial, failed or interrupted transfer. Readiness and the initial field-focus issue are outside task timing. Submission to visible result control took **11.733 s**. Orbit reported 11.721 s internally, 1.547 s of approvals and 10.173 s excluding approval. The status control was observed visible at 12 ms. Pixel onset and first model delta are unavailable. Internal ACK took 8.5 ms.
+
+The job recorded 21 captures including rechecks, three image sends and two dispatches. Nested spans in ms included transport 8,198.6, proposal 8,284.9, capture 553.5, UIA 759.4, masking 1.3, PNG 23.9, action 121.1, cursor 185.8 and verification 3.4. [Sanitized job counters and timing](evidence/acceptance-d2db8ba/transfer.txt). The first two readiness sessions plus the job account for 7,574 tokens across nine model calls. The checked-in Standard token rates give a separate USD 0.004875 estimate for the transfer and USD 0.009966 subtotal. The UI reported unknown transfer cost. Actual billing was not measured.
+
+### Live cursor, drag and Stop
+
+The owner separately approved a disposable editor with one synthetic line but was unavailable to intervene. [Two real model drag trials](evidence/acceptance-d2db8ba/drag.txt) ran with the same EXE, fresh editors and one reviewed image each. QA prepared the 53-character text before each job and verified zero initial selection. The goal was “Drag from the beginning to the end of the first line in this editor to select the entire line. Use one mouse drag only.” QA approved the proposed drag on the identified editor. Only Orbit performed selection.
+
+| Observation | Normal drag | Stop during drag |
+|---|---|---|
+| Independent EDIT selection | 0 → 53 characters | 0 → 7 characters |
+| Sampled cursor | 32 distinct tips, both endpoints matched | 12 distinct tips, start matched, end never reached |
+| Editor capture | Held for approximately 351 ms, then released | Stop issued 34.6 ms after capture was observed |
+| Job disposition | Action verified, next image request declined by QA, job ended declined | Interrupted by the visible Stop control |
+| Model usage, actual default Medium | 1 call, 1,218 in / 93 out / 0 cached | 1 call, 1,218 in / 99 out / 0 cached |
+
+The observer compared the popup's DPI-adjusted tip with the reviewed points translated from the editor window to screen pixels. At sampled held positions, hit testing returned the editor. Foreground stayed on the editor, no-activate and transparent styles were present, and Windows returned display affinity 17. Actual pixel exclusion across capture backends remains unverified. Only one display was available.
+
+**Stop timing.** Internal Stop-handler entry to token gate closure was 5 µs. The release marker followed handler entry by 5.375 ms. A separate external clock measured from invoking the visible Stop button to first observed capture release (18.1 ms), cursor absence (18.4 ms) and result control (47.0 ms). Sampling and synchronous button handling affect those external observations. One dispatch preceded Stop, with no later dispatch in the job trace. After 4.5 s, both trials still had unchanged contents and selections, no capture and no cursor. This measures the Stop path only.
+
+### Spend and remaining gates
+
+The drag session added three readiness calls (1,656 input, 175 output, UI estimate USD 0.002531) and two image calls with unknown UI cost. **Run total across all sessions** was 14 recorded model calls, 11,068 input and 965 output tokens. Using the [build's Standard token rates](../src/provider/live.rs) yields an estimated **USD 0.015893** against the USD 5 ceiling. Readiness cache counts were unavailable. This estimate excludes any pricing components absent from the token counters. No billing settings changed. Orbit, the fixture editors and isolated Chrome processes exited.
+
+- **Physical takeover BLOCKED.** The owner could not attend the job trials. No human interruption was attempted. Arrange one attended session for separate mouse and Shift interventions outside approval, then mouse movement while editor capture is held. Correlate independent input arrival, hook classification and gate closure against 100 ms, release, cursor retirement and any subsequent dispatch. Forwarded events and a button Stop cannot certify physical takeover.
+- **Phase 4 BLOCKED.** The prerequisite remains open. No three-application run, in-flight Stop or Revoke during image inference, or alternating served Fast comparison. This single two-action result cannot establish improvement over the historical six-action 29.810 s run or the 15–20 s target.
+
+G0 has a fresh locked build and previous matching-source checks. G1–G3 have partial evidence from real commands, provider traffic, reviewed switching and Stop. G4 remains blocked on physical intervention and display coverage, G5 on sustained matched trials and G6 on release acceptance.
+
+---
+
+## Previous acceptance at e3cd645 with local changes
+
+Orbit could read and revalidate a constrained on-screen reference in real Windows controls. End-to-end entry by the model, physical takeover and a whole-task Fast advantage remained unproven. [Reproduction and limits](evidence/acceptance-e3cd645/README.md) · [Results](evidence/acceptance-e3cd645/checks.txt)
+
+### Candidate
 
 Clean master `e3cd6454dc42019d1bd767e39a560656055e38ca` plus uncommitted edits. [91 input hashes](evidence/acceptance-e3cd645/source.sha256). Locked offline release, x64 MSVC, SHA-256 `f65208e56f23804126925019831785ad0ca6e3c9e703ba2bb458d39b5f6bae49`. A byte-matched copy ran in Windows session 1 at Medium integrity with disposable preferences. Final evidence below excludes preliminary builds.
 
-## What actually ran
+### What actually ran
 
 - **Physical input BLOCKED.** The owner used a stream. The host reported an active console session and matching Default desktop. Two local probes confirmed foreground focus in 2,907 and 5,239 samples. Neither received the required click. The second also observed zero session input-clock changes, pointer movement, keyboard messages or raw device events, with no observer error. The earlier zero-focus issue was resolved. Stream forwarding and human timing remain uncertain. No inference about Orbit hook failure is justified. Physical cutoff against 100 ms, cleanup time and cursor retirement time are unavailable.
 - **Real release EXE.** Setup showed OpenAI Standard by default and Fetch Models. Selected `gpt-6.1-terra` at default Medium and checked the Standard and Fast notices, including 2× cost for Fast. Both declines returned “Nothing sent”. An unsupported Fast selection was refused before approval. The owner authorized disposable-only sharing and paid calls after calibration. QA retained a USD 5 working ceiling. Calibration did not pass. No paid readiness, Command Bar task, Full grant or remote screen sharing ran.
@@ -14,7 +79,7 @@ Clean master `e3cd6454dc42019d1bd767e39a560656055e38ca` plus uncommitted edits. 
 - **Implementation.** The new path requires an explicit transfer command, separate cross-app permission, a single strictly formatted visible reference, matching model and local reads, an approved blank destination and exact-value consent. It rejects changed controls, jobs, observations, grants and mismatches. Literal typing remains guarded. Existing Notepad session state ruled out the clean-profile route on this host. The second supported route is a named single-control offline editor.
 - **Isolated and mock.** Isolated EDIT selection lengths were 0 → 13 → 28, with checked hotspot and teardown. A locally seeded press held mouse capture. After cancellation, further motion was refused and release cleared capture. Loopback decoded three frames under one grant and refused later work after revocation. These checks do not establish human interruption or live image behavior.
 
-## Acceptance and performance
+### Acceptance and performance
 
 | Trial | Current result | Missing evidence |
 |---|---|---|

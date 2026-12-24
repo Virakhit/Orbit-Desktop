@@ -1,0 +1,39 @@
+release 66fc5e425ff1b0680ac64a9890bfedc4e81d1b5e0e4fffbee998b416b5aa2b27 session 1 integrity 8192
+Setup OpenAI True Fetch visible True
+Terra fast/low 0 0
+readiness notice True
+Launch ms 11289
+Readiness · gpt-6.1-terra · synthetic checks only
+TextProbe 3633 ms  VisualProbe 2592 ms  Scroll proposal 4009 ms
+Input 1655 · output 177 · default → default · medium · 3 requests · 1832 tokens · estimated USD 0.002540 · 10236 ms · 0 uncertain
+editor starts empty True
+exit 0
+release 66fc5e425ff1b0680ac64a9890bfedc4e81d1b5e0e4fffbee998b416b5aa2b27 session 1 integrity 8192
+Setup OpenAI True Fetch visible True
+Terra fast/low 0 0
+readiness notice True
+Launch ms 7334
+Readiness · gpt-6.1-terra · synthetic checks only
+TextProbe 1627 ms  VisualProbe 2312 ms  Scroll proposal 2315 ms
+Input 1656 · output 179 · default → default · medium · 3 requests · 1835 tokens · estimated USD 0.002551 · 6255 ms · 0 uncertain
+editor starts empty True
+bar hit test failed (738, 12, 450, 74) (754, 25, 226, 22) True False
+reviewed 1 ms 815
+reviewed 2 ms 7389
+reviewed 3 ms 8372
+wall_ms 11733 status_control_ms 12 reviews 3
+independent blank False nonempty_exact True length 12
+result success True
+Job 2 · OpenAI/gpt-6.1-terra · default · medium · epoch 2 · ms (nested) · total 11721 · auto 10173
+PNG 23.9 · UIA 759.4 · ack 8.5 · action 121.1 · approval 1547.4 · bind 276.5 · capture 553.5 · cursor 185.8 · cursor wait 107.9 · editor mask 0.0 · exact compare 2.1 · headers 8197.3 · mask 1.3 · mask check 0.5 · pacing 123.9 · prepare 0.6 · proposal 8284.9 · recheck 695.0 · settle 270.2 · transport 8198.6 · verify 3.4
+Events (first/last us/count) capture 191547/11344802/21 · dispatch 7551135/11589271/2 · image ready 988931/8520679/3 · send 988974/8520723/3 · watch armed 17841/17841/1 · watch retired 11703094/11703094/1
+Capture/send/dispatch [0, 4, 0] → [21, 7, 2]
+Step 0 · ack ×1 8.5 · bind ×7 8.4
+Step 1 · PNG ×1 11.2 · UIA ×3 266.9 · approval ×1 550.1 · bind ×168 67.2 · capture ×6 161.7 · exact compare ×3 0.8 · headers ×1 2487.9 · mask check ×1 0.2 · prepare ×1 0.2 · proposal ×1 2512.2 · recheck ×2 203.5 · settle ×1 100.7 · transport ×1 2488.2
+Step 2 · PNG ×1 6.2 · UIA ×4 326.8 · action ×1 17.4 · approval ×1 496.3 · bind ×227 88.4 · capture ×8 215.1 · cursor ×1 94.5 · cursor wait ×1 106.7 · exact compare ×4 0.8 · headers ×1 2905.5 · mask ×1 0.7 · mask check ×1 0.2 · prepare ×1 0.2 · proposal ×1 2938.4 · recheck ×3 331.3 · settle ×1 81.5 · transport ×1 2906.1
+Step 3 · PNG ×1 6.5 · UIA ×3 165.6 · action ×1 103.7 · approval ×1 501.0 · bind ×235 112.5 · capture ×7 176.7 · cursor ×1 91.4 · cursor wait ×2 1.1 · editor mask ×1 0.0 · exact compare ×3 0.6 · headers ×1 2803.9 · mask ×1 0.6 · mask check ×1 0.1 · pacing ×1 123.9 · prepare ×1 0.1 · proposal ×1 2834.2 · recheck ×2 160.2 · settle ×1 88.0 · transport ×1 2804.3 · verify ×1 3.4
+step 1 · call 1 · default · cumulative 1371 tokens · unknown · in 1294 out 77 · call cached 0
+step 2 · call 2 · default · cumulative 2756 tokens · unknown · in 2593 out 163 · call cached 0
+step 3 · call 3 · default · cumulative 3907 tokens · unknown · in 3665 out 242 · call cached 0
+independent blank False nonempty_exact True length 12
+exit 0

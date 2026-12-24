@@ -1,0 +1,25 @@
+process_session 1 console 1 input_Default_matches True
+state 0
+protocol 0
+remote 0 controlled 0 monitors 1 foreground_available True
+started_utc 2026-12-24T08:39:50Z
+got_focus 51
+activation_requested True initial_focus True
+foreground_sample 4
+before_click_mouse_unattributed 2625
+session_tick_change 2625
+pointer_position_change 2625
+pre_motion 3126
+client_click 4487
+click_focused 4487
+focused_release 4574
+mouse_unattributed 5074
+mouse_move 5428
+motion 5429
+keyboard_unattributed 10796
+key_down 10797
+modifier_held 10798
+key_up 11912
+modifier_release 11912
+pre_focus_lost 34588
+elapsed_ms 34606 counts {'got_focus': 1, 'foreground_sample': 4001, 'before_click_mouse_unattributed': 58, 'session_tick_change': 256, 'pointer_position_change': 258, 'pre_motion': 30, 'client_click': 11, 'click_focused': 11, 'focused_release': 1, 'mouse_unattributed': 298, 'mouse_move': 178, 'motion': 207, 'keyboard_unattributed': 21, 'key_down': 20, 'modifier_held': 1, 'key_up': 1, 'modifier_release': 1, 'pre_focus_lost': 1} observer_error False signals_pass False
