@@ -239,21 +239,18 @@ pub fn needs_plan(intent: Intent, goal: &str) -> bool {
         _ => false,
     }
 }
-pub fn mode(intent: Intent, offline: bool) -> Fallible<Mode> {
+pub fn mode(intent: Intent) -> Fallible<Mode> {
     use Intent::*;
-    match (intent,offline) {
-        (Answer,true)=>Err("Offline demo has no language model. Ask about a visible window or choose a provider in Settings."),
-        (Inspect|Guide|Act|Display,true)=>Ok(Mode::Local),
-        (Answer,false)=>Ok(Mode::Answer),
-        (Inspect,false)=>Ok(Mode::Inspect),
-        (Guide,false)=>Ok(Mode::Guide),
-        (Act|Display,false)=>Ok(Mode::Navigate),
-        _=>Err("Please clarify the intended action and target. Nothing was sent.")
+    match intent {
+        Answer => Ok(Mode::Answer),
+        Inspect => Ok(Mode::Inspect),
+        Guide => Ok(Mode::Guide),
+        Act | Display => Ok(Mode::Navigate),
+        _ => Err("Please clarify the intended action and target. Nothing was sent."),
     }
 }
 
-// Deterministic offline next-step provider. It receives the observed prefix,
-// never an HWND, sender, consent reply or input handle.
+// Chunk a confirmed exact edit only while readback is still a matching prefix.
 fn next_edit(scope: &Scope, exact: &str, observed: &str) -> Fallible<Step> {
     let rest = exact
         .strip_prefix(observed)
@@ -279,20 +276,6 @@ fn next_edit(scope: &Scope, exact: &str, observed: &str) -> Fallible<Step> {
     };
     scope.validate(&p)?;
     Ok(p)
-}
-pub fn offline_ready(model: &str) -> Fallible<()> {
-    if model != "offline-v1" {
-        return Err("Use offline-v1 for the offline demo.");
-    }
-    let scope = Scope {
-        job: 1,
-        revision: 1,
-        target: "synthetic".into(),
-        mode: Mode::Navigate,
-        width: 10,
-        height: 10,
-    };
-    next_edit(&scope, "abcdefg", "abc").map(|_| ())
 }
 pub fn edit_loop(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
     let exact = literal(goal).ok_or("Specify the exact text for the blank editor.")?;
@@ -399,7 +382,7 @@ mod tests {
         assert_eq!(route("ดูอีกที"), Intent::Recheck);
         assert_eq!(route("เห็นอะไร"), Intent::Inspect);
         assert_eq!(route("Actually, stop"), Intent::Correct);
-        assert!(mode(Intent::Clarify, false).is_err());
+        assert!(mode(Intent::Clarify).is_err());
     }
     #[test]
     fn changed_literals_and_stale_prefix() {

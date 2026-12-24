@@ -114,7 +114,7 @@ fn collect(key: Key, mut get: impl FnMut(Option<&str>) -> Fallible<Value>) -> Fa
     Err(INVALID)
 }
 pub fn fetch(service: Option<Service>, stop: &StopToken) -> Fallible<Catalog> {
-    let s = service.ok_or("Discovery unavailable for offline demo. Use offline-v1.")?;
+    let s = service.ok_or("Discovery unavailable. Select a supported provider.")?;
     let key = Key::current(s);
     let result = collect(key.clone(), |cursor| {
         stop.check()?;

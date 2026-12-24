@@ -14,6 +14,7 @@ use super::{
 };
 
 use std::time::{Duration, Instant};
+#[cfg(test)]
 use windows::Win32::UI::Accessibility::*;
 #[derive(Clone, Default)]
 pub struct Ready {
@@ -300,12 +301,21 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
             }
             let mut driver = Driver::new(&w, &ui.stop);
             let result = if r.mode == Mode::Local {
-                if r.origin.is_some() && !act && super::command::literal(goal).is_some() {
-                    Err("Please clarify whether you want an edit. No input sent.")
-                } else if r.origin.is_some() && super::command::literal(goal).is_some() {
-                    super::command::edit_loop(ui, &mut driver, goal)
+                if folder.is_some() && goal.to_lowercase().contains("pdf") {
+                    folder_readback(ui, &w, goal)
                 } else {
-                    local(ui, &mut driver, goal)
+                    #[cfg(not(test))]
+                    {
+                        Err("This command needs a verified model.")
+                    }
+                    #[cfg(test)]
+                    if r.origin.is_some() && !act && super::command::literal(goal).is_some() {
+                        Err("Please clarify whether you want an edit. No input sent.")
+                    } else if r.origin.is_some() && super::command::literal(goal).is_some() {
+                        super::command::edit_loop(ui, &mut driver, goal)
+                    } else {
+                        local(ui, &mut driver, goal)
+                    }
                 }
             } else {
                 visual(
@@ -717,7 +727,7 @@ pub(super) fn visual(
                     continue;
                 }
                 // A real model can propose the full literal edit. Use the same
-                // bound executor as offline planning, including the exact-text card.
+                // bound editor executor with the exact-text card.
                 if r.origin.is_some() && p.operation == Op::Type {
                     let exact = match super::command::literal(goal) {
                         Some(expected) if expected == p.text => goal.to_owned(),
@@ -841,6 +851,40 @@ pub(super) fn visual(
     }
     Err("Step budget reached. Prior effects may remain, completion unconfirmed.")
 }
+fn folder_readback(ui: &JobUi, w: &Window, goal: &str) -> Fallible<String> {
+    let core = coordinator();
+    let stop = &ui.stop;
+    let identity = core_native::desktop(w, stop)?;
+    core.capture(core.current()?, &identity)?;
+    if !w.path.ends_with("\\explorer.exe") {
+        return Err("Select the intended Explorer folder.");
+    }
+    let list = w.inventory(stop, false, 512)?;
+    let n = list
+        .count_extension("pdf")
+        .ok_or("Incomplete folder listing. Narrow the folder view.")?;
+    if list.items.is_empty() || list.items.iter().any(|i| !i.name.contains('.')) {
+        return Err("Show file extensions and select a files-only folder.");
+    }
+    if list != w.inventory(stop, false, 512)? {
+        return Err("Folder changed. Count unconfirmed.");
+    }
+    if let Some(path) = super::folder::requested(goal) {
+        super::folder::verify(w, ui, path)?;
+    }
+    let names = list
+        .items
+        .iter()
+        .filter(|item| item.name.to_lowercase().ends_with(".pdf"))
+        .take(20)
+        .map(|item| item.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!("Verified {n} PDF names among {} UI Automation items. Hidden or virtualized entries may be absent.\r\nFirst 20 matches · {names}", list.items.len()))
+}
+
+// Only the legacy desktop regression suite may supply a scripted local task.
+#[cfg(test)]
 fn parse_sum(s: &str) -> Option<String> {
     let (a, b) = s.trim().strip_suffix('?')?.split_once('+')?;
     Some(
@@ -851,6 +895,7 @@ fn parse_sum(s: &str) -> Option<String> {
             .to_string(),
     )
 }
+#[cfg(test)]
 fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
     let w = d.window;
     let core = coordinator();
@@ -874,28 +919,7 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
     };
     if t.contains("pdf") && w.path.ends_with("\\explorer.exe") {
         if ui.request.origin.is_some() {
-            let list = w.inventory(stop, false, 512)?;
-            let n = list
-                .count_extension("pdf")
-                .ok_or("Incomplete folder listing. Narrow the folder view.")?;
-            if list.items.is_empty() || list.items.iter().any(|i| !i.name.contains('.')) {
-                return Err("Show file extensions and select a files-only folder.");
-            }
-            if list != w.inventory(stop, false, 512)? {
-                return Err("Folder changed. Count unconfirmed.");
-            }
-            if let Some(path) = super::folder::requested(goal) {
-                super::folder::verify(w, ui, path)?;
-            }
-            let names = list
-                .items
-                .iter()
-                .filter(|item| item.name.to_lowercase().ends_with(".pdf"))
-                .take(20)
-                .map(|item| item.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Ok(format!("Verified {n} PDF names among {} UI Automation items. Hidden or virtualized entries may be absent.\r\nFirst 20 matches · {names}", list.items.len()));
+            return folder_readback(ui, w, goal);
         }
         let rows = w.items(stop, UIA_ListItemControlTypeId)?;
         let count = count_pdf(rows.iter().map(|(name, _)| name.as_str()))?;
@@ -1111,6 +1135,7 @@ fn local(ui: &JobUi, d: &mut Driver, goal: &str) -> Fallible<String> {
     }
     Ok("Exact editor read-back verified. Left open and unsaved.".into())
 }
+#[cfg(test)]
 fn count_pdf<'a>(rows: impl Iterator<Item = &'a str>) -> Fallible<usize> {
     let mut count = 0;
     let mut total = 0;
@@ -1126,6 +1151,7 @@ fn count_pdf<'a>(rows: impl Iterator<Item = &'a str>) -> Fallible<usize> {
     }
     Ok(count)
 }
+#[cfg(test)]
 fn source(s: &str) -> Fallible<String> {
     let bad = "Date, price or source unavailable. Cannot verify.";
     let parts = s.split('|').map(str::trim).collect::<Vec<_>>();

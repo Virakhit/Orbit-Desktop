@@ -125,7 +125,7 @@ def negative():
         u.SetWindowPos(H(other),None,1080,450,660,400,4)
         f.focus(other)
         time.sleep(.35)
-        click(b,103)
+        allow("Type in")
         assert "Stopped" in done()
         assert not label(e) and not label(child(other,301))
         print("decoy and target both blank")
@@ -138,7 +138,7 @@ def negative():
     allow('local observation')
     assert "Type in" in card()
     u.SetWindowPos(H(w),None,240,330,670,405,4)
-    click(b,103)
+    allow("Type in")
     assert "Stopped" in done()
     assert label(e)==''
     time.sleep(.4)
@@ -151,7 +151,7 @@ def negative():
     enter(b,"Type: "+"delayed "*18)
     allow('local observation')
     assert 'Type in' in card()
-    click(b,103)
+    allow("Type in")
     wait(lambda:len(label(e))>0)
     shortcut(35)
     after=label(e)
@@ -237,27 +237,6 @@ def latency():
         click(w,301)
         time.sleep(.08)
     print("Warm-up and 30 recall ms",readings,"p50, p95",sorted(readings[1:])[14],sorted(readings[1:])[28])
-def addition():
-    for x,y,goal in [(2,3,"Coordinate the addition"),(37,12,"Please coordinate this arithmetic exercise"),(105,9,"Coordinate with this calculator")]:
-        f.fixture=subprocess.Popen([sys.executable,f.__file__,'editor','addition',str(x),str(y)])
-        w=wait(lambda:next(iter(f.visible(f.fixture)),None))
-        e=child(w,301)
-        f.focus(w)
-        time.sleep(.6)
-        enter(f.bar,goal)
-        allow("local observation")
-        allow("Enter this answer")
-        wait(lambda:label(e)==str(x+y) or u.IsWindowVisible(H(child(f.bar,110))))
-        if label(e)!=str(x+y):raise AssertionError(card())
-        time.sleep(.65)
-        assert 'waiting for the fixture' in label(child(f.bar,107))
-        assert pid(w)==f.fixture.pid
-        assert u.SetWindowTextW(H(child(w,305)),"\u0e40\u0e2a\u0e23\u0e47\u0e08")
-        assert "completion verified" in done() and label(e)==str(x+y)
-        print("delayed answer readback",x,y,label(e))
-        f.fixture.terminate()
-        f.fixture.wait(3)
-        time.sleep(.25)
 def exit_bar():
     b=f.bar
     u.GetLastActivePopup.restype=H
@@ -350,6 +329,8 @@ def guide():
     assert "Verified" in done() and label(e)=="After guidance"
     print("read, guide, edit in one session")
 if __name__=='__main__':
+    if "addition" in sys.argv:
+        raise SystemExit("The scripted arithmetic task is retired. See the historical regression run.")
     try:
         f.launch()
         for name in sys.argv[1:]:
@@ -362,6 +343,6 @@ if __name__=='__main__':
                     exercise_external(web,n)
                     time.sleep(.6)
                 continue
-            {'folder':open_folder,'addition':addition,'tray':tray,'guide':guide,'latency':latency,'display':display,'web':lambda:exercise_external(True),'files':lambda:exercise_external(False),'negative':negative}[name]()
+            {'folder':open_folder,'tray':tray,'guide':guide,'latency':latency,'display':display,'web':lambda:exercise_external(True),'files':lambda:exercise_external(False),'negative':negative}[name]()
     finally:
         f.close()

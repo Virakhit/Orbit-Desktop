@@ -565,6 +565,7 @@ pub(super) fn preview_action(
 /// rectangle. Check those facts throughout display. Independent animations
 /// elsewhere in the window have no bearing on this non-interactive marker.
 /// Pixel-derived marks and all action previews still require an exact frame.
+#[cfg(test)]
 pub(super) fn show_label(
     window: &Window,
     step: &Step,

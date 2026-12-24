@@ -7,7 +7,7 @@
 
 <p align="center">
   <samp>
-    <a href="#try-the-offline-demo">START</a> ·
+    <a href="#quick-start">START</a> ·
     <a href="#thai">คู่มือภาษาไทย</a> ·
     <a href="#controls-and-recovery">CONTROLS</a> ·
     <a href="#model-setup">MODELS</a> ·
@@ -23,20 +23,20 @@
 
 Orbit Desktop is a native Windows app for **desktop automation in English and Thai**. Press **Ctrl+Alt+O** to ask how many PDFs are visible in File Explorer, point to a control or type into a blank editor. Orbit shows the target and asks for permission before acting.
 
-Built in Rust with Win32 and Windows UI Automation. The offline demo runs without an API key. Optional AI adapters include Ollama, OpenAI and Anthropic.
+Built in Rust with Win32 and Windows UI Automation. Select OpenAI, Anthropic or an independently running Ollama service. Orbit requires approved checks with the chosen model before opening the command bar.
 
 <a name="quick-start"></a>
 
-## Try the offline demo
+## Connect a model
 
-1. [Build and launch Orbit](#build-and-launch) as a standard Windows user. In [Model setup](docs/evidence/v3/setup.png), choose **Offline demo**, enter `offline-v1` and click **Launch**. The microphone starts off.
-2. Open a small test folder in File Explorer with three PDFs, a text file and a photo. Show file extensions and keep all five names visible. Leave the window focused, unmaximized and entirely on one monitor.
-3. Press **Ctrl+Alt+O**, type `Count PDFs` or `มี PDF กี่ไฟล์` and press Enter once. Check the target and read the full permission card. Allow local observation only if the scope matches the test folder.
-4. Expect a count of **3**. Orbit counts visible filenames. It does not open the PDFs or search subfolders. Click **Done** to collapse the bar.
+1. [Start Orbit](#build-and-launch) as a standard Windows user. Choose OpenAI in [Model setup](docs/evidence/v3-openai/openai-env.png).
+2. Choose **OPENAI_API_KEY** to read the Windows environment variable, or [**Enter / saved key**](docs/evidence/v3-openai/openai-manual.png) to enter a key or reuse one saved in Windows Credential Manager. If a saved key exists, leave the field blank to reuse it.
+3. Select **Fetch Models** and type to filter the returned IDs. You can also enter an exact ID. Changing key sources clears the list and any unsaved key.
+4. Choose **Launch** and review the cost and test scope. Approve only if you want real model calls. **Decline** leaves you in setup. The microphone starts off.
 
 Press **Ctrl+Alt+End** to stop a task from another window. Stopping does not undo changes.
 
-### More offline commands
+### Commands to try with disposable windows
 
 | Task | Example command | What to expect |
 | --- | --- | --- |
@@ -50,11 +50,11 @@ Press **Ctrl+Alt+End** to stop a task from another window. Stopping does not und
 
 ## เริ่มใช้งาน
 
-Orbit Desktop เป็นผู้ช่วยบน Windows 11 ที่รับคำสั่งภาษาไทยและอังกฤษ ลองนับไฟล์ PDF ที่มองเห็นใน File Explorer ชี้ตำแหน่งปุ่ม หรือพิมพ์ข้อความลงในหน้าต่างทดสอบได้ โหมด **Offline demo** ใช้กฎที่กำหนดไว้ในโปรแกรมและไม่ต้องใช้ API key
+Orbit Desktop เป็นผู้ช่วยบน Windows 11 ที่รับคำสั่งภาษาไทยและอังกฤษ ลองนับไฟล์ PDF ที่มองเห็นใน File Explorer ชี้ตำแหน่งปุ่ม หรือพิมพ์ข้อความลงในหน้าต่างทดสอบได้
 
 **ทดลองกับข้อมูลจำลองเท่านั้น** ดู [ผลการทดสอบ](docs/V3_RESULTS.md) และ [สถานะรายข้อ](docs/V3_MATRIX.md) ก่อนใช้งานจริง รุ่นนี้ยังไม่มีการรับรองโมเดลจริงหรือการควบคุมโปรแกรมทั่วไป
 
-1. [บิลด์และเปิดโปรแกรม](#build-and-launch) ด้วยบัญชีผู้ใช้ปกติ ที่ **Model setup** เลือก **Offline demo** กับ `offline-v1` เพื่อทดสอบบนเครื่อง หรือเลือกผู้ให้บริการและใส่รหัสโมเดลจริง ใส่คีย์เฉพาะช่อง API key คีย์ใหม่จะถูกเก็บใน Windows Credential Manager เมื่อกด **Launch** เลือก **Forget** เพื่อลบ
+1. เปิด Orbit แล้วเลือก **OpenAI** ที่หน้า **Model setup** เลือก **OPENAI_API_KEY** เพื่อใช้คีย์จาก Windows หรือ **Enter / saved key** เพื่อกรอกเอง ถ้ามีคีย์ที่บันทึกไว้แล้ว ให้เว้นช่องว่างเพื่อใช้คีย์นั้น กด **Fetch Models** เพื่อค้นหาโมเดล แล้วกด **Launch** หากกรอกคีย์ใหม่ ระบบจะบันทึกใน Windows Credential Manager เมื่อกด Fetch Models หรือ Launch ปุ่ม **Forget** ลบเฉพาะคีย์ที่บันทึกไว้ในโปรแกรม
 2. การตรวจโมเดลอาจมีค่าใช้จ่าย กด **Decline** เพื่อไม่ส่งคำขอ หากไม่ต้องการใช้ภาพให้เลือก **Text only** ก่อน Launch เมื่อพร้อมแล้วหน้าตั้งค่าจะหายไป เหลือแถบด้านบน ไมค์ปิดอยู่
 3. เปิดหน้าต่างทดสอบที่ไม่เต็มจอในจอเดียว ให้ช่องที่ต้องการมีโฟกัส แล้วกด **Ctrl+Alt+O** หรือคลิกแถบ พิมพ์คำสั่งแล้วกด Enter เช่น «จอมีความละเอียดเท่าไร» หรือ «มี PDF กี่ไฟล์» ในโฟลเดอร์ทดสอบที่แสดงนามสกุลไฟล์
 4. ตรวจชื่อโปรแกรมและขอบเขตบนการ์ด อนุญาตเฉพาะข้อมูลที่เปิดเผยได้ เลื่อนอ่านรายละเอียดก่อนอนุญาต ลากปิดพื้นที่ลับในภาพตัวอย่าง **Allow** ส่งครั้งเดียว ส่วน **Allow samples** อาจส่งหลายภาพตามขอบเขตเดิม ตำแหน่งข้อมูลอาจเปลี่ยนได้ หากไม่แน่ใจให้กด **Deny**
@@ -66,7 +66,7 @@ Orbit Desktop เป็นผู้ช่วยบน Windows 11 ที่รั
 
 ## Using the preview
 
-Launch as a standard user. Choose **Offline demo** to exercise deterministic local operations without inference. Or choose a provider, model and credential, then **Launch**. A supplied key is stored or replaced in Windows Credential Manager on **Fetch Models** or Launch, even if you later decline checks. **Forget** removes the selected vault entry. The optional probes use generated test content. Decline to avoid requests. No credentials, purchases or model downloads are included.
+Launch as a standard user. Choose a provider, model and credential, then **Launch**. A supplied key is stored or replaced in Windows Credential Manager on **Fetch Models** or Launch, even if you later decline checks. **Forget** removes the selected vault entry. Readiness probes send generated test content to the provider. Decline to avoid these requests. No credentials, purchases or model downloads are included.
 
 Use **Fetch Models** to list IDs, then type in the dropdown to filter by name or ID. Refresh replaces the current in-memory list. You can still enter an ID directly. Discovery sends a metadata request only. Launch asks before synthetic inference.
 
@@ -76,7 +76,7 @@ To open a disposable Explorer folder, use an absolute path directly inside the l
 
 ## How approval works
 
-For a text edit, Orbit shows the proposed text and target window before typing. In this [test run](docs/V3_RESULTS.md), Orbit checked the editor contents afterward and left the document unsaved.
+For a text edit, Orbit shows the proposed text and target window before typing. In an [earlier scripted test run](docs/V3_RESULTS.md), Orbit checked the editor contents afterward and left the document unsaved.
 
 | Review the request | Check the result |
 | :---: | :---: |
@@ -99,20 +99,19 @@ You can also ask Orbit to point to a unique label or type a quoted sentence in a
 
 Click the Orbit taskbar icon to recall the bar. Click again while the bar is focused and idle to minimize it. The slide and fade effects respect the Windows animation setting.
 
-Right-click the tray icon for **Settings**, **Pause**, **Resume draft**, **End Session**, **Diagnostics** or **Exit**. Resuming restores text for review and requires new permissions.
+Right-click the tray icon for **Settings**, **Pause**, **Resume draft**, **End Session** or **Exit**. Resuming restores text for review and requires new permissions.
 
 **After an interruption**, check the microphone, target window, held keys or buttons and any changes already made. Your input can interrupt a task. Orbit keeps work locked if it cannot confirm cleanup. It does not automatically undo changes, resend commands or recover after a crash.
 
 ## Model setup
 
-Start with the [offline setup](docs/evidence/v3/setup.png) or select a provider and enter its exact model ID. For a hosted provider, enter your key only in **API key**. Choose **Text only** before launch to skip images.
+**OpenAI key source** is remembered after a successful Launch. For a new setup, Orbit picks the environment option if the variable exists. Windows user settings take priority over the launching process. To set the variable, open **Edit environment variables for your account** in Windows, add `OPENAI_API_KEY` under **User variables** and reopen Orbit. Other programs under your account may read that variable. Orbit never writes it into Credential Manager or the settings file.
 
-**Launch** saves or replaces a supplied key in Windows Credential Manager. **Forget** removes the selected entry. Optional model checks use generated test content and may incur charges. **Decline** skips the requests but leaves the saved key in place. Reopen **Settings** to change models or retry setup. No credentials, purchases or model downloads are included.
+**Enter / saved key** uses the separate Windows vault entry. **Forget** removes only that entry. Orbit never retries with the other credential source. After a credential change, fetch again and repeat checks. **Text only** skips the image and action checks and limits desktop tasks.
 
 | Setup choice | How it works |
 | --- | --- |
-| Offline demo | Local rules and a deterministic planner handle supported commands without a language model. |
-| OpenAI | Uses the Responses API with a supported model ID. Luna and Terra remain unverified on live accounts. |
+| OpenAI | Fetch Models queries the live [Models API](https://developers.openai.com/api/reference/resources/models/methods/list). Responses API inference is pending a separately approved trial. |
 | Anthropic | Uses the Messages API with an API key and exact model ID. |
 | Ollama | Connects to the fixed loopback endpoint on port `11434`. Verify the local service and any forwarding. |
 | OpenCode Go | Metadata only. Desktop inference is disabled. |
@@ -120,7 +119,7 @@ Start with the [offline setup](docs/evidence/v3/setup.png) or select a provider 
 ## Privacy and cost
 
 - **Screen sharing.** Check the text and image destinations separately. Drag over sensitive areas to mask them. **Allow** approves a single image by default. **Allow samples** requires a mask and separate approval for up to six image steps, 48 MiB of raw data and 180 seconds. Masks stay fixed when content moves. Secret detection can miss information. Stop if sensitive content might appear.
-- **Local storage.** Orbit saves the last connected model, your offline, streaming and text-only preferences, the UTC day and the reserved request count in `%LOCALAPPDATA%\OrbitDesktop`. Orbit keeps no persistent conversation history.
+- **Local storage.** Orbit saves the last connected model, your key source, streaming and text-only preferences, the UTC day and the reserved request count in `%LOCALAPPDATA%\OrbitDesktop`. Orbit keeps no persistent conversation history.
 - **Provider retention.** Each adapter uses a fixed endpoint. Providers, Windows and other apps may retain data. Orbit sends foreground OpenAI Responses requests with storage disabled. This does not guarantee zero retention.
 - **Request limits.** Open the tray menu during setup to adjust the defaults of 6 calls per job, 36 per session and 108 per UTC day. Synthetic checks using the shared tracker count toward these limits. Metadata, external audio and other apps fall outside them.
 - **Billing.** Request limits do not cap spending. Token counts and cost estimates may be unavailable. A pending call may already have incurred charges when you stop it.

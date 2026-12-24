@@ -20,7 +20,7 @@ use std::time::Duration;
 pub const URL: &str = "https://opencode.ai/inference/go/openai/v1/chat/completions";
 pub const MODEL: &str = "deepseek-v4.1-flash";
 pub fn selection(choice: Option<&Choice>) -> ProviderSelection {
-    let (p, m) = choice.map_or(("local", "scripted"), |c| {
+    let (p, m) = choice.map_or(("local", "unavailable"), |c| {
         (c.service.endpoint(false), c.model.as_str())
     });
     ProviderSelection {
@@ -264,6 +264,10 @@ pub struct Planner {
 impl Provider for Planner {
     type Error = &'static str;
     fn models(&self) -> Fallible<Vec<ModelInfo>> {
+        #[cfg(not(test))]
+        if self.destination.is_none() {
+            return Err("Display requires a verified provider.");
+        }
         let id = selection(self.destination.as_ref()).model;
         // The worker constructs the remote route only after this exact
         // provider and model have passed the visual step check.
@@ -326,8 +330,13 @@ impl Provider for Planner {
             {
                 return Err("Model disagrees with the observed control. No retry.");
             }
-        } else if request.images[0] != encode(&s.image)? {
-            return Err("Observation mismatch");
+        } else {
+            #[cfg(not(test))]
+            return Err("Display requires a verified provider.");
+            #[cfg(test)]
+            if request.images[0] != encode(&s.image)? {
+                return Err("Observation mismatch");
+            }
         }
         Ok(if s.page == Page::System {
             ModelReply {

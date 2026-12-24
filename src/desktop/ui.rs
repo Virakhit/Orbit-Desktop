@@ -2452,7 +2452,10 @@ unsafe fn app() -> Fallible<()> {
     ui.msg(SPEED, CB_SETCURSEL, 1, 0);
     ui.msg(POINTER, BM_SETCHECK, 1, 0);
     ui.text(USAGE, "Usage & cost unknown until reported in result");
-    let saved = Choice::load().unwrap_or_default();
+    let saved = Choice::load().unwrap_or(Choice {
+        service: Service::OpenAI,
+        model: String::new(),
+    });
     ui.apply(&saved);
     ui.refresh();
     let mut tray = NOTIFYICONDATAW {

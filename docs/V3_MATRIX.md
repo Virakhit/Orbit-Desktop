@@ -1,12 +1,14 @@
-# v3 traceability · 4ceb2d4 + scoped agent worktree
+# v3 traceability · 4ceb2d4 + scoped agent + 06b8fad + OpenAI setup
 
-The [scoped agent run](V3_RESULTS.md) supersedes earlier evidence where specified. Original rows without a new run reference retain historical evidence only. This matrix covers 148 requirements plus the original 26 scenarios. MOCK ONLY describes an HTTP or planning double even when the OS operations are real.
+The [scoped agent run](V3_RESULTS.md) supersedes earlier evidence where specified. Original rows without a new run reference retain historical evidence only. This matrix covers 150 requirements plus the original 26 scenarios. MOCK ONLY describes an HTTP or planning double even when the OS operations are real.
 
 | ID | Priority | Source | Earlier | Current | Evidence and remaining scope |
 |---|---|---|---|---|---|
-| DIS-001 | P0 | services/catalog, ui/product | New | MOCK ONLY | Native Fetch and Refresh against a loopback list. OpenAI-style list and Anthropic pagination coverage is offline. No account inventory checked. |
-| DIS-002 | P0 | services/catalog, ui/product | New | PARTIAL | bar_catalog verified 401, filter, replacement, provider change, late cancellation and manual entry. Credential and endpoint change tests use synthetic identities. |
-| DIS-003 | P0 | services, core_provider, ui/product | New | MOCK ONLY | No POST on decline. Random text, synthetic PNG tool answer and separate non-executing scroll proposal. Optional text SSE. No live capability claim. |
+| DIS-001 | P0 | services/catalog, ui/product | New | PARTIAL | Live OpenAI list and refresh returned 95 IDs in the visible release. Anthropic, Ollama and Go still need live catalog evidence. |
+| DIS-002 | P0 | services/catalog, ui/product | New | PARTIAL | Real OpenAI filter and source/provider reset passed. Historical bar_catalog verified 401, replacement, late cancellation and manual entry. Credential and endpoint change tests use synthetic identities. |
+| DIS-003 | P0 | services, core_provider, ui/product | New | PARTIAL | Real catalog followed by Decline stayed in setup. Earlier protocol tests covered random text, synthetic PNG tool answer and separate non-executing scroll proposal. Optional text SSE. No live capability claim. |
+| DIS-004 | P0 | services, core_provider, ui/product | New | PARTIAL | [Windows user key](evidence/v3-openai/openai-env.png), [manual](evidence/v3-openai/openai-manual.png), source lock, cache reset and provider isolation checked. Preference round trip tested. Vault write and paid relaunch untested. |
+| DIS-005 | P0 | command, session, ui/product | New | PARTIAL | Four real service options. Decline stays in setup. Legacy preference cannot supply readiness. Successful live inference pending. |
 | SCP-001 | P0 | ui/product, core_live | New | PARTIAL | Selected two windows in the real bar. Full opt-in, idle indicator, session and process reset tests. More desktop and accessibility coverage pending. |
 | SCP-002 | P0 | core_live, semantic, session | New | PARTIAL | Chrome and EDIT task used zero versus four per-operation prompts in matching runs. Two further goals passed with scripted proposals. Other applications and physical takeover remain open. |
 | SCP-003 | P0 | core_workers, core_live, semantic | New | PARTIAL | Separate plan, preview, site and mic decisions. Sensitive operations unsupported. No security canary, broad site or credential trial. |
@@ -145,7 +147,7 @@ See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop 
 | LAU-003 | P0 | ui/product, services | New | PARTIAL | Decline, cancellation, invalid ID, PNG failure, degraded and full synthetic paths passed. Live checks outstanding. |
 | LAU-004 | P0 | ui/product, services | New | IMPLEMENTED+VERIFIED | Repeated launches show a single bar. Setup hidden, no activation, original editor restored. |
 | LAU-005 | P0 | ui/product, services | New | PARTIAL | Shell menu, Settings, relaunch and exit tested. Mid-task destination switch not fully exercised. |
-| LAU-006 | P1 | ui/product, services | New | PARTIAL | Standard flow excludes Diagnostics. Separate explicit legacy handover needs regression review. |
+| LAU-006 | P1 | ui/product, services | New | PARTIAL | Legacy Diagnostics removed from the tray. No alternate product launch path. |
 | BAR-001 | P0 | ui/product, fixtures/bar_taskbar.py | New | PARTIAL | Follow-up owner request supersedes the no-taskbar criterion. One shell button verified across Setup and the 240 × 36 DIP idle pill with hover close. Native minimize, restore and opacity changes tested at 96 DPI. 144 DPI and mixed work areas unavailable. |
 | BAR-002 | P0 | ui/product, emergency | New | PARTIAL | Inactive launch, app restoration, target-change refusal. Full switch and collision coverage missing. |
 | BAR-003 | P0 | ui/product, emergency | New | PARTIAL | Repeated Enter and three real text edits. Voice final delivery not device-tested. |
@@ -184,7 +186,7 @@ See [plan](V3_PLAN.md) and [run record](V3_RESULTS.md). Paths under src/desktop 
 | UX-19 | ใช้ภาพที่ได้รับ consent และ Luna medium | MOCK ONLY · Protocol and schema tests. No live Responses. |
 | UX-20 | ผู้ใช้เข้าใจค่า model provider และ local ASR | BLOCKED · Live staged speech and mode transitions untested. |
 | UX-21 | Fresh profile, synthetic paid probe denied/offline | PARTIAL · Decline, cancel, failed PNG and successful model checks verified with mock. Real-model trial pending. |
-| UX-22 | เปิด launcher ด้วย saved API config | PARTIAL · Nine Explorer readbacks using offline demo. Saved mock provider startup verified separately. |
+| UX-22 | เปิด launcher ด้วย saved API config | PARTIAL · OpenAI setup restored the selected ID. Fresh provider list included that exact ID. Launch declined. |
 | UX-23 | Authorized disposable Notepad, agent ทำงานหลายขั้น | BLOCKED · Delayed typed correction only. Voice correction trial missing. |
 | UX-24 | Single-window scope A, allowed sampled observation | PARTIAL · Masked observations across four scroll states. Cross-window sample revocation trial pending. |
 | UX-25 | User asks Answer then Guide then Act | PARTIAL · Inspect, Guide and Act in one session. Connected text Answer and Guide together outstanding. |
