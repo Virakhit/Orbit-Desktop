@@ -311,13 +311,27 @@ impl View {
             .iter()
             .filter(|(n, _)| n.name == name && n.center() == (p.x, p.y));
         let pair = choices.next().ok_or(BAD)?;
+        if p.operation == Op::Select && !unique_item(&pair.0, self.nodes.iter().map(|(n, _)| n)) {
+            return Err(BAD);
+        }
         if choices.next().is_some() {
             return Err(BAD);
         }
         Ok(pair)
     }
-    pub fn has_center(&self, p: &Step) -> bool {
-        self.resolve(p).is_ok()
+    pub fn recoverable_coordinate_miss(&self, p: &Step) -> bool {
+        // Ambiguous selection is a refusal, not a recoverable coordinate miss.
+        if p.operation == Op::Select
+            && self
+                .nodes
+                .iter()
+                .filter(|(n, _)| n.name == p.text && matches!(n.role, "item" | "tab"))
+                .count()
+                > 1
+        {
+            return false;
+        }
+        self.resolve(p).is_err()
     }
     pub fn check(&self, p: &Step, goal: &str, preview: &ScreenFrame) -> Fallible<bool> {
         let (n, e) = self.resolve(p)?;
@@ -403,6 +417,9 @@ impl View {
             return Err(BAD);
         }
         let (_, e) = fresh.resolve(p)?;
+        if p.operation == Op::Select && !self.same_element(p, e)? {
+            return Err(BAD);
+        }
         let hit = unsafe {
             windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
                 windows::Win32::Foundation::POINT {
@@ -477,6 +494,12 @@ impl View {
             .map_err(|_| EFFECT)
         }
     }
+    fn same_element(&self, p: &Step, other: &IUIAutomationElement) -> Fallible<bool> {
+        let approved = &self.resolve(p)?.1;
+        unsafe { Automation::new()?.0.CompareElements(approved, other) }
+            .map(|v| v.as_bool())
+            .map_err(|_| EFFECT)
+    }
     pub fn verify(
         &self,
         w: &Window,
@@ -504,15 +527,11 @@ impl View {
             let expected = p.text.lines().nth(1).unwrap_or("");
             let ok = match p.operation {
                 Op::Select => {
-                    next.nodes
-                        .iter()
-                        .filter(|(n, _)| {
-                            n.name == p.text
-                                && n.role == self.resolve(p).map(|(v, _)| v.role).unwrap_or("")
-                                && n.selected
-                        })
-                        .count()
-                        == 1
+                    let (_, element) = next.resolve(p).map_err(|_| EFFECT)?;
+                    if self.url != next.url || !self.same_element(p, element)? {
+                        return Err(EFFECT);
+                    }
+                    selection_matches(&self.resolve(p)?.0, next.nodes.iter().map(|(n, _)| n))
                 }
                 Op::Invoke if self.origin.is_none() => Automation::new()?
                     .read(
@@ -564,4 +583,50 @@ mod tests {
             assert!(origin(bad).is_err())
         }
     }
+}
+
+fn unique_item<'a>(approved: &Node, nodes: impl Iterator<Item = &'a Node>) -> bool {
+    nodes
+        .filter(|n| n.name == approved.name && matches!(n.role, "item" | "tab"))
+        .count()
+        == 1
+}
+fn selection_matches<'a>(
+    approved: &Node,
+    mut nodes: impl Iterator<Item = &'a Node> + Clone,
+) -> bool {
+    !approved.selected
+        && unique_item(approved, nodes.clone())
+        && nodes.any(|n| {
+            n.name == approved.name
+                && n.role == approved.role
+                && n.bounds == approved.bounds
+                && n.selected
+        })
+}
+#[test]
+fn selection_contract_duplicate_and_changed_control() {
+    let item = Node {
+        role: "item",
+        name: "Details".into(),
+        bounds: Rect {
+            x: 20,
+            y: 10,
+            width: 80,
+            height: 24,
+        },
+        focused: false,
+        selected: false,
+        local_value: None,
+    };
+    let correct = Node {
+        selected: true,
+        ..item.clone()
+    };
+    let mut other = correct.clone();
+    other.bounds.y += 32;
+    assert!(selection_matches(&item, [&correct].into_iter()));
+    assert!(!selection_matches(&item, [&item, &other].into_iter()));
+    assert!(!selection_matches(&item, [&other].into_iter()));
+    assert!(!selection_matches(&item, [&correct, &item].into_iter()));
 }

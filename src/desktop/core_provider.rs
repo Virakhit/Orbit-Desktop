@@ -130,8 +130,31 @@ impl SessionCoordinator {
 }
 pub(crate) fn usage_text(usage: &Usage) -> String {
     let u = usage.snapshot();
-    if u.calls == 0 {
+    if u.calls == 0 && usage.not_sent == 0 {
         return String::new();
+    }
+    let mut detail = String::new();
+    if usage.not_sent > 0 {
+        detail.push_str(&format!(" · {} not sent", usage.not_sent));
+    }
+    if u.calls == 0 {
+        return detail;
+    }
+    if usage.missing_usage > 0 {
+        detail.push_str(&format!(
+            " · {} received without usage",
+            usage.missing_usage
+        ));
+    }
+    if u.unknown_usage {
+        if let Some(n) = usage.known_tokens {
+            detail.push_str(&format!(" · known subtotal {n} tokens"));
+        }
+    }
+    if u.estimated_cost_micros.is_none() {
+        if let Some(n) = usage.known_cost_micros {
+            detail.push_str(&format!(" · priced subtotal {n} µUSD (estimate)"));
+        }
     }
     let tokens = u.tokens.map_or_else(|| "unknown".into(), |n| n.to_string());
     let cost = u
@@ -142,7 +165,7 @@ pub(crate) fn usage_text(usage: &Usage) -> String {
             |n| format!("estimated USD {}.{:06}", n / 1_000_000, n % 1_000_000),
         );
     format!(
-        "{} · {} requests · {tokens} tokens · {cost} · {} ms · {} uncertain",
+        "{} · {} requests · {tokens} tokens · {cost} · {} ms · {} delivery uncertain{detail}",
         usage.tier_report(),
         u.calls,
         u.elapsed_ms,

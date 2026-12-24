@@ -1,5 +1,59 @@
 # Orbit Desktop · Windows acceptance · 24 December 2026
 
+## Local remediation of ebf5de4
+
+**Hold release.** The changes below are local to `master` at `ebf5de4b04f23ce9e67a6d0e4127b1cdf7fc5633` plus an unstaged patch. The initial index and working tree were clean. Only documentation and evidence differed from the last attended source, `d2db8badfc6b39e8e65041684e17be06d25c4f33`. See the [matrix](V3_MATRIX.md#local-remediation--24-december-2026) for scope. No paid requests or owner desktop interaction were used in this review.
+
+### Reproductions and decisions
+
+- **F-01 CONFIRMED.** Before the fix, “Summarize this window” routed to Inspect. A synthetic Navigate plan passed the punctuation check and the coordinator admitted one edit to an in-memory target. The bar now starts planning with read-only readiness. [Routing](../src/desktop/command.rs) requires affirmative action language. [Planning](../src/desktop/session.rs) and the [coordinator](../src/desktop/core_live.rs) independently restrict Navigate. Full Permission can cover a routine action only within the recorded intent. Corrections replace the intent and invalidate old stamps. The pre-bind regression checks zero dispatch and zero mutation for rejected cases. Unrecognized action wording may require an affirmative restatement.
+- **F-02 CONFIRMED.** The old predicate accepted 0–3 for a requested 0–6. A different selected control with the same label also passed. [Editor verification](../src/desktop/control.rs) uses pre-dispatch UTF-16 offsets and exact post-dispatch range, content, identity and activity checks. Arbitrary viewport movement cannot confirm selection. Unsupported effects such as a double-click without a reliable expected range remain unverified and end the loop without replay. [UI Automation](../src/desktop/semantic.rs) rejects duplicate selectable labels and compares the approved element before dispatch and at readback, including role, bounds and selected state.
+- **F-03 CONFIRMED.** A loopback reply with 12 input and three output tokens followed by invalid JSON or a 257-byte body against a 256-byte limit left the buffered total at 15. Malformed streaming data already invalidated the total. [Both transports](../src/desktop/services.rs) now record delivery stage and retire each admitted attempt once. A rejected pre-send check leaves prior totals intact. Unknown delivery or unavailable usage makes the total unknown. The [usage summary](../src/desktop/core_provider.rs) and [job report](../src/desktop/perf.rs) preserve known token and priced subtotals, including subsequent valid replies. No retry or cumulative quota was added. The earlier transfer’s unknown UI cost has no established link to this defect.
+- **F-04 CONFIRMED limitation.** [Transfer](../src/desktop/transfer.rs) recognizes two English command forms, a local loopback page with one `REF-########` value, and a constrained blank editor or new blank Notepad. No broader application, website or language authority was added.
+- **F-05 BLOCKED.** The existing [watcher](../src/desktop/gui.rs) and synthetic cancellation tests cannot establish human intervention latency. The previous Chrome-to-BlankPad transfer, 53-character drag and separate visible Stop remain evidence for those individual cases on the earlier binary. The hook has no demonstrated failure here. The next attended session needs explicit scope and spend approval, independent mouse and keyboard observations during work and drag, then separate three-app, in-flight image Stop and Revoke trials with an outbound observer.
+
+### Local build and regression record
+
+Rust 1.100.1, x86_64-pc-windows-msvc. SHA-256 of the raw stdout of `git diff --binary --no-ext-diff HEAD -- src` was `34e129c7c2c1301172c76a22f6ea720d0316120efc2fa132334b071a43fbb6a3`. The original build directory inherited Windows Low integrity. A native process identity check refused that test host and the first default suite stopped at a temp-directory access error in the audio persistence test (217 passed, one failed). A hash-matched temporary copy passed the isolated native check. The final runs used a fresh LocalAppData target with the guards and audio test unchanged.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA 'OrbitDesktop-Review\ebf5de4-l2eqzg'
+$env:CARGO_NET_OFFLINE = 'true'
+cargo test --locked --offline --bin orbit-desktop -- planner_ceiling command:: core_live:: transfer::
+cargo test --locked --offline --bin orbit-desktop -- selection_contract control:: semantic:: cursor_fixture:: core_live::
+cargo test --locked --offline --bin orbit-desktop -- services:: core_live::tests::probes_are_bound
+cargo test --locked --offline
+cargo fmt --all -- --check
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo build --locked --offline --release
+cargo test --locked --offline --release
+cargo test --locked --offline --bin orbit-desktop -- --ignored --test-threads=1 --nocapture isolated_selection_contract ledger_job_report mock_cancel_in_flight mock_stream_cancel_in_flight binding_rotation_and_delivery_fence three_frames_one_grant_then_revoke
+cargo test --locked --offline --release --bin orbit-desktop -- --ignored --test-threads=1 --nocapture isolated_selection_contract ledger_job_report mock_cancel_in_flight mock_stream_cancel_in_flight binding_rotation_and_delivery_fence three_frames_one_grant_then_revoke
+```
+
+| Final check | Passed | Failed | Ignored by that run |
+|---|---:|---:|---:|
+| F-01 filter | 49 | 0 | 2 |
+| F-02 filter | 51 | 0 | 3 |
+| F-03 filter | 24 | 0 | 5 |
+| Full debug | 502 + 1 doctest | 0 | 16 |
+| Full release | 502 + 1 doctest | 0 | 16 |
+| Serial opt-in subset per profile | 6 | 0 | 0 |
+
+Focused filters overlap. Each full run included 218 library, 144 binary and 140 integration tests. Formatting, warning-denied Clippy and release build passed. Six of the 16 ignored tests were run separately per profile. The ten left out were `editor_fixture`, `external_fixture`, `isolated_drag` (writes historical evidence), `approved_go_probe`, `synthetic_windows`, `profile_local_stages`, `reference_controls_on_windows`, `native_bar_drag`, `native_setup_fields` and `live_display`.
+
+**Isolated native evidence.** The non-input desktop fixture compared the predicted range to an actual EDIT control at mid-drag and at release. A separate cancellation with held capture refused further motion, released capture and left a different range. The layered cursor was destroyed and overlay cleanup checked. This used test hosts, with no system input injection or screenshot export. The synthetic three-frame receiver decoded all three sentinels and refused post-revoke work. It did not exercise live in-flight image cancellation.
+
+| Local executable under `CARGO_TARGET_DIR` | SHA-256 | Use |
+|---|---|---|
+| `debug/build/orbit-desktop/92a2826d87d644c1/out/orbit_desktop-92a2826d87d644c1.exe` | `5a576ef8b9dce12a671453ce143a8d711aabe70021fc22126b53d03cf3ceaeed` | Debug test host |
+| `release/build/orbit-desktop/f683060478e6d579/out/orbit_desktop-f683060478e6d579.exe` | `5c56f680a4a5cd382262f36f35253ec4fb8d49ae02de2f34a62614cb0e12fef9` | Release test host |
+| `release/orbit-desktop.exe` | `a85f9319b900b871e83165ee5d22e4f74ed77160d872e624ffdfaba8ac192dfa` | Application built, 4,292,096 bytes. No attended or live-provider run on this executable. |
+
+The default checkout build was also refreshed with `cargo build --locked --offline --release` without the target override. Its `target/release/orbit-desktop.exe` has SHA-256 `7f62152d5da7ce54115a8c2a39c62edc9597ef83f3d876da4b8ecf4d30f608b6` and inherits the checkout's Low integrity label. It was not used for acceptance. Use the LocalAppData build above for any authorized follow-up.
+
+---
+
 ## Attended acceptance at d2db8ba
 
 **Hold release.** The real model completed one Chrome-to-editor transfer. A separate drag reached both reviewed endpoints and Stop interrupted another drag. Physical takeover remains unverified. [Requirement decisions](V3_MATRIX.md).

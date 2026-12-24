@@ -712,22 +712,40 @@ impl Window {
         if self.eligible().is_err() {
             return Ok(None);
         }
-        let text = self.read()?;
+        // EDIT indexes include both units of CRLF.
+        let text = self.read_raw()?;
         let line = send(self.edit, 0xce, 0, 0)?; // EM_GETFIRSTVISIBLELINE
         let selection = send(self.edit, 0xb0, 0, 0)?; // EM_GETSEL
         self.current(stop)?;
         Ok(Some((text, line, selection)))
     }
     pub fn read(&self) -> Fallible<String> {
+        Ok(self.read_raw()?.replace("\r\n", "\n").replace('\r', "\n"))
+    }
+    fn read_raw(&self) -> Fallible<String> {
         let mut buf = [0u16; 4098];
         let n = send(self.edit, WM_GETTEXT, buf.len(), buf.as_mut_ptr() as _)?;
         if n >= buf.len() - 1 || n != send(self.edit, WM_GETTEXTLENGTH, 0, 0)? {
             return Err("Cannot verify full editor text.");
         }
-        Ok(String::from_utf16(&buf[..n])
-            .map_err(|_| UNKNOWN)?
-            .replace("\r\n", "\n")
-            .replace('\r', "\n"))
+        String::from_utf16(&buf[..n]).map_err(|_| UNKNOWN)
+    }
+    pub(super) fn expected_selection(
+        &self,
+        p: &Step,
+        goal: &str,
+        text: &str,
+        sel: usize,
+    ) -> Option<(usize, usize)> {
+        // EM_CHARFROMPOS takes packed coordinates only on a standard EDIT.
+        if class(self.edit) != "edit" {
+            return None;
+        }
+        selection_range(p, goal, text, sel, |x, y| {
+            let point = self.point(x, y).ok()?;
+            let hit = send(self.edit, 0xd7, 0, point).ok()?;
+            Some(hit & 0xffff)
+        })
     }
     fn point(&self, x: i32, y: i32) -> Fallible<isize> {
         let mut p = POINT {
@@ -749,6 +767,99 @@ impl Window {
         Ok((p.x | (p.y << 16)) as _)
     }
 }
+/// Predict only ranges we can establish before delivery. Positions are UTF-16
+/// offsets in the unchanged document, independent of subsequent scrolling.
+pub(super) fn selection_range(
+    p: &Step,
+    goal: &str,
+    text: &str,
+    sel: usize,
+    hit: impl Fn(i32, i32) -> Option<usize>,
+) -> Option<(usize, usize)> {
+    let len = text.encode_utf16().count();
+    let (a, b) = (sel & 0xffff, sel >> 16);
+    if a > b || b > len {
+        return None;
+    }
+    let goal = goal.to_lowercase();
+    let full = [
+        "select all",
+        "entire text",
+        "entire document",
+        "whole text",
+        "everything",
+        "all text",
+        "whole document",
+        "เลือกทั้งหมด",
+        "เลือกข้อความทั้งหมด",
+    ]
+    .iter()
+    .any(|term| goal.contains(term));
+    let line = [
+        "entire line",
+        "whole line",
+        "full line",
+        "select the first line",
+        "select first line",
+        "entire first line",
+        "whole first line",
+        "ทั้งบรรทัด",
+        "ทั้งแถว",
+        "เลือกบรรทัดแรก",
+    ]
+    .iter()
+    .any(|term| goal.contains(term));
+    // A proposal cannot define what an unspecified word, substring or
+    // secondary line means. Report delivery only for such semantic goals.
+    if (p.operation == Op::Drag || p.operation == Op::Click)
+        && !full
+        && !line
+        && (goal.contains("select") || goal.contains("เลือก"))
+    {
+        return None;
+    }
+    let first = text.split(['\r', '\n']).next()?.encode_utf16().count();
+    let range = match p.operation {
+        Op::Drag => {
+            let x = hit(p.x, p.y)?;
+            let y = hit(p.end_x, p.end_y)?;
+            if x == y {
+                return None;
+            }
+            (x.min(y), x.max(y))
+        }
+        Op::Click => {
+            let x = hit(p.x, p.y)?;
+            (x, x)
+        }
+        Op::Key if p.text == "Ctrl+A" && len > 0 => (0, len),
+        Op::Key if a == b && text.is_ascii() && !text.contains(['\r', '\n']) => {
+            match p.text.as_str() {
+                "Shift+Left" => (a.checked_sub(1)?, a),
+                "Shift+Right" => (a, a + 1),
+                "Left" => {
+                    let x = a.checked_sub(1)?;
+                    (x, x)
+                }
+                "Right" => (a + 1, a + 1),
+                "Home" => (0, 0),
+                "End" => (len, len),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    if range.1 > len
+        || (full && range != (0, len))
+        || (line
+            && (range != (0, first)
+                || (first != len && !goal.contains("first line") && !goal.contains("บรรทัดแรก"))))
+    {
+        return None;
+    }
+    Some(range)
+}
+
 pub(super) fn send(w: WindowId, msg: u32, key: usize, value: isize) -> Fallible<usize> {
     let mut result = 0;
     if unsafe {
@@ -995,7 +1106,7 @@ impl<'a> Driver<'a> {
             Op::Key => {
                 let key = match p.text.as_str() {
                     "Ctrl+A" => {
-                        let len = w.read()?.encode_utf16().count();
+                        let len = w.read_raw()?.encode_utf16().count();
                         if len == 0 || len > 4096 {
                             return Err(LIMITED);
                         }
@@ -1384,7 +1495,8 @@ pub(super) mod v2_control_tests {
         assert!(GetCapture().is_invalid());
         send(window.edit, WM_LBUTTONDOWN, 1, 0x50005).unwrap();
         assert_eq!(GetCapture(), edit);
-        driver.held.push((WM_LBUTTONUP, 0, 0x50005));
+        send(window.edit, WM_MOUSEMOVE, 1, 0x240050).unwrap();
+        driver.held.push((WM_LBUTTONUP, 0, 0x240050));
         stop.request_stop();
         assert!(driver.dispatch(WM_MOUSEMOVE, 1, 0x50028).is_err());
         driver.release().unwrap();

@@ -1064,7 +1064,11 @@ impl Config {
         }
     }
     fn check(&self, ui: &JobUi, report: &std::sync::mpsc::SyncSender<String>) -> Fallible<()> {
-        self.validate_capabilities(ui, report)?;
+        let mut usage = services::Usage::default();
+        if let Err(e) = self.validate_capabilities(ui, report, &mut usage) {
+            let _ = report.try_send(core_live::provider::usage_text(&usage));
+            return Err(e);
+        }
         ui.stop.check()?;
         services::LaunchPreferences {
             _legacy_offline: false,
@@ -1078,6 +1082,7 @@ impl Config {
         &self,
         ui: &JobUi,
         report: &std::sync::mpsc::SyncSender<String>,
+        usage: &mut services::Usage,
     ) -> Fallible<()> {
         let core = coordinator();
         let s = core.current()?;
@@ -1106,7 +1111,6 @@ impl Config {
         if c.service == Service::Go {
             return Err("Metadata available. Go desktop inference requires service clearance.");
         }
-        let mut usage = services::Usage::default();
         let mut timing = String::new();
         for mode in [Mode::TextProbe, Mode::StreamProbe, Mode::VisualProbe] {
             if (mode == Mode::VisualProbe && self.text_only)
@@ -1124,7 +1128,7 @@ impl Config {
             if mode == Mode::StreamProbe {
                 usage.probe_stream(c, &ui.stop)?
             } else {
-                services::measured_probe(&mut usage, c, &ui.stop, mode == Mode::VisualProbe)?
+                services::measured_probe(usage, c, &ui.stop, mode == Mode::VisualProbe)?
             }
             timing.push_str(&format!("{mode:?} {} ms  ", before.elapsed().as_millis()));
             if mode == Mode::VisualProbe {
@@ -1132,7 +1136,7 @@ impl Config {
                 admit("synthetic action", &dest)?;
                 let before = Instant::now();
                 services::action_probe(
-                    &mut usage,
+                    usage,
                     c,
                     &ui.stop,
                     c.terra() && self.stream && core.streaming(c),
@@ -1157,7 +1161,7 @@ impl Config {
             usage
                 .output_tokens
                 .map_or_else(|| "unknown".into(), |n| n.to_string()),
-            core_live::provider::usage_text(&usage)
+            core_live::provider::usage_text(usage)
         ));
         c.persist()
     }
@@ -1845,7 +1849,8 @@ impl App {
         }
         let plan = !self.config.text_only && command::needs_plan(intent, &goal);
         let mode = if plan {
-            Mode::Navigate
+            // Planning needs visual readiness and a candidate, never input authority.
+            Mode::Inspect
         } else {
             command::mode(intent)?
         };
@@ -1960,18 +1965,28 @@ impl App {
             self.next = None;
             return Err("Cleanup unconfirmed. Work locked. Check devices and partial effects.");
         }
-        let timing = crate::desktop::perf::finish();
-        let t = outcome.text;
+        let (timing, usage) = crate::desktop::perf::finish();
+        let mut t = outcome.text;
+        if coordinator().snapshot().1 != core_live::State::Completed
+            && !usage.is_empty()
+            && !t.contains(&usage)
+        {
+            t.push_str(&usage);
+        }
         let discovery = self.discovery.take();
         if let Some(action) = self.after.take() {
             return self.event(action);
         }
         if !self.launched {
             if p.root.cancelled() {
-                self.setup("Checks cancelled.");
+                self.setup(&format!(
+                    "Checks cancelled.{}",
+                    p.utterance.try_recv().unwrap_or_default()
+                ));
                 return Ok(());
             }
             if !t.is_empty() {
+                t.push_str(&p.utterance.try_recv().unwrap_or_default());
                 self.setup(&t);
                 return Ok(());
             }

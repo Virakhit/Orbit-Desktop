@@ -147,6 +147,7 @@ pub(super) enum Route {
     Desktop(Mode),
 }
 struct Active {
+    user_intent: Option<super::command::Intent>,
     route: Route,
     verified_steps: u32,
     sent: bool,
@@ -184,6 +185,11 @@ struct Inner {
     state: State,
     active: Option<Active>,
     events: VecDeque<Envelope>,
+}
+impl Active {
+    fn can_control(&self) -> bool {
+        self.user_intent == Some(super::command::Intent::Act)
+    }
 }
 impl Inner {
     fn check(&self, s: Stamp) -> Fallible<&Active> {
@@ -365,7 +371,13 @@ impl SessionCoordinator {
         }
         Ok(match cap {
             Capability::LocalCapture => a.target.as_ref().is_none_or(|cur| cur == t),
-            Capability::Control => a.target.as_ref() == Some(t) && !a.uncertain && !a.speech,
+            Capability::Control => {
+                a.can_control()
+                    && matches!(a.route, Route::Desktop(Mode::Navigate | Mode::Local))
+                    && a.target.as_ref() == Some(t)
+                    && !a.uncertain
+                    && !a.speech
+            }
             _ => false,
         })
     }
@@ -574,6 +586,7 @@ impl SessionCoordinator {
         i.events.clear();
         i.active = Some(Active {
             route: Route::Observe,
+            user_intent: None,
             verified_steps: 0,
             sent: false,
             stamp,
@@ -697,6 +710,7 @@ impl SessionCoordinator {
         a.token = a.root.child();
         a.speech = false;
         a.route = Route::Observe;
+        a.user_intent = Some(super::command::route(&text));
         a.target = None;
         a.observation = None;
         a.approved = false;
@@ -704,9 +718,27 @@ impl SessionCoordinator {
         i.transition(State::Understanding);
         Ok(Some((s, text)))
     }
+    // Installed before any planner output. Full Permission covers routine
+    // approvals within this intent, never a change of intent.
+    pub(super) fn record_goal(&self, s: Stamp, goal: &str) -> Fallible<()> {
+        let intent = super::command::route(goal);
+        let mut i = self.lock();
+        let a = i.check(s)?;
+        if a.target.is_some() || a.user_intent.is_some_and(|prior| prior != intent) {
+            return Err(STALE);
+        }
+        i.active.as_mut().unwrap().user_intent = Some(intent);
+        Ok(())
+    }
     pub(super) fn bind(&self, s: Stamp, t: TargetIdentity, route: Route) -> Fallible<()> {
         let mut i = self.lock();
-        if i.check(s)?.target.is_some()
+        let current = i.check(s)?;
+        if (matches!(route, Route::Desktop(Mode::Navigate)) && !current.can_control())
+            || (route == Route::Display && current.user_intent.is_some())
+        {
+            return Err("Please clarify the intended action. No control request accepted.");
+        }
+        if current.target.is_some()
             || t.born == 0
             || t.pid == 0
             || t.root.0 == 0
@@ -766,9 +798,10 @@ impl SessionCoordinator {
                 at,
             }) if a.route == Route::Display && p.target.rect.contains(*at) => Ok(()),
             Action::Desktop(step)
-                if a.route == Route::Desktop(Mode::Navigate)
-                    || (a.route == Route::Desktop(Mode::Local)
-                        && step.operation == super::agent::Op::Type) =>
+                if a.can_control()
+                    && (a.route == Route::Desktop(Mode::Navigate)
+                        || (a.route == Route::Desktop(Mode::Local)
+                            && step.operation == super::agent::Op::Type)) =>
             {
                 let scope = Scope {
                     job: p.stamp.job.0,

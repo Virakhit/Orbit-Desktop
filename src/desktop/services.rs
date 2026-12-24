@@ -618,7 +618,16 @@ fn transport(binding: Option<(Choice, u64)>) -> Result<Arc<Transport>, ProviderE
     Ok(pool)
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Delivery {
+    #[default]
+    NotSent,
+    Unknown,
+    Received,
+}
+
 fn request_with_limit(
+    delivery: &mut Delivery,
     choice: Option<&Choice>,
     stop: &StopToken,
     max_response_bytes: usize,
@@ -635,10 +644,16 @@ fn request_with_limit(
         let _http = super::perf::span("transport");
         let run = async {
             stop.check().map_err(|_| ProviderError::Cancelled)?;
+            let request = req
+                .build()
+                .map_err(|_| ProviderError::Local("Invalid request. Nothing sent."))?;
             let headers = super::perf::span("headers");
+            stop.check().map_err(|_| ProviderError::Cancelled)?;
             super::perf::admitted(super::perf::Admission::Send);
             stop.check().map_err(|_| ProviderError::Cancelled)?;
-            let mut resp = req.send().await.map_err(send_error)?;
+            *delivery = Delivery::Unknown;
+            let mut resp = pool.client.execute(request).await.map_err(send_error)?;
+            *delivery = Delivery::Received;
             drop(headers);
             ensure_success_status(resp.status().as_u16())?;
             let mut bytes = Vec::new();
@@ -665,6 +680,7 @@ fn request_with_limit(
 }
 
 fn request_stream_with_limit(
+    delivery: &mut Delivery,
     choice: Option<&Choice>,
     stop: &StopToken,
     max_response_bytes: usize,
@@ -682,10 +698,16 @@ fn request_stream_with_limit(
         let _http = super::perf::span("transport");
         let run = async {
             stop.check().map_err(|_| ProviderError::Cancelled)?;
+            let request = req
+                .build()
+                .map_err(|_| ProviderError::Local("Invalid request. Nothing sent."))?;
             let headers = super::perf::span("headers");
+            stop.check().map_err(|_| ProviderError::Cancelled)?;
             super::perf::admitted(super::perf::Admission::Send);
             stop.check().map_err(|_| ProviderError::Cancelled)?;
-            let mut resp = req.send().await.map_err(send_error)?;
+            *delivery = Delivery::Unknown;
+            let mut resp = pool.client.execute(request).await.map_err(send_error)?;
+            *delivery = Delivery::Received;
             drop(headers);
             ensure_success_status(resp.status().as_u16())?;
             let mut total = 0usize;
@@ -734,19 +756,42 @@ pub fn request_stream(
     make: impl FnOnce(reqwest::Client) -> Fallible<reqwest::RequestBuilder>,
     on_chunk: &mut dyn FnMut(&[u8]) -> Fallible<()>,
 ) -> Fallible<()> {
-    request_stream_with_limit(None, stop, max_response_bytes, make, on_chunk).map_err(legacy_error)
+    request_stream_with_limit(
+        &mut Delivery::NotSent,
+        None,
+        stop,
+        max_response_bytes,
+        make,
+        on_chunk,
+    )
+    .map_err(legacy_error)
 }
 
 pub fn request(
     stop: &StopToken,
     make: impl FnOnce(reqwest::Client) -> Fallible<reqwest::RequestBuilder>,
 ) -> Fallible<Value> {
-    request_with_limit(None, stop, 1_048_576, make)
+    request_with_limit(&mut Delivery::NotSent, None, stop, 1_048_576, make)
         .map(|(value, _)| value)
         .map_err(legacy_error)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FIXTURE_PORT: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+fn inference_url(service: Service) -> std::borrow::Cow<'static, str> {
+    #[cfg(test)]
+    if service == Service::Ollama {
+        if let Some(port) = FIXTURE_PORT.get() {
+            return format!("http://127.0.0.1:{port}/v1/chat/completions").into();
+        }
+    }
+    service.endpoint(false).into()
+}
+
 fn query_raw(
+    delivery: &mut Delivery,
     c: &Choice,
     stop: &StopToken,
     data: Option<Vec<u8>>,
@@ -763,12 +808,11 @@ fn query_raw(
             "Go requires coding-agent traffic. Desktop inference disabled.",
         ));
     }
-    request_with_limit(Some(c), stop, max_response_bytes, |client| {
-        let url = c.service.endpoint(data.is_none());
+    request_with_limit(delivery, Some(c), stop, max_response_bytes, |client| {
         let mut r = match data {
-            None => client.get(url),
+            None => client.get(c.service.endpoint(true)),
             Some(v) => client
-                .post(url)
+                .post(inference_url(c.service).as_ref())
                 .header("Content-Type", "application/json")
                 .body(v),
         };
@@ -789,6 +833,7 @@ fn query_raw(
 }
 fn query(c: &Choice, stop: &StopToken, data: Option<Value>) -> Fallible<Value> {
     query_raw(
+        &mut Delivery::NotSent,
         c,
         stop,
         data.map(|v| serde_json::to_vec(&v))
@@ -845,7 +890,7 @@ pub fn launch_metadata(c: &Choice, stop: &StopToken) -> Fallible<bool> {
     if c.service == Service::Go {
         return metadata(c, stop).map(|_| true);
     }
-    match query_raw(c, stop, None, None, 2_097_152) {
+    match query_raw(&mut Delivery::NotSent, c, stop, None, None, 2_097_152) {
         Ok((v, _)) => Ok(v["data"].is_array()),
         Err(ProviderError::RequestRejected) => Ok(false),
         Err(error) => Err(legacy_error(error)),
@@ -895,6 +940,11 @@ pub struct Usage {
     pub elapsed_ms: u64,
     pub estimated_cost_micros: Option<u64>,
     pub unknown_usage: bool,
+    pub known_tokens: Option<u64>,
+    pub known_cost_micros: Option<u64>,
+    pub missing_usage: u32,
+    pub not_sent: u32,
+    last_cached: Option<u64>,
     pub uncertain_calls: u32,
     pub in_flight_calls: u32,
     pub in_flight_estimated_cost_micros: Option<u64>,
@@ -979,9 +1029,9 @@ impl Usage {
         usage: TokenUsage,
         cache: (Option<u64>, Option<u64>),
     ) -> Fallible<()> {
+        self.last_cached = cache.0;
         if c.service != Service::OpenAI {
             self.record_usage(usage);
-            super::perf::usage(self, cache.0);
             return Ok(());
         }
         let served = match actual {
@@ -1012,19 +1062,18 @@ impl Usage {
         }
         let cached = cache.0.unwrap_or_default();
         let input = usage.input_tokens.unwrap_or_default();
-        self.record_usage(usage);
+        let mut cost = estimate_cost_micros(self.pricing, &usage);
         if cached > 0 && !self.explicit_budget {
             // Terra cache reads cost 5% of input. Round up to whole micro-USD.
-            self.estimated_cost_micros = if c.terra() && cached <= input && input <= 272_000 {
+            cost = if c.terra() && cached <= input && input <= 272_000 {
                 let discount = cached * 95 * if fast { 2 } else { 1 } / 100;
-                self.estimated_cost_micros
-                    .and_then(|n| n.checked_sub(discount))
+                cost.and_then(|n| n.checked_sub(discount))
             } else {
                 None
             };
         }
         self.pricing = reserved;
-        super::perf::usage(self, cache.0);
+        self.record_priced(usage, cost);
         match (c.fast,served){
             (true,"default")=>Err("Fast requested, Standard (default) served. Check charges. Choose Standard explicitly to continue."),
             (true,"priority"|"fast")|(false,"default")=>Ok(()),
@@ -1106,17 +1155,26 @@ impl Usage {
         self.estimated_cost_micros = None;
     }
     fn record_usage(&mut self, usage: TokenUsage) {
+        let cost = estimate_cost_micros(self.pricing, &usage);
+        self.record_priced(usage, cost)
+    }
+    fn record_priced(&mut self, usage: TokenUsage, cost: Option<u64>) {
         let first = self.usage_recorded == 0;
         self.usage_recorded = self.usage_recorded.saturating_add(1);
         let Some(total) = usage.total() else {
+            self.missing_usage = self.missing_usage.saturating_add(1);
             self.mark_unknown_usage();
             return;
         };
-        if self.unknown_usage {
-            self.tokens = None;
-        } else {
-            self.tokens = Some(self.tokens.unwrap_or(0).saturating_add(total));
+        self.known_tokens = Some(self.known_tokens.unwrap_or(0).saturating_add(total));
+        if let Some(price) = cost {
+            self.known_cost_micros =
+                Some(self.known_cost_micros.unwrap_or(0).saturating_add(price));
         }
+        if self.unknown_usage {
+            return;
+        }
+        self.tokens = self.known_tokens;
         if first {
             self.input_tokens = usage.input_tokens;
             self.output_tokens = usage.output_tokens;
@@ -1130,11 +1188,6 @@ impl Usage {
                 .zip(usage.output_tokens)
                 .map(|(left, right)| left.saturating_add(right));
         }
-        let cost = if self.unknown_usage {
-            None
-        } else {
-            estimate_cost_micros(self.pricing, &usage)
-        };
         self.estimated_cost_micros = if first {
             cost
         } else {
@@ -1143,24 +1196,51 @@ impl Usage {
                 .map(|(left, right)| left.saturating_add(right))
         };
     }
-    fn record_transport_error(&mut self, error: &ProviderError) {
-        if matches!(
-            error,
-            ProviderError::Timeout | ProviderError::DeliveryUnknown | ProviderError::Cancelled
-        ) {
-            self.uncertain_calls = self.uncertain_calls.saturating_add(1);
-            self.mark_unknown_usage();
+    // Each admitted attempt retires once, including cancellation and parser
+    // failures. A received usage record survives a later proposal rejection.
+    fn finish_attempt(
+        &mut self,
+        delivery: Delivery,
+        bytes: usize,
+        structured: bool,
+        recorded: bool,
+        ok: bool,
+    ) {
+        self.end_call();
+        let status = match delivery {
+            Delivery::NotSent => {
+                self.calls -= 1;
+                if structured {
+                    self.steps -= 1;
+                }
+                self.not_sent = self.not_sent.saturating_add(1);
+                "not sent"
+            }
+            Delivery::Unknown => {
+                self.uncertain_calls = self.uncertain_calls.saturating_add(1);
+                self.mark_unknown_usage();
+                "delivery unknown"
+            }
+            Delivery::Received => {
+                if !recorded {
+                    self.record_usage(TokenUsage::unknown());
+                }
+                if ok {
+                    "received"
+                } else {
+                    "received · failed"
+                }
+            }
+        };
+        if delivery != Delivery::NotSent {
+            self.bytes_sent = self.bytes_sent.saturating_add(bytes as u64);
         }
-    }
-    fn record_stream_failure(&mut self, error: &ProviderError) {
-        if matches!(
-            error,
-            ProviderError::Timeout | ProviderError::DeliveryUnknown | ProviderError::Cancelled
-        ) {
-            self.record_transport_error(error);
+        let tier = if recorded {
+            self.tiers.last().copied()
         } else {
-            self.mark_unknown_usage();
-        }
+            None
+        };
+        super::perf::usage(self, self.last_cached, tier, status);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1173,7 +1253,7 @@ impl Usage {
         scope: Option<&Scope>,
         decision: orbit_desktop::provider::TransportDecision,
         pre_send: Option<&dyn Fn() -> Fallible<()>>,
-        mut on_delta: Option<DeltaSink<'_>>,
+        on_delta: Option<DeltaSink<'_>>,
     ) -> Fallible<CallReply> {
         let prepare = super::perf::span("prepare");
         self.ensure_pricing(c);
@@ -1193,34 +1273,74 @@ impl Usage {
             schema.clone(),
             decision.mode == TransportMode::Streaming,
         )?;
+        let body = serde_json::to_vec(&body).map_err(|_| BAD)?;
         self.admit(
             prompt.len(),
             image_b64_bytes,
             scope.is_some(),
             max_output_tokens,
         )?;
-        stop.check()?;
-        let body = serde_json::to_vec(&body).map_err(|_| BAD)?;
         let sent_bytes = body.len();
         drop(prepare);
         let _reply = super::perf::span(if scope.is_some() { "proposal" } else { "reply" });
-        self.bytes_sent = self.bytes_sent.saturating_add(sent_bytes as u64);
+        self.last_cached = None;
+        let before = self.usage_recorded;
+        let mut delivery = Delivery::NotSent;
+        let result = self.send_admitted(
+            c,
+            stop,
+            body,
+            schema,
+            mode,
+            decision,
+            pre_send,
+            on_delta,
+            &mut delivery,
+        );
+        if c.service == Service::OpenAI
+            && delivery != Delivery::NotSent
+            && before == self.usage_recorded
+        {
+            self.requested = c.processing();
+            self.effort = c.effort();
+            self.tiers.push("unknown");
+        }
+        self.finish_attempt(
+            delivery,
+            sent_bytes,
+            scope.is_some(),
+            before != self.usage_recorded,
+            result.is_ok(),
+        );
+        if delivery == Delivery::NotSent && stop.cancelled() {
+            return Err("Cancelled before send.");
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_admitted(
+        &mut self,
+        c: &Choice,
+        stop: &StopToken,
+        body: Vec<u8>,
+        schema: Option<Value>,
+        mode: ReplyMode,
+        decision: orbit_desktop::provider::TransportDecision,
+        pre_send: Option<&dyn Fn() -> Fallible<()>>,
+        mut on_delta: Option<DeltaSink<'_>>,
+        delivery: &mut Delivery,
+    ) -> Fallible<CallReply> {
         if decision.mode == TransportMode::NonStreaming {
             let result = query_raw(
+                delivery,
                 c,
                 stop,
                 Some(body),
                 pre_send,
                 self.limits.max_response_bytes,
             );
-            self.end_call();
-            let (value, received) = match result {
-                Ok(pair) => pair,
-                Err(error) => {
-                    self.record_transport_error(&error);
-                    return Err(inference_error(c, error));
-                }
-            };
+            let (value, received) = result.map_err(|e| inference_error(c, e))?;
             self.bytes_received = self.bytes_received.saturating_add(received as u64);
             let protocol = protocol_for(c.service).ok_or(BAD)?;
             let observed = extract_usage(protocol, &value);
@@ -1234,7 +1354,6 @@ impl Usage {
                 ),
             )?;
             if stop.cancelled() {
-                self.record_transport_error(&ProviderError::Cancelled);
                 return Err(legacy_error(ProviderError::Cancelled));
             }
             let parsed =
@@ -1278,7 +1397,7 @@ impl Usage {
         let transport_result = {
             let make = |client: reqwest::Client| -> Fallible<reqwest::RequestBuilder> {
                 let mut r = client
-                    .post(c.service.endpoint(false))
+                    .post(inference_url(c.service).as_ref())
                     .header("Content-Type", "application/json")
                     .body(body);
                 if matches!(c.service, Service::OpenAI | Service::Anthropic) {
@@ -1298,6 +1417,7 @@ impl Usage {
             };
             let mut chunk_error: Option<&'static str> = None;
             let result = request_stream_with_limit(
+                delivery,
                 Some(c),
                 stop,
                 self.limits.max_response_bytes,
@@ -1332,18 +1452,14 @@ impl Usage {
             );
             (result, chunk_error)
         };
-        self.end_call();
         let (result, _chunk_error) = transport_result;
         if let Some(error) = result.err() {
             if let Some(parser_failure) = parser_error {
-                self.record_stream_failure(&parser_failure);
                 return Err(legacy_error(parser_failure));
             }
-            self.record_transport_error(&error);
             return Err(inference_error(c, error));
         }
         if let Some(parser_failure) = parser_error {
-            self.record_stream_failure(&parser_failure);
             return Err(legacy_error(parser_failure));
         }
         match parser.finish() {
@@ -1370,10 +1486,7 @@ impl Usage {
                     events,
                 })
             }
-            Err(error) => {
-                self.record_stream_failure(&error);
-                Err(legacy_error(error))
-            }
+            Err(error) => Err(legacy_error(error)),
         }
     }
 
@@ -1866,6 +1979,234 @@ mod tests {
             Service::OpenAI.credential_revision()
         );
     }
+    // Exercise both real HTTP readers and the production admission/ledger paths.
+    fn fixture_socket(listener: std::net::TcpListener) -> std::net::TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let start = Instant::now();
+        loop {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    return socket;
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && start.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(e) => panic!("No fixture request: {e}"),
+            }
+        }
+    }
+    fn fixture_call(u: &mut Usage, body: &str, stream: bool) -> Fallible<()> {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        FIXTURE_PORT.set(Some(listener.local_addr().unwrap().port()));
+        std::thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                let mut socket = fixture_socket(listener);
+                let mut reader = BufReader::new(&socket);
+                let mut size = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                        size = n.trim().parse().unwrap();
+                    }
+                }
+                assert!(size > 0);
+                reader.read_exact(&mut vec![0; size]).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let result = u.call_inner(
+                &choice(Service::Ollama, "local-model"),
+                &StopToken::default(),
+                "fixture",
+                None,
+                None,
+                select_transport(stream, stream),
+                None,
+                Some(&mut |_| Ok(())),
+            );
+            FIXTURE_PORT.set(None);
+            server.join().unwrap();
+            result.map(|_| ())
+        })
+    }
+    const KNOWN: &str = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}"#;
+    fn check_failed_response(body: &str, stream: bool) {
+        let mut u = Usage::desktop_task();
+        u.limits.max_response_bytes = 256;
+        fixture_call(&mut u, KNOWN, false).unwrap();
+        assert_eq!(u.snapshot().tokens, Some(15));
+        assert!(fixture_call(&mut u, body, stream).is_err());
+        let snap = u.snapshot();
+        assert_eq!(snap.calls, 2);
+        assert_eq!(snap.in_flight_calls, 0);
+        assert_eq!(snap.tokens, None);
+        assert!(snap.unknown_usage);
+        assert_eq!(snap.estimated_cost_micros, None);
+        assert_eq!((u.missing_usage, u.uncertain_calls), (1, 0));
+        assert_eq!(u.known_tokens, Some(15));
+        let label = crate::desktop::core_live::provider::usage_text(&u);
+        assert!(label.contains("known subtotal 15 tokens") && label.contains("unknown tokens"));
+        fixture_call(&mut u, KNOWN, false).unwrap();
+        assert_eq!(u.known_tokens, Some(30));
+        assert_eq!(u.snapshot().tokens, None);
+    }
+    #[test]
+    fn ledger_malformed_buffered() {
+        check_failed_response("{", false);
+    }
+    #[test]
+    fn ledger_oversize_buffered() {
+        check_failed_response(&"x".repeat(257), false);
+    }
+    #[test]
+    fn ledger_malformed_stream() {
+        check_failed_response("data: {\n\n", true);
+    }
+
+    #[test]
+    #[ignore = "Uses the process-wide job timer. Run serially with loopback HTTP."]
+    fn ledger_job_report() {
+        use crate::desktop::perf;
+        let mut u = Usage::desktop_task();
+        perf::begin(42, Instant::now(), &choice(Service::Ollama, "local-model"));
+        fixture_call(&mut u, KNOWN, false).unwrap();
+        assert!(fixture_call(&mut u, "{", false).is_err());
+        let (report, summary) = perf::finish();
+        assert!(
+            report.contains("attempt 1 · received")
+                && report.contains("attempt 2 · received · failed")
+        );
+        assert!(report.contains(&summary));
+        assert!(
+            summary.contains("known subtotal 15 tokens")
+                && summary.contains("2 requests · unknown tokens · cost unknown")
+        );
+        assert!(summary.contains("1 received without usage"));
+    }
+
+    #[test]
+    fn ledger_missing_usage_and_price_subtotal() {
+        let mut u = Usage::desktop_task();
+        fixture_call(&mut u, KNOWN, false).unwrap();
+        fixture_call(&mut u,r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#,false).unwrap();
+        assert_eq!(
+            (u.known_tokens, u.tokens, u.missing_usage),
+            (Some(15), None, 1)
+        );
+        let mut priced = Usage::default();
+        let c = choice(Service::OpenAI, "gpt-6.1-terra");
+        for _ in 0..2 {
+            priced.admit(8, 0, false, 32).unwrap();
+            priced
+                .account_reply(
+                    &c,
+                    Some("default"),
+                    TokenUsage::from_counts(Some(100), Some(10)),
+                    (Some(100), None),
+                )
+                .unwrap();
+            priced.finish_attempt(Delivery::Received, 8, false, true, true);
+            priced.admit(8, 0, false, 32).unwrap();
+            priced.finish_attempt(Delivery::Unknown, 8, false, false, false);
+        }
+        assert_eq!(
+            (priced.known_cost_micros, priced.estimated_cost_micros),
+            (Some(110), None)
+        );
+        assert_eq!(priced.uncertain_calls, 2);
+        assert!(crate::desktop::core_live::provider::usage_text(&priced)
+            .contains("priced subtotal 110"));
+    }
+
+    #[test]
+    fn ledger_presend_cancellation_and_scope_rejection() {
+        for stream in [false, true] {
+            let mut u = Usage::desktop_task();
+            fixture_call(&mut u, KNOWN, false).unwrap();
+            let sent = u.bytes_sent;
+            for cancelled in [true, false] {
+                let stop = StopToken::default();
+                if cancelled {
+                    stop.request_stop();
+                }
+                let result = u.call_inner(
+                    &choice(Service::Ollama, "local-model"),
+                    &stop,
+                    "fixture",
+                    None,
+                    None,
+                    select_transport(stream, stream),
+                    Some(&|| Err("scope changed")),
+                    Some(&mut |_| Ok(())),
+                );
+                assert!(result.is_err());
+                assert_eq!((u.calls, u.tokens, u.bytes_sent), (1, Some(15), sent));
+                assert_eq!(
+                    (u.in_flight_calls, u.uncertain_calls, u.missing_usage),
+                    (0, 0, 0)
+                );
+            }
+            assert_eq!(u.not_sent, 2);
+            assert!(crate::desktop::core_live::provider::usage_text(&u).contains("2 not sent"));
+        }
+    }
+
+    #[test]
+    fn ledger_interrupted_after_send_before_headers() {
+        use std::{io::Read, net::TcpListener};
+        for stream in [false, true] {
+            let mut u = Usage::desktop_task();
+            fixture_call(&mut u, KNOWN, false).unwrap();
+            let stop = StopToken::default();
+            let signal = stop.clone();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            FIXTURE_PORT.set(Some(listener.local_addr().unwrap().port()));
+            let worker = std::thread::spawn(move || {
+                let mut socket = fixture_socket(listener);
+                assert!(socket.read(&mut [0; 256]).unwrap() > 0);
+                signal.request_stop();
+                std::thread::sleep(Duration::from_millis(100));
+            });
+            let result = u.call_inner(
+                &choice(Service::Ollama, "local-model"),
+                &stop,
+                "fixture",
+                None,
+                None,
+                select_transport(stream, stream),
+                None,
+                Some(&mut |_| Ok(())),
+            );
+            FIXTURE_PORT.set(None);
+            worker.join().unwrap();
+            assert!(result.is_err());
+            assert_eq!((u.calls, u.known_tokens, u.tokens), (2, Some(15), None));
+            assert_eq!(
+                (u.in_flight_calls, u.uncertain_calls, u.missing_usage),
+                (0, 1, 0)
+            );
+        }
+    }
+
     #[test]
     fn usage_reports_observed_cost_and_unknown_usage_honestly() {
         let mut u = Usage::default();
@@ -1889,7 +2230,7 @@ mod tests {
         let mut timed = Usage::default();
         timed.ensure_pricing(&luna());
         timed.calls = 1;
-        timed.record_transport_error(&ProviderError::Timeout);
+        timed.finish_attempt(Delivery::Unknown, 1, false, false, false);
         let snap = timed.snapshot();
         assert!(snap.unknown_usage);
         assert_eq!(snap.uncertain_calls, 1);
@@ -2298,9 +2639,16 @@ fn binding_rotation_and_delivery_fence() {
             Ok(request)
         };
         let result = if stream {
-            request_stream_with_limit(None, &stop, 4096, make, &mut |_| panic!())
+            request_stream_with_limit(
+                &mut Delivery::NotSent,
+                None,
+                &stop,
+                4096,
+                make,
+                &mut |_| panic!(),
+            )
         } else {
-            request_with_limit(None, &stop, 4096, make).map(|_| ())
+            request_with_limit(&mut Delivery::NotSent, None, &stop, 4096, make).map(|_| ())
         };
         assert!(matches!(result, Err(ProviderError::Cancelled)));
     }

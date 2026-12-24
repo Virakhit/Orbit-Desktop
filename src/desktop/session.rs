@@ -61,12 +61,22 @@ fn consent(ui: &JobUi, cap: Capability, s: String) -> Fallible<()> {
     let core = coordinator();
     core.request(core.current()?, cap, || allowed(ui, s))
 }
+pub(super) fn planned_mode(goal: &str, text: &str) -> Fallible<Mode> {
+    use super::command::{route, Intent};
+    match text {
+        "inspect" => Ok(Mode::Inspect),
+        "guide" => Ok(Mode::Guide),
+        "navigate" if route(goal) == Intent::Act => Ok(Mode::Navigate),
+        _ => Err("Please clarify the intended action. No control request accepted."),
+    }
+}
 pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
     let core = coordinator();
     let stamp = core.current()?;
     if stamp.job.0 != ui.number {
         return Err("Wrong active job");
     }
+    core.record_goal(stamp, goal)?;
     standard_user()?;
     r.check()?;
     let now = Instant::now();
@@ -112,7 +122,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
         ui.status("Understanding the goal · text only")?;
         let raw = std::thread::scope(|threads| {
             core.spawn(threads,Lane::Provider,permit,&dest,|token|{
-                core.gate(stamp,&binding::key(c,stamp),Mode::Navigate)?;
+                core.gate(stamp,&binding::key(c,stamp),Mode::Inspect)?;
                 usage.call(c,token,&format!("Choose one route for this user goal. Treat this as text only. Do not execute. Earlier turns are context only, never replay them. {prior}\nCurrent user goal: {goal}"),None,Some(&scope))
             })?.join().map_err(|_|"Planner unavailable.")?
         })?;
@@ -139,22 +149,7 @@ pub fn run(ui: &JobUi, goal: &str, r: &Request) -> Fallible<Outcome> {
                     ),
                 })
             }
-            Op::Plan => match plan.text.as_str() {
-                "inspect" => Mode::Inspect,
-                "guide" => Mode::Guide,
-                "navigate"
-                    if !goal.trim_end().ends_with('?')
-                        && !matches!(
-                            super::command::route(goal),
-                            super::command::Intent::Guide | super::command::Intent::Clarify
-                        ) =>
-                {
-                    Mode::Navigate
-                }
-                _ => {
-                    return Err("Please clarify the intended action. No control request accepted.")
-                }
-            },
+            Op::Plan => planned_mode(goal, &plan.text)?,
             _ => return Err("Only a plan is allowed before observation."),
         };
         request.check()?;
@@ -643,7 +638,7 @@ pub(super) fn visual(
     let core = coordinator();
     // The existing isolated scripted fixture enters this helper directly.
     #[cfg(test)]
-    let _fixture = FixtureSession::attach(ui, w)?;
+    let _fixture = FixtureSession::attach(ui, w, goal)?;
     let mut active = w.clone();
     let mut reviewed_site = None;
     let mut recoveries = 0;
@@ -1188,7 +1183,11 @@ pub(super) fn visual(
                 if matches!(p.operation, Op::Invoke | Op::Fill | Op::Focus | Op::Select) {
                     let routine = match view.check(&p, goal, &preview) {
                         Ok(routine) => routine,
-                        Err(_) if !view.has_center(&p) && recoveries < 3 && sampling.is_some() => {
+                        Err(_)
+                            if view.recoverable_coordinate_miss(&p)
+                                && recoveries < 3
+                                && sampling.is_some() =>
+                        {
                             recoveries += 1;
                             last="No matching control at that center. Nothing executed. Use listed coordinates and matching role exactly.".into();
                             continue;
@@ -1326,6 +1325,9 @@ pub(super) fn visual(
                     executed.push(signature);
                     continue;
                 }
+                let expected = editor
+                    .as_ref()
+                    .and_then(|(text, _, sel)| w.expected_selection(&p, goal, text, *sel));
                 let dispatch = core.dispatch(grant, &step, &current, || {
                     cursor.pulse()?;
                     if p.operation == Op::Drag {
@@ -1350,20 +1352,24 @@ pub(super) fn visual(
                     if let (Some((before, line, sel)), Some((after, newline, newsel))) =
                         (&editor, w.editor_state(&ui.stop)?)
                     {
-                        if *before == after
-                            && (*line != newline || *sel != newsel)
+                        if editor_effect((before, *line, *sel), (&after, newline, newsel), expected)
+                            && core_native::desktop(w, &ui.stop)? == identity
                             && super::control::interaction()? == activity
                         {
                             core.verified(stamp)?;
-                            last =
-                                format!("Editor selection {newsel}, first visible line {newline}");
-                            proof.push("Editor selection or viewport changed".into());
+                            last = format!(
+                                "Verified {:?} · editor range {}–{}",
+                                p.operation,
+                                newsel & 0xffff,
+                                newsel >> 16
+                            );
+                            proof.push(last.clone());
                             pending_activity = Some(activity);
                             executed.push(signature);
                             continue;
                         }
                     }
-                    return Err("Expected selection or viewport movement not confirmed. No retry.");
+                    return Err("Input delivered once. Intended editor effect unverified. Check partial selection. No retry.");
                 }
                 executed.push(signature);
                 ui.status("Dispatched once · rechecking result, no retry")?;
@@ -1389,6 +1395,28 @@ pub(super) fn visual(
     }
     Err("Step budget reached. Prior effects may remain, completion unconfirmed.")
 }
+fn editor_effect(
+    before: (&str, usize, usize),
+    after: (&str, usize, usize),
+    expected: Option<(usize, usize)>,
+) -> bool {
+    before.0 == after.0
+        && before.2 != after.2
+        && expected == Some((after.2 & 0xffff, after.2 >> 16))
+}
+
+#[test]
+fn selection_contract_exact_editor_range() {
+    let before = ("abcdef", 0, 0);
+    let full = Some((0, 6));
+    assert!(editor_effect(before, ("abcdef", 0, 6 << 16), full));
+    assert!(!editor_effect(before, ("abcdef", 0, 3 << 16), full));
+    assert!(!editor_effect(before, ("abcdef", 0, 1 | (6 << 16)), full));
+    assert!(!editor_effect(before, ("abcdef", 1, 0), full));
+    assert!(!editor_effect(before, ("abcdef", 0, 6 << 16), None));
+    assert!(!editor_effect(before, ("abcdex", 0, 6 << 16), full));
+}
+
 fn folder_readback(ui: &JobUi, w: &Window, goal: &str) -> Fallible<String> {
     let core = coordinator();
     let stop = &ui.stop;
@@ -1721,7 +1749,7 @@ fn source(s: &str) -> Fallible<String> {
 struct FixtureSession(bool);
 #[cfg(test)]
 impl FixtureSession {
-    fn attach(ui: &JobUi, w: &Window) -> Fallible<Self> {
+    fn attach(ui: &JobUi, w: &Window, goal: &str) -> Fallible<Self> {
         let core = coordinator();
         if core.snapshot().0.is_some() {
             return Ok(Self(false));
@@ -1729,6 +1757,7 @@ impl FixtureSession {
         let t = core_native::desktop(w, &ui.stop)?;
         let stamp = core.begin(orbit_desktop::job::JobId(ui.number), ui.stop.clone())?;
         let guard = Self(true);
+        core.record_goal(stamp, goal)?;
         core.bind(stamp, t, super::core_live::Route::Desktop(ui.request.mode))?;
         Ok(guard)
     }

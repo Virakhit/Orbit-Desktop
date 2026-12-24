@@ -137,18 +137,85 @@ pub fn route(goal: &str) -> Intent {
     ]) {
         return Guide;
     }
+    // A verb mentioned in a question, explanation or label is not an imperative.
+    let verb = head
+        .strip_prefix("please ")
+        .or_else(|| head.strip_prefix("ช่วย"))
+        .or_else(|| head.strip_prefix("กรุณา"))
+        .unwrap_or(head)
+        .trim_start();
+    // A request to compose or summarize text does not identify a desktop edit.
+    if [
+        "write a summary",
+        "write me a summary",
+        "write a description",
+        "write a report",
+        "write about",
+        "write an explanation",
+        "open questions",
+        "create a summary",
+    ]
+    .iter()
+    .any(|prefix| verb.starts_with(prefix))
+    {
+        return if has(&["window", "screen", "visible", "this page"]) {
+            Inspect
+        } else {
+            Answer
+        };
+    }
+    let imperative = [
+        "click ",
+        "double click ",
+        "double-click ",
+        "right click ",
+        "right-click ",
+        "drag ",
+        "scroll ",
+        "open ",
+        "switch ",
+        "select ",
+        "focus ",
+        "fill ",
+        "press ",
+        "move ",
+        "create ",
+        "coordinate ",
+        "enter ",
+        "type ",
+        "write ",
+        "คลิก",
+        "ดับเบิลคลิก",
+        "ลาก",
+        "เลื่อน",
+        "เปิด",
+        "สลับ",
+        "เลือก",
+        "พิมพ์",
+        "กรอก",
+        "กด",
+        "สร้าง",
+        "ประสาน",
+    ]
+    .iter()
+    .any(|v| verb.starts_with(v))
+        || (matches!(verb.trim(), "type" | "write" | "enter") && literal(goal).is_some());
+    if imperative {
+        if head.contains(['?', '？'])
+            || t.ends_with(['?', '？'])
+            || has(&["ไหม", "มั้ย", "หรือเปล่า", "maybe ", "possibly ", " if ", "ถ้า"])
+            || t.ends_with("ไหม")
+            || t.ends_with("มั้ย")
+            || (goal.contains(':')
+                && literal(goal).is_none()
+                && check_local_intent(&goal.replace(':', " ")).is_err())
+        {
+            return Clarify;
+        }
+        return Act;
+    }
     if display_intent(head) {
         return Display;
-    }
-    // Explicit imperatives can name the visible window as their subject.
-    // A question mentioning these words is still read-only.
-    let verb = head.strip_prefix("please ").unwrap_or(head);
-    if ["scroll ", "click ", "drag ", "เลื่อน", "คลิก"]
-        .iter()
-        .any(|v| verb.starts_with(v))
-        && !head.ends_with('?')
-    {
-        return Act;
     }
     if has(&[
         "inspect",
@@ -173,25 +240,6 @@ pub fn route(goal: &str) -> Intent {
         "หน้าต่าง",
     ]) {
         return Inspect;
-    }
-    if literal(goal).is_some()
-        || has(&[
-            "click",
-            "scroll",
-            "drag",
-            "open ",
-            "enter ",
-            "type ",
-            "write ",
-            "พิมพ์",
-            "คลิก",
-            "เปิด",
-            "เลื่อน",
-            "coordinate",
-            "ประสาน",
-        ])
-    {
-        return Act;
     }
     Answer
 }

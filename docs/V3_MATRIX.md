@@ -1,8 +1,22 @@
-# Orbit Desktop v3 traceability · d2db8ba
+# Orbit Desktop v3 traceability · review of ebf5de4
 
-[Current acceptance](V3_RESULTS.md) · [Earlier evidence](evidence/acceptance-e3cd645/checks.txt) · [Safety boundaries and reproduction](evidence/acceptance-e3cd645/README.md) · [Previous review](evidence/acceptance-e9828ce/README.md)
+## Local remediation · 24 December 2026
 
-164 requirements and 36 scenarios. The following assessment takes precedence over historical rows. The reference transfer is a limited implementation of existing requirements. The fresh locked build is identified in [the run record](V3_RESULTS.md#attended-acceptance-at-d2db8ba). Prior isolated and offline evidence applies to matching source inputs only.
+**Hold release.** These rows cover the uncommitted source described in the [review run record](V3_RESULTS.md#local-remediation-of-ebf5de4). They supersede earlier rows only for the named subcases. The inventory remains 164 requirements and 36 scenarios.
+
+| Review | Requirements | Status | Evidence and remaining scope |
+|---|---|---|---|
+| F-01 | AGT-001, AGT-003, GUI-001, GUI-002 | PARTIAL | Synthetic pre-bind Navigate proposals for English and Thai read-only goals produced zero dispatches and no edits. Full Permission, corrected intent, expired grants, affirmative imperatives and narrow transfer routing exercised. Broader phrasing, voice and live multi-step commands need attended checks. |
+| F-02 | ACT-004, ACT-006, AGT-006, CUR-001 | PARTIAL | Exact range, unchanged content, duplicate-label refusal and stale identity checks. Isolated Win32 EDIT exercised drag, partial range, capture release and cursor retirement. Live UIA identity, varied document layouts, mixed DPI and physical intervention remain open. |
+| F-03 | PRV-009, FST-002, LAT-001 | PARTIAL | HTTP loopback and offline ledgers distinguish unsent attempts, uncertain delivery and received responses lacking usage. Known subtotals survive. Actual billing, live served-tier comparisons and end-to-end timing remain open. |
+| F-04 | ACT-005, GUI-001, AGT-007, WEB-004 | PARTIAL | Restricted transfer remains limited to the reviewed English patterns, loopback source, one reference and approved blank destination. General cross-app or arbitrary-site support remains outside this change. |
+| F-05 | CUR-002, OBS-002, SAF-003, QAL-005 | BLOCKED | Synthetic token, sharing and revoke checks only on this revision. Human intervention during work, three live apps and separate Stop/Revoke trials during image delivery still require attended evidence. |
+
+## Last attended acceptance · d2db8ba
+
+[Attended acceptance](V3_RESULTS.md#attended-acceptance-at-d2db8ba) · [Earlier evidence](evidence/acceptance-e3cd645/checks.txt) · [Safety boundaries and reproduction](evidence/acceptance-e3cd645/README.md) · [Previous review](evidence/acceptance-e9828ce/README.md)
+
+164 requirements and 36 scenarios. This assessment records the attended revision and takes precedence over earlier historical rows. The reference transfer is a limited implementation of existing requirements. The fresh locked build is identified in [the run record](V3_RESULTS.md#attended-acceptance-at-d2db8ba). Prior isolated and offline evidence applies to matching source inputs only.
 
 | ID | Priority | Source | Current | Evidence and remaining scope |
 |---|---|---|---|---|

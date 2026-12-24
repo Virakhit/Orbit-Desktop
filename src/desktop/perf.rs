@@ -15,6 +15,7 @@ struct Task {
     step: u32,
     group: String,
     calls: Vec<String>,
+    summary: String,
     events: BTreeMap<&'static str, (u128, u128, u32)>,
     before: [u64; 3],
     stages: BTreeMap<(u32, &'static str), (u128, u32)>,
@@ -82,6 +83,7 @@ pub fn begin(id: u64, start: Instant, c: &Choice) {
             ),
             stages: Default::default(),
             calls: vec![],
+            summary: String::new(),
             events: BTreeMap::new(),
             before: counts(),
         })
@@ -122,25 +124,24 @@ impl Drop for Span {
         }
     }
 }
-pub fn usage(u: &super::services::Usage, cached: Option<u64>) {
+pub fn usage(u: &super::services::Usage, cached: Option<u64>, tier: Option<&str>, status: &str) {
     if let Ok(mut slot) = ACTIVE.lock() {
-        if let Some(t) = slot.as_mut().filter(|t| t.calls.len() < 16) {
-            let tier = u.tiers.last().copied().unwrap_or("unknown");
-            let count = u.tokens.map_or("unknown".into(), |n| n.to_string());
-            let cost = u
-                .estimated_cost_micros
-                .map_or("unknown".into(), |n| format!("{n} µUSD"));
+        if let Some(t) = slot.as_mut() {
             let show = |v: Option<u64>| v.map_or_else(|| "?".into(), |n| n.to_string());
-            t.calls.push(format!(
-                "step {} · call {} · {tier} · cumulative {count} tokens · {cost} · in {} out {} · call cached {}",
-                t.step, u.calls, show(u.input_tokens), show(u.output_tokens), show(cached)
-            ));
+            let report = super::core_live::provider::usage_text(u);
+            let line=format!("step {} · attempt {} · {status} · tier {} · call cached {} · cumulative in {} out {}{report}",
+                t.step,u.calls.saturating_add(u.not_sent),tier.unwrap_or("unknown"),show(cached),show(u.input_tokens),show(u.output_tokens));
+            if t.calls.len() == 16 {
+                t.calls.remove(0);
+            }
+            t.summary = report;
+            t.calls.push(line);
         }
     }
 }
-pub fn finish() -> String {
+pub fn finish() -> (String, String) {
     let Some(t) = ACTIVE.lock().ok().and_then(|mut s| s.take()) else {
-        return String::new();
+        return Default::default();
     };
     let mut total = BTreeMap::new();
     let mut breakdown = String::new();
@@ -166,14 +167,15 @@ pub fn finish() -> String {
         .map(|(name, (first, last, n))| format!("{name} {first}/{last}/{n}"))
         .collect::<Vec<_>>()
         .join(" · ");
-    format!(
+    let report=format!(
         "Job {} · {} · ms (nested) · total {} · auto {}\r\n{detail}\r\nEvents (first/last us/count) {events}\r\nCapture/send/dispatch {:?} → {:?}{breakdown}\r\n{}",
         t.id,
         t.group,
         elapsed / 1000,
         auto / 1000,
         t.before,counts(),t.calls.join("\r\n")
-    )
+    );
+    (report, t.summary)
 }
 
 // reqwest runs this layer only on a new connection. Includes DNS and TLS.

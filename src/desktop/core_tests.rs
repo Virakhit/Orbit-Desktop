@@ -452,6 +452,7 @@ fn worker_errors_do_not_confirm_microphone_release() {
 fn desktop_edit_is_one_shot_and_correction_keeps_verified_history() {
     let c = SessionCoordinator::new();
     let s = c.begin(JobId(7), StopToken::default()).unwrap();
+    c.record_goal(s, "click Details then type: test").unwrap();
     c.bind(s, target(), Route::Desktop(Mode::Navigate)).unwrap();
     let s = c.observed(s, &target()).unwrap();
     assert!(c.review(&proposal(s)).is_err());
@@ -719,6 +720,7 @@ fn full_permission_is_session_local_and_never_authorizes_egress() {
     c.select_windows(vec![Window::fixture(&t)], true).unwrap();
     let s = c.begin(JobId(9), StopToken::default()).unwrap();
     assert!(c.covered(s, &t, Capability::LocalCapture).unwrap());
+    c.record_goal(s, "click Details then type: test").unwrap();
     c.bind(s, t.clone(), Route::Desktop(Mode::Navigate))
         .unwrap();
     assert!(c.covered(s, &t, Capability::Control).unwrap());
@@ -752,6 +754,7 @@ fn switch_requires_exact_destination_and_new_observation() {
     c.select_windows(vec![Window::fixture(&t), Window::fixture(&next)], true)
         .unwrap();
     let s = c.begin(JobId(8), StopToken::default()).unwrap();
+    c.record_goal(s, "click Details then type: test").unwrap();
     c.bind(s, t.clone(), Route::Desktop(Mode::Navigate))
         .unwrap();
     let s = c.observed(s, &t).unwrap();
@@ -799,6 +802,7 @@ fn transfer_readback_requires_current_grant_and_provider() {
     c.grant_desktop().unwrap();
     let t = target();
     let s = c.begin(JobId(1), StopToken::default()).unwrap();
+    c.record_goal(s, "click Details then type: test").unwrap();
     c.bind(s, t.clone(), Route::Desktop(Mode::Navigate))
         .unwrap();
     let s = c.observed(s, &t).unwrap();
@@ -824,6 +828,7 @@ fn desktop_scope_follows_a_verified_fifth_successor_not_an_unsolicited_focus_cha
     let t = target();
     let s = c.begin(JobId(88), StopToken::default()).unwrap();
     assert!(c.covered(s, &t, Capability::LocalCapture).unwrap());
+    c.record_goal(s, "click Details then type: test").unwrap();
     c.bind(s, t.clone(), Route::Desktop(Mode::Navigate))
         .unwrap();
     let s = c.observed(s, &t).unwrap();
@@ -927,6 +932,7 @@ fn three_frames_one_grant_then_revoke() {
     c.grant_desktop().unwrap();
     let mut active = target();
     let mut s = c.begin(JobId(98), StopToken::default()).unwrap();
+    c.record_goal(s, "click Details then type: test").unwrap();
     c.bind(s, active.clone(), Route::Desktop(Mode::Navigate))
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1079,4 +1085,141 @@ fn three_frames_one_grant_then_revoke() {
     eprintln!(
         "One grant, decoded PNG sentinels {signals:?}, no post-revoke admission or late result."
     );
+}
+
+fn synthetic_edit(s: Stamp) -> StepProposal {
+    StepProposal {
+        stamp: s,
+        target: target(),
+        action: Action::Desktop(Step {
+            version: 1,
+            job: s.job.0,
+            observation: s.observation as u32,
+            target: format!("window-{}-1", s.job.0),
+            operation: crate::desktop::agent::Op::Type,
+            x: 0,
+            y: 0,
+            end_x: 0,
+            end_y: 0,
+            text: "test".into(),
+            precondition: "current".into(),
+            evidence: "exact_text".into(),
+        }),
+    }
+}
+
+#[test]
+fn planner_ceiling_before_bind_with_full_permission() {
+    use crate::desktop::{command, session::planned_mode};
+    for goal in [
+        "Summarize this window",
+        "Summarize this window?",
+        "Write a summary of this window",
+        "click \"Details\"?",
+        "click Details if available",
+        "เปิดหน้าต่างนี้ได้ไหม",
+        "สรุปหน้านี้",
+        "สรุปหน้านี้?",
+        "How do I open Settings",
+        "Explain the result",
+        "point to Details",
+        "ช่วยชี้ปุ่ม",
+        "can I click this",
+        "maybe open Settings",
+        "don't click this",
+        "อย่าคลิก",
+        "click or scroll",
+        "do it",
+    ] {
+        let c = SessionCoordinator::new();
+        c.grant_desktop().unwrap();
+        let s = c.begin(JobId(3), StopToken::default()).unwrap();
+        c.record_goal(s, goal).unwrap();
+        let mut editor = String::new();
+        let mut dispatched = 0;
+        let plan = Step {
+            version: 1,
+            job: 3,
+            observation: 0,
+            target: "intent".into(),
+            operation: crate::desktop::agent::Op::Plan,
+            x: 0,
+            y: 0,
+            end_x: 0,
+            end_y: 0,
+            text: "navigate".into(),
+            precondition: "current".into(),
+            evidence: "answer".into(),
+        };
+        Scope {
+            job: 3,
+            revision: 0,
+            target: "intent".into(),
+            width: 0,
+            height: 0,
+            mode: Mode::Answer,
+        }
+        .validate(&plan)
+        .unwrap();
+        let result = planned_mode(goal, &plan.text).and_then(|mode| {
+            c.bind(s, target(), Route::Desktop(mode))?;
+            let p = synthetic_edit(c.observed(s, &target())?);
+            c.review(&p)?;
+            let grant = c.approve(&p)?;
+            c.dispatch(grant, &p, &target(), || {
+                dispatched += 1;
+                editor.push_str("test");
+                Ok(())
+            })
+        });
+        assert_eq!(
+            (dispatched, editor.as_str()),
+            (0, ""),
+            "{goal} {:?}",
+            command::route(goal)
+        );
+        assert!(result.is_err(), "{goal}");
+        assert!(planned_mode(goal, &plan.text).is_err());
+        assert!(c.bind(s, target(), Route::Desktop(Mode::Navigate)).is_err());
+    }
+}
+
+#[test]
+fn planner_ceiling_correction_and_forged_bind() {
+    use crate::desktop::session::planned_mode;
+    for goal in [
+        "open Settings and click Display",
+        "ช่วยเปิด Notepad แล้วพิมพ์ Hello",
+        "Click Details then fill Title",
+        "ลากจากซ้ายไปขวา",
+        "Please select the first visible item",
+    ] {
+        let c = SessionCoordinator::new();
+        c.grant_desktop().unwrap();
+        let s = c.begin(JobId(3), StopToken::default()).unwrap();
+        assert!(c.bind(s, target(), Route::Desktop(Mode::Navigate)).is_err());
+        c.record_goal(s, goal).unwrap();
+        let m = planned_mode(goal, "navigate").unwrap();
+        c.bind(s, target(), Route::Desktop(m)).unwrap();
+        assert!(c.covered(s, &target(), Capability::Control).unwrap());
+        let s = c.observed(s, &target()).unwrap();
+        let p = synthetic_edit(s);
+        c.review(&p).unwrap();
+        let grant = c.approve(&p).unwrap();
+        c.correct(s, "อ่านหน้าต่างนี้".into()).unwrap();
+        let (next, _) = c.replan().unwrap().unwrap();
+        assert!(c
+            .dispatch(grant, &p, &target(), || panic!("stale input"))
+            .is_err());
+        assert!(c.record_goal(next, goal).is_err());
+        assert!(c
+            .bind(next, target(), Route::Desktop(Mode::Navigate))
+            .is_err());
+        c.bind(next, target(), Route::Desktop(Mode::Inspect))
+            .unwrap();
+        assert!(!c.covered(next, &target(), Capability::Control).unwrap());
+        let new = synthetic_edit(c.observed(next, &target()).unwrap());
+        assert!(c.review(&new).is_err());
+        assert!(c.approve(&new).is_err());
+    }
 }

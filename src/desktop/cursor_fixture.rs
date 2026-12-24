@@ -53,7 +53,15 @@ fn path_uses_physical_pixels_and_never_moves_after_cancel() {
 #[test]
 #[ignore = "Requires standard integrity. Creates an isolated non-input desktop with one disposable EDIT and a layered cursor"]
 fn isolated_drag() {
-    crate::desktop::interactive::isolated(|| unsafe {
+    exercise_drag(true);
+}
+#[test]
+#[ignore = "Requires a standard integrity isolated desktop, no screenshot output"]
+fn isolated_selection_contract() {
+    exercise_drag(false);
+}
+fn exercise_drag(record: bool) {
+    crate::desktop::interactive::isolated(move || unsafe {
         let root = CreateWindowExW(
             WS_EX_NOACTIVATE,
             w!("STATIC"),
@@ -126,6 +134,14 @@ fn isolated_drag() {
             )
             .unwrap()
         };
+        let expected = super::super::control::selection_range(
+            &p,
+            "drag across the editor",
+            "Orbit Desktop   /   Drag to select this sample text",
+            0,
+            |x, y| Some(emit(0xd7, x, y) & 0xffff),
+        )
+        .unwrap();
         let mut evidence = Vec::new();
         emit(WM_LBUTTONDOWN, p.x, p.y);
         let mut previous = 0;
@@ -157,20 +173,31 @@ fn isolated_drag() {
             let length = (sel >> 16) - (sel & 65535);
             assert!(length >= previous);
             previous = length;
-            if i == 0 || i == path.len() / 2 || i == path.len() {
+            if i == path.len() / 2 || i == path.len() {
+                assert_eq!(
+                    ((sel as usize & 0xffff), sel as usize >> 16) == expected,
+                    i == path.len()
+                );
+            }
+            if record && (i == 0 || i == path.len() / 2 || i == path.len()) {
                 eprintln!("native EDIT x={x} y={y} selected={length}");
                 evidence.push(snapshot(edit, &sprite, x, y));
             }
         }
         assert!(previous > 10);
+        super::super::control::v2_control_tests::check_cancelled_capture(root, edit);
+        let interrupted = emit(0xb0, 0, 0);
+        assert_ne!((interrupted & 0xffff, interrupted >> 16), expected);
         let hwnd = sprite.hwnd;
         drop(sprite);
         assert!(!IsWindow(Some(hwnd)).as_bool());
         assert!(super::super::core_native::overlay_cleared());
-        super::super::control::v2_control_tests::check_cancelled_capture(root, edit);
         DestroyWindow(root).unwrap();
         let _ = DeleteObject(font.into());
 
+        if !record {
+            return;
+        }
         let mut bytes = Vec::new();
         for frame in evidence {
             bytes.extend(frame);
@@ -228,4 +255,59 @@ unsafe fn snapshot(edit: HWND, sprite: &Sprite, x: i32, y: i32) -> Vec<u8> {
     let _ = DeleteObject(bitmap.into());
     let _ = DeleteDC(dc);
     bytes
+}
+
+#[test]
+fn selection_contract_endpoints_keys_and_partial_drag() {
+    use super::super::control::selection_range;
+    let mut p = selection();
+    let full = "Drag to select the entire line";
+    let expected = |p: &Step, end| {
+        selection_range(p, full, "abcdef", 0, |x, _| {
+            Some(if x == p.x { 0 } else { end })
+        })
+    };
+    assert_eq!(expected(&p, 6), Some((0, 6)));
+    assert_eq!(expected(&p, 3), None);
+    assert_eq!(expected(&p, 7), None);
+    assert_eq!(
+        selection_range(
+            &p,
+            "Drag to select the third word",
+            "abc def ghi",
+            0,
+            |x, _| Some(if x == p.x { 0 } else { 3 })
+        ),
+        None
+    );
+    assert_eq!(
+        selection_range(
+            &p,
+            "Drag to select the entire first line",
+            "abc\r\ndef",
+            0,
+            |x, _| Some(if x == p.x { 0 } else { 3 })
+        ),
+        Some((0, 3))
+    );
+    p.operation = Op::Click;
+    assert_eq!(
+        selection_range(&p, "click here", "abcdef", 0, |_, _| Some(3)),
+        Some((3, 3))
+    );
+    assert_eq!(expected(&p, 6), None);
+    p.operation = Op::Key;
+    for (key, range) in [
+        ("Ctrl+A", Some((0, 6))),
+        ("End", Some((6, 6))),
+        ("Shift+Left", Some((1, 2))),
+        ("Right", Some((3, 3))),
+        ("Down", None),
+    ] {
+        p.text = key.into();
+        assert_eq!(
+            selection_range(&p, "press key", "abcdef", 2 | (2 << 16), |_, _| None),
+            range
+        );
+    }
 }

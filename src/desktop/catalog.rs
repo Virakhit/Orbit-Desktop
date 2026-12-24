@@ -124,6 +124,7 @@ pub fn fetch(service: Option<Service>, stop: &StopToken) -> Fallible<Catalog> {
             return Err("Credential changed. Fetch again.");
         }
         request_with_limit(
+            &mut Delivery::NotSent,
             Some(&Choice {
                 service: s,
                 model: "catalog".into(),
